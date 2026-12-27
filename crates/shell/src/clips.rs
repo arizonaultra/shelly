@@ -52,6 +52,8 @@ pub struct Flight {
     /// It has not been seen yet.
     pub fresh: bool,
 }
+/// How long a screenshot is offered at least: there is something to do with it, not only to read.
+const OFFER: u64 = 10;
 /// How long a screenshot stays after somebody looked at it, and after a drag that came to nothing.
 const LINGER: Duration = Duration::from_millis(2500);
 const AGAIN: Duration = Duration::from_secs(5);
@@ -314,7 +316,7 @@ impl App {
             self.close(false);
         }
         let away = !self.motion.flight().is_zero();
-        let until = now + Duration::from_secs(self.st.cfg.alerts.seconds as u64) + self.motion.flight();
+        let until = now + Duration::from_secs((self.st.cfg.alerts.seconds as u64).max(OFFER)) + self.motion.flight();
         self.st.shot = Some(Shot { id, until, away });
         self.flight = away.then(|| Flight { picture: b, at: self.pointer(), width: 230.0, fresh: true });
         self.dirty |= topic::PILL | topic::NOTES;

@@ -137,12 +137,43 @@ impl Shared {
         }
         out
     }
+    /// Where the caret is before a character of a wrapped paragraph.
+    pub fn caret_at(&self, text: &str, size: f32, weight: u16, w: f32, at: usize) -> Rect {
+        let pos: usize = text.chars().take(at).map(char::len_utf16).sum();
+        unsafe {
+            let (mut x, mut y, mut m) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
+            match self.layout(text, size, weight, Some(w)).and_then(|l| l.HitTestTextPosition(pos as u32, false, &mut x, &mut y, &mut m)) {
+                Ok(()) => rect(x, y, 1.6, m.height),
+                Err(_) => rect(0.0, 0.0, 1.6, size * 1.4),
+            }
+        }
+    }
+    /// The places of the characters from `a` to `b` in a wrapped paragraph, line by line.
+    pub fn marks(&self, text: &str, size: f32, weight: u16, w: f32, (a, b): (usize, usize)) -> Vec<Rect> {
+        let units = |n: usize| text.chars().take(n).map(char::len_utf16).sum::<usize>() as u32;
+        let (from, to) = (units(a), units(b));
+        let Ok(l) = self.layout(text, size, weight, Some(w)) else { return vec![] };
+        unsafe {
+            let mut n = 0;
+            // The first call only says how many there are.
+            let _ = l.HitTestTextRange(from, to - from, 0.0, 0.0, None, &mut n);
+            let mut v = vec![DWRITE_HIT_TEST_METRICS::default(); n as usize];
+            if l.HitTestTextRange(from, to - from, 0.0, 0.0, Some(&mut v), &mut n).is_err() {
+                return vec![];
+            }
+            v.iter().map(|m| rect(m.left, m.top, m.width, m.height)).collect()
+        }
+    }
     /// Which character is at `x`.
     pub fn char_at(&self, text: &str, size: f32, weight: u16, x: f32) -> usize {
+        self.char_in(text, size, weight, None, x, 1.0)
+    }
+    /// The same in a paragraph of width `wrap`.
+    pub fn char_in(&self, text: &str, size: f32, weight: u16, wrap: Option<f32>, x: f32, y: f32) -> usize {
         unsafe {
             let (mut trail, mut inside, mut m) = (BOOL(0), BOOL(0), DWRITE_HIT_TEST_METRICS::default());
-            let Ok(l) = self.layout(text, size, weight, None) else { return 0 };
-            if l.HitTestPoint(x, 1.0, &mut trail, &mut inside, &mut m).is_err() {
+            let Ok(l) = self.layout(text, size, weight, wrap) else { return 0 };
+            if l.HitTestPoint(x, y, &mut trail, &mut inside, &mut m).is_err() {
                 return 0;
             }
             let u16s = m.textPosition as usize + if trail.as_bool() { m.length as usize } else { 0 };
@@ -366,6 +397,22 @@ impl<'a> Painter<'a> {
             self.dc.DrawText(glyph.encode_utf16(&mut buf), &f, &r(grow), &b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
         }
     }
+    /// The same, turned clockwise by so many degrees.
+    pub fn icon_turned(&self, glyph: char, a: Rect, size: f32, col: Color, degrees: f32) {
+        let ((sin, cos), b) = (degrees.to_radians().sin_cos(), &self.base);
+        let (x, y) = (a.cx() - a.cx() * cos + a.cy() * sin, a.cy() - a.cx() * sin - a.cy() * cos);
+        let turned = Matrix3x2 {
+            M11: cos * b.M11 + sin * b.M21,
+            M12: cos * b.M12 + sin * b.M22,
+            M21: cos * b.M21 - sin * b.M11,
+            M22: cos * b.M22 - sin * b.M12,
+            M31: x * b.M11 + y * b.M21 + b.M31,
+            M32: x * b.M12 + y * b.M22 + b.M32,
+        };
+        unsafe { self.dc.SetTransform(&turned) }
+        self.icon(glyph, a, size, col);
+        unsafe { self.dc.SetTransform(&self.base) }
+    }
     fn upload(&self, b: &Bitmap) -> Option<ID2D1Bitmap1> {
         let gen = self.gfx.generation();
         if let Some((g, x)) = b.gpu.borrow().as_ref() {
@@ -454,5 +501,26 @@ impl Drop for Painter<'_> {
         while !self.clips.is_empty() {
             self.unclip();
         }
+    }
+}
+
+#[cfg(test)]
+mod note_tests {
+    #[test]
+    fn the_caret_and_the_pointer_agree_in_many_lines() {
+        let sh = crate::gfx::Gfx::fonts().unwrap();
+        let text = "Первая строка 😀 with enough words to need a second line\n\nlast\n";
+        let n = text.chars().count();
+        let at = |i: usize| sh.caret_at(text, 14.0, 400, 160.0, i);
+        // Every line lies below the one before, the empty ones and the one after the last break too.
+        let starts = [0, n - 7, n - 6, n - 5, n];
+        assert!(starts.windows(2).all(|w| at(w[0]).y < at(w[1]).y), "{:?}", starts.map(at));
+        assert_eq!(at(n).x, 0.0);
+        for i in 0..n {
+            let r = at(i);
+            let back = sh.char_in(text, 14.0, 400, Some(160.0), r.x + 0.5, r.cy());
+            assert!(back == i || at(back).y == r.y && (at(back).x - r.x).abs() < 1.0 || text.chars().nth(i) == Some('\n'), "{i} {back}");
+        }
+        assert!(sh.marks(text, 14.0, 400, 160.0, (2, n - 2)).len() >= 4);
     }
 }

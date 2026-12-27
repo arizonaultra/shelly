@@ -5,7 +5,7 @@ use smooth_compose::painter::Shared;
 use smooth_compose::Align;
 use smooth_core::agents::Phase;
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Ai, Count, Detail, Island};
+use smooth_core::config::{Ai, Count, Detail, Island, Shape};
 use smooth_core::date::{countdown, minutes, span, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, tr, weekday_short};
@@ -13,7 +13,10 @@ use smooth_core::{rect, Rect};
 
 pub const H: f32 = 40.0;
 pub const PILL_H: f32 = 46.0;
-pub const SLOT: f32 = 42.0;
+const SLOT: f32 = 42.0;
+/// The bar at the top and the dock at the bottom, where they are two.
+pub const TOP_H: f32 = 34.0;
+pub const DOCK_H: f32 = 64.0;
 const ICON: f32 = 26.0;
 /// The sprite of the mark, among those of the apps.
 const START: &str = "start:";
@@ -55,8 +58,34 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
     }
 }
 
+/// A thin bar at either edge and a dock at the bottom.
+pub fn mac(st: &State) -> bool {
+    st.cfg.bar.shape == Shape::Mac
+}
+/// How much larger the apps are in a dock.
+pub fn zoom(st: &State) -> f32 {
+    if mac(st) {
+        1.4
+    } else {
+        1.0
+    }
+}
+/// The place of one app.
+pub fn slot(st: &State) -> f32 {
+    (SLOT * zoom(st)).round()
+}
+/// An island at rest.
+pub fn height(st: &State, i: Island) -> f32 {
+    match i {
+        Island::Apps if mac(st) => DOCK_H,
+        _ if mac(st) => TOP_H,
+        Island::Pill => PILL_H,
+        _ => H,
+    }
+}
+
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
-    let h = if i == Island::Pill { pill_height(st) } else { H };
+    let h = if i == Island::Pill { pill_height(st) } else { height(st, i) };
     let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h };
     island(&mut f, st, ctx, i);
     (f.x.ceil(), h)
@@ -64,7 +93,9 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
 fn pill_height(st: &State) -> f32 {
     match st.pill() {
         Pill::Toast => 62.0,
-        _ => PILL_H,
+        // Two lines, or a picture.
+        Pill::Agents | Pill::Shot => PILL_H,
+        _ => height(st, Island::Pill),
     }
 }
 pub fn draw(ui: &mut Ui, i: Island) {
@@ -112,6 +143,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
                     match &t.to {
                         To::Sender => Act::NoteOpen(t.note.id),
                         To::Thread(id) => Act::Agent(id.clone()),
+                        To::File(p) => Act::Reveal(p.clone()),
                         To::Update => Act::Open(What::Update),
                     },
                 )
@@ -120,7 +152,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
                 [a] => (format!("{}: {}", a.title, doing(a.phase)), Act::Agent(a.id.clone())),
                 _ => ("T3 Code".into(), st.t3().map_or(Act::Toggle(What::Home), |a| Act::App(a.id.clone()))),
             },
-            Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
+            Pill::Shot => (format!("{}: {}", tr("Screenshot"), tr("Draw on it")), Act::Edit(st.stash.get(st.shot?.id)?.face()?.to_string())),
             Pill::Code => (format!("{}: {}", tr("Copy"), st.code.as_ref()?.digits), Act::CopyCode),
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
@@ -133,7 +165,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
-        Island::Status | Island::Apps => None,
+        Island::Status | Island::Apps | Island::Mark => None,
     }
 }
 
@@ -210,9 +242,11 @@ pub fn net_glyph(st: &State) -> char {
     }
 }
 pub fn volume_glyph(st: &State) -> char {
-    let s = &st.sound;
-    match (s.volume * 100.0) as u32 {
-        _ if s.muted => g::MUTE,
+    loudness(st.sound.volume, st.sound.muted)
+}
+pub fn loudness(volume: f32, muted: bool) -> char {
+    match (volume * 100.0) as u32 {
+        _ if muted => g::MUTE,
         0 => g::VOLUME[0],
         1..=33 => g::VOLUME[1],
         34..=66 => g::VOLUME[2],
@@ -234,6 +268,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     match i {
         Island::Pill => return pill(f, st),
         Island::Apps => return apps(f, st, ctx),
+        Island::Mark => return front(f, st),
         Island::Status => {
             f.gap(6.0);
             let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
@@ -413,29 +448,56 @@ pub fn level_color(c: &Palette, level: u8) -> Color {
     }
 }
 
+/// The mark, with what there is to do with the computer, and the app in front, with its windows.
+fn front(f: &mut Flow, st: &State) {
+    let c = f.c;
+    f.gap(8.0);
+    f.add(34.0, |ui, r| {
+        super::welcome::mark(ui, r.center(16.0, 16.0));
+        ui.spot(r.center(34.0, r.h - 8.0), tr("Power"), 9.0, Act::Open(What::Menu(Menu::Power)));
+    });
+    if let Some(id) = st.owner.get(&st.active) {
+        let name = st.app_name(id);
+        let w = f.sh.measure(&name, 13.0, 700, None).0.ceil().min(220.0) + 1.0;
+        f.add(w + 18.0, |ui, r| {
+            let s = ui.spot(r.center(r.w, r.h - 8.0), &name, 9.0, Act::Windows(id.clone()));
+            s.alt = Act::Open(What::Menu(Menu::App(id.clone())));
+            ui.text(&name, r.inset(9.0, 0.0), 13.0, 700, c.text);
+        });
+    }
+    f.gap(6.0);
+}
+
 fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     let c = f.c;
+    let (z, slot) = (zoom(st), slot(st));
+    let pic = (ICON * z).round();
     f.gap(5.0);
-    f.add(SLOT, |ui, r| {
-        let a = r.center(36.0, 32.0);
-        ui.out.sprites.push(Sprite { key: START.into(), r: a.center(ICON, ICON), draw: Drawn::Mark, magnify: true });
-        let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
+    f.add(slot, |ui, r| {
+        let a = r.center(36.0 * z, 32.0 * z);
+        ui.out.sprites.push(Sprite { key: START.into(), r: a.center(pic, pic), draw: Drawn::Mark, magnify: true });
+        let s = ui.spot(a, tr("Start"), 11.0 * z, Act::Toggle(What::Start));
         s.alt = Act::Open(What::Menu(Menu::Power));
         s.pic = Some(START.into());
     });
     let n = st.tasks.len().min(ctx.apps);
     for t in &st.tasks[..n] {
-        f.add(SLOT, |ui, r| {
+        f.add(slot, |ui, r| {
             let name = st.app_name(&t.id);
             let on = t.windows.contains(&st.active);
             let alert = st.alert(t);
             let open = if t.windows.is_empty() { String::new() } else { format!(", {}", plural(t.windows.len() as u64, "window", "windows", ["okno", "okna", "okien"])) };
-            let s = ui.spot(r.center(38.0, 34.0), &format!("{name}{open}"), 11.0, Act::App(t.id.clone()));
+            let s = ui.spot(r.center(38.0 * z, 34.0 * z), &format!("{name}{open}"), 11.0 * z, Act::App(t.id.clone()));
             s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
             s.tip = Some(name.clone());
             s.drag = Some(t.id.clone());
             s.pic = s.drag.clone();
-            let icon = rect(r.cx() - ICON / 2.0, r.cy() - ICON / 2.0 - 1.0, ICON, ICON);
+            let icon = rect(r.cx() - pic / 2.0, r.cy() - pic / 2.0 - 1.0, pic, pic);
+            if on {
+                // The one in use lies on a tile of its own.
+                let tile = icon.inset(-4.0 * z, -3.0 * z);
+                ui.p.fill(tile, 9.0 * z, c.accent.alpha(0.24));
+            }
             let key = st.cfg.bar.icons.get(&t.id).unwrap_or(&t.id);
             let draw = match ui.st.icon(key) {
                 Some(b) => Drawn::Icon(b, 1.0),
@@ -443,29 +505,30 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             };
             ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw, magnify: true });
             if !t.windows.is_empty() {
-                let w = if on {
-                    16.0
+                // Long for the one in use, longer than a dot for several windows.
+                let (w, h) = if on {
+                    (20.0 * z, 4.0)
                 } else if t.windows.len() > 1 {
-                    9.0
+                    (12.0 * z, 4.0)
                 } else {
-                    4.0
+                    (5.0, 5.0)
                 };
                 let col = if alert {
                     c.warn
                 } else if on {
                     c.accent
                 } else {
-                    c.faint
+                    c.text.alpha(0.82)
                 };
-                ui.out.sprites.push(Sprite { key: format!("dot:{}", t.id), r: rect(r.cx() - w / 2.0, r.bottom() - 6.0, w, 3.4), draw: Drawn::Dot(col), magnify: false });
+                ui.out.sprites.push(Sprite { key: format!("dot:{}", t.id), r: rect(r.cx() - w / 2.0, r.bottom() - 4.0 * z - h / 2.0, w, h), draw: Drawn::Dot(col), magnify: false });
             }
         });
     }
     if n < st.tasks.len() {
-        f.add(SLOT, |ui, r| {
+        f.add(slot, |ui, r| {
             let alert = st.tasks[n..].iter().any(|t| st.alert(t));
             ui.p.icon(g::MORE, r, 16.0, if alert { c.warn } else { c.dim });
-            ui.spot(r.center(36.0, 32.0), tr("More apps"), 11.0, Act::Toggle(What::Widget(Island::Apps)));
+            ui.spot(r.center(36.0 * z, 32.0 * z), tr("More apps"), 11.0 * z, Act::Toggle(What::Widget(Island::Apps)));
         });
     }
     f.gap(5.0);
@@ -545,6 +608,29 @@ fn pill(f: &mut Flow, st: &State) {
         }
         Pill::Media => {
             let Some(t) = &st.track else { return };
+            if f.h < H {
+                // One line, where there is no room for two.
+                f.gap(12.0);
+                f.add(22.0, |ui, r| {
+                    let r = r.center(22.0, 22.0);
+                    match &st.cover {
+                        Some(k) => ui.p.image(&k.1, r, 6.0, 1.0),
+                        None => ui.picture(&IconRef::App(t.app.clone()), r),
+                    }
+                });
+                f.gap(9.0);
+                for (s, weight, col, most) in [(&t.title, 600, c.text, 240.0), (&t.artist, 400, c.dim, 160.0)] {
+                    if !s.is_empty() {
+                        let w = f.sh.measure(s, 13.0, weight, None).0.ceil().min(most) + 1.0;
+                        f.add(w, |ui, r| ui.text(s, r, 13.0, weight, col));
+                        f.gap(8.0);
+                    }
+                }
+                f.gap(4.0);
+                f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 16.0), music_color(st))));
+                f.gap(12.0);
+                return;
+            }
             f.gap(8.0);
             f.add(30.0, |ui, r| {
                 let r = r.center(30.0, 30.0);
@@ -641,7 +727,7 @@ fn pill(f: &mut Flow, st: &State) {
                 }
             });
             f.gap(11.0);
-            let (title, sub) = (tr("Screenshot"), tr("Drag it anywhere"));
+            let (title, sub) = (tr("Screenshot"), tr("Click to draw on it, or drag it"));
             let w = f.sh.measure(title, 13.0, 600, None).0.max(f.sh.measure(sub, 11.5, 400, None).0).ceil() + 2.0;
             f.add(w, |ui, r| {
                 ui.text(title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);

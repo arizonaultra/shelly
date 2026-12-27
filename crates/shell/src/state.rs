@@ -8,6 +8,7 @@ use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::ics::Event;
 use smooth_core::release::{Release, Version};
+use smooth_core::sides::Kept;
 use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
 use smooth_core::tasks::Task;
@@ -23,6 +24,10 @@ use std::time::{Duration, Instant};
 /// Something that can be shown in a piece of glass.
 #[derive(Clone, Debug, PartialEq)]
 pub enum What {
+    /// Only the music, small, called by a key.
+    Player,
+    /// A message, and a field to answer it.
+    Reply,
     Island(Island),
     Home,
     Start,
@@ -113,6 +118,19 @@ pub enum Field {
     Filter,
     /// The search in what was copied.
     Clips,
+    /// An answer to a message.
+    Reply,
+    /// A to-do, with all of its text and as many lines as it needs.
+    Note,
+}
+
+/// The to-do whose whole text is shown beside the list.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Note {
+    pub at: usize,
+    pub scroll: f32,
+    /// The wheel was turned, so the view does not follow the caret.
+    pub free: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -177,7 +195,13 @@ pub enum Act {
     Edit(String),
     TodoDone(usize),
     TodoDelete(usize),
+    /// Show all of it, or no longer.
+    TodoOpen(usize),
+    TodoClose,
+    TodoCopy(usize),
     NoteOpen(u32),
+    /// Go on with the answer in the program itself.
+    ReplyThere,
     /// Show a thread of T3 Code.
     Agent(String),
     NoteDismiss(u32),
@@ -215,6 +239,10 @@ pub enum Act {
     LookForUpdate,
     Update,
     ColorPicker,
+    /// Choose a folder where films are rendered.
+    RenderFolder,
+    /// Forget where windows were.
+    LayoutDelete(usize),
     Quit,
     RestartExplorer,
 }
@@ -251,6 +279,19 @@ impl Timer {
     }
 }
 
+/// A message that is being answered.
+#[derive(Clone, Debug)]
+pub struct Answer {
+    pub note: os::notify::Note,
+    pub stage: Answering,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answering {
+    Writing,
+    Sending,
+    Failed,
+}
+
 /// Something the pill says for a few seconds.
 #[derive(Clone, Debug)]
 pub struct Toast {
@@ -265,6 +306,8 @@ pub enum To {
     Sender,
     /// A thread of T3 Code.
     Thread(String),
+    /// Shows this file in its folder.
+    File(String),
     Update,
 }
 
@@ -276,6 +319,8 @@ pub struct Update {
     pub stage: Stage,
     /// When GitHub answered last, in local time.
     pub looked: Option<i64>,
+    /// It installs what it finds by itself, and keeps quiet about what goes wrong.
+    pub alone: bool,
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Stage {
@@ -373,6 +418,7 @@ pub struct State {
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
     pub toast: Option<Toast>,
+    pub answer: Option<Answer>,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
     pub code: Option<Code>,
@@ -385,6 +431,9 @@ pub struct State {
     pub events: Vec<Event>,
     pub own: Vec<OwnEvent>,
     pub todos: Vec<Todo>,
+    /// Where windows were, by the number of the key, counted from 0.
+    pub layouts: BTreeMap<usize, Vec<Kept>>,
+    pub note: Option<Note>,
     pub stash: Stash,
     pub screen: ScreenTime,
     pub accounts: Vec<Plan>,
@@ -411,6 +460,8 @@ pub struct State {
     pub screen_day: i64,
     pub wifi_ask: Option<String>,
     pub switch: Vec<isize>,
+    /// Those of them that stand for several windows side by side: which, and where on the screen, from 0 to 1.
+    pub sides: HashMap<isize, Vec<(isize, smooth_core::Rect)>>,
     pub monitor: isize,
     pub claude_ready: bool,
     pub autostart: bool,
@@ -457,6 +508,7 @@ impl State {
             notes: vec![],
             notes_denied: false,
             toast: None,
+            answer: None,
             code: None,
             shot: None,
             volume_until: None,
@@ -466,6 +518,8 @@ impl State {
             events: vec![],
             own: vec![],
             todos: vec![],
+            layouts: BTreeMap::new(),
+            note: None,
             stash: Default::default(),
             screen: Default::default(),
             accounts: vec![],
@@ -488,6 +542,7 @@ impl State {
             screen_day: 0,
             wifi_ask: None,
             switch: vec![],
+            sides: HashMap::new(),
             monitor: 0,
             claude_ready: false,
             autostart: false,
@@ -539,6 +594,12 @@ impl State {
             return a.name.clone();
         }
         self.names.get(id).cloned().unwrap_or_else(|| os::util::file_stem(id))
+    }
+    /// How loud the program is whose music is shown, once it has made a sound.
+    pub fn player(&self) -> Option<&os::audio::Session> {
+        let id = &self.track.as_ref()?.app;
+        let target = self.app(id).map_or("", |a| a.target.as_str());
+        self.sound.sessions.iter().filter(|s| s.is(id, target)).max_by_key(|s| (s.app == *id, s.playing))
     }
     pub fn app(&self, id: &str) -> Option<&os::apps::App> {
         self.apps.iter().find(|a| a.id == id)

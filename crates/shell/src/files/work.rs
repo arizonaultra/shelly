@@ -1,0 +1,436 @@
+//! Everything the file manager waits for happens on other threads and comes back as a message.
+use smooth_core::files::{is_root, matches, Entry, Film};
+use smooth_platform::bulk::{self, Diff, Gauge, Plan, Reel};
+use smooth_platform::disk::{self, Drive, Op, Outcome, Watch};
+use smooth_platform::image::Pixels;
+use smooth_platform::util::{hwnd, thread};
+use smooth_platform::{apps, image};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+use windows::core::*;
+use windows::Media::Core::MediaSource;
+use windows::Media::Playback::*;
+use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::System::Ole::OleInitialize;
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+use windows::UI::Composition::*;
+
+#[derive(Clone, Debug, Default)]
+pub struct Info {
+    pub path: String,
+    pub kind: String,
+    /// Width×height, frames per second, how long, and so on.
+    pub facts: Vec<String>,
+    pub text: Option<String>,
+}
+
+pub enum Msg {
+    Listed(String, std::result::Result<Vec<Entry>, String>),
+    Letters(Vec<String>),
+    Drive(Drive),
+    Picture(String, Option<Pixels>),
+    Info(Info),
+    Weight(String, Option<u64>),
+    /// What the pointer rests on. Of a folder the size comes later.
+    Peek(u64, Box<super::card::Peek>),
+    Peeked(u64, u64),
+    Found(u64, Vec<Entry>, bool),
+    Done(Op, Outcome),
+    Changed(String),
+    /// A typed path: the list it is for, and whether it is a folder. `None`: there is no such thing.
+    Resolved(usize, String, Option<bool>),
+    /// Films that were asked about, by their keys.
+    Films(Vec<(String, Film)>),
+    Frame(String, usize, Option<Pixels>),
+    Planned(Plan),
+    Compared(u64, std::result::Result<Diff, String>),
+    /// Files that are the same, group by group.
+    Twins(u64, Vec<Vec<Entry>>),
+    /// How much was read, and how much there is to read.
+    Progress(u64, u64, u64),
+    Template(String, Vec<String>),
+    Media(String, std::result::Result<MediaSource, String>),
+}
+
+#[derive(Clone)]
+pub struct Link {
+    pub tx: Sender<Msg>,
+    pub win: isize,
+}
+impl Link {
+    pub fn send(&self, m: Msg) {
+        let _ = self.tx.send(m);
+        unsafe {
+            let _ = PostMessageW(Some(hwnd(self.win)), crate::win::WAKE, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// The film and the place in it that the pointer is over now.
+type Frames = Arc<(Mutex<Option<(String, usize)>>, Condvar)>;
+type Queue = Arc<(Mutex<Vec<(String, String)>>, Condvar)>;
+pub struct Works {
+    pub link: Link,
+    pictures: Queue,
+    ops: Sender<(Op, Arc<Gauge>)>,
+    films: Sender<(String, String)>,
+    frames: Frames,
+    compare: Arc<AtomicU64>,
+    pub watch: Arc<Watch>,
+    search: Arc<AtomicU64>,
+    weigh: Arc<AtomicU64>,
+    peek: Arc<AtomicU64>,
+}
+
+/// Longer side of a small picture and of the one in the preview, in pixels.
+const SMALL: i32 = 320;
+const LARGE: i32 = 1200;
+
+fn picture(key: &str, path: &str) -> Option<Pixels> {
+    match key.split_once(':')?.0 {
+        "t" => apps::preview(path, SMALL),
+        // As sharp as the screen, only for pictures.
+        "b" => image::load(path, 2600).ok(),
+        "v" => apps::preview(path, LARGE).or_else(|| image::load(path, LARGE as u32).ok()),
+        _ if key.starts_with("i:big:") => apps::icon(path, 256),
+        _ => apps::icon(path, 48),
+    }
+}
+
+impl Works {
+    pub fn new(link: Link) -> Result<Works> {
+        let pictures: Queue = Default::default();
+        for _ in 0..4 {
+            let (q, link) = (pictures.clone(), link.clone());
+            thread("pictures", move || loop {
+                let (key, path) = {
+                    let mut v = q.0.lock().unwrap();
+                    loop {
+                        // The last one asked for is the one being looked at.
+                        match v.pop() {
+                            Some(x) => break x,
+                            None => v = q.1.wait(v).unwrap(),
+                        }
+                    }
+                };
+                let p = picture(&key, &path);
+                link.send(Msg::Picture(key, p));
+            });
+        }
+        let l = link.clone();
+        let watch = Arc::new(Watch::new(move |p| l.send(Msg::Changed(p)))?);
+        let (ops, rx) = std::sync::mpsc::channel::<(Op, Arc<Gauge>)>();
+        let (l, w) = (link.clone(), watch.clone());
+        // One after the other: two copies at once only slow each other down.
+        let work = move || {
+            let _ = unsafe { OleInitialize(None) };
+            for (op, g) in rx {
+                let alone = !matches!(op, Op::Copy(..) | Op::Put { cut: false, over: false, .. } | Op::Zip(..) | Op::NewFile(..) | Op::NewFolder(..) | Op::Tree(..));
+                if alone {
+                    w.hold(true);
+                }
+                let out = disk::run(&op, l.win, &g);
+                if alone {
+                    w.hold(false);
+                }
+                l.send(Msg::Done(op, out));
+            }
+        };
+        std::thread::Builder::new().name("operations".into()).spawn(work).map_err(|e| Error::new(windows::Win32::Foundation::E_FAIL, e.to_string()))?;
+        let (films, rx) = std::sync::mpsc::channel::<(String, String)>();
+        let l = link.clone();
+        thread("films", move || {
+            while let Ok(first) = rx.recv() {
+                let (mut v, began, mut next) = (vec![], Instant::now(), Some(first));
+                while let Some((key, path)) = next {
+                    v.push((key, bulk::film(&path)));
+                    next = if began.elapsed() < Duration::from_millis(200) { rx.try_recv().ok() } else { None };
+                }
+                l.send(Msg::Films(v));
+            }
+        });
+        let frames = Frames::default();
+        let (q, l) = (frames.clone(), link.clone());
+        thread("frames", move || {
+            let mut reel: Option<Reel> = None;
+            let mut bad = String::new();
+            loop {
+                let (path, k) = {
+                    let mut v = q.0.lock().unwrap();
+                    loop {
+                        if let Some(x) = v.take() {
+                            break x;
+                        }
+                        if reel.is_some() {
+                            // Lets go of the file, so that it can be renamed or deleted.
+                            let (w, late) = q.1.wait_timeout(v, Duration::from_millis(500)).unwrap();
+                            v = w;
+                            if late.timed_out() && v.is_none() {
+                                reel = None;
+                            }
+                        } else {
+                            v = q.1.wait(v).unwrap();
+                        }
+                    }
+                };
+                if path == bad {
+                    continue;
+                }
+                if reel.as_ref().is_none_or(|r| r.path != path) {
+                    reel = if bulk::elsewhere(&path) { None } else { Reel::open(&path).ok() };
+                }
+                let p = reel.as_ref().and_then(|r| r.at((k as f32 + 0.5) / super::FRAMES as f32, 270).ok());
+                if p.is_none() {
+                    bad = path.clone();
+                }
+                l.send(Msg::Frame(path, k, p));
+            }
+        });
+        Ok(Works { link, pictures, films, frames, compare: Default::default(), ops, watch, search: Default::default(), weigh: Default::default(), peek: Default::default() })
+    }
+    pub fn list(&self, dir: String) {
+        let link = self.link.clone();
+        thread("list", move || {
+            let r = disk::list(&dir);
+            link.send(Msg::Listed(dir, r));
+        });
+    }
+    pub fn drives(&self) {
+        let link = self.link.clone();
+        thread("drives", move || {
+            let all = disk::letters();
+            link.send(Msg::Letters(all.clone()));
+            // One that does not answer must not keep the others waiting.
+            for d in all {
+                let link = link.clone();
+                thread("drive", move || link.send(Msg::Drive(disk::drive(&d))));
+            }
+        });
+    }
+    pub fn pictures(&self, all: Vec<(String, String)>) -> Vec<String> {
+        let mut v = self.pictures.0.lock().unwrap();
+        v.extend(all.into_iter().rev());
+        // What was scrolled past long ago is not worth the wait. It is asked for again when it is seen.
+        let extra = v.len().saturating_sub(300);
+        let dropped = v.drain(..extra).map(|x| x.0).collect();
+        self.pictures.1.notify_all();
+        dropped
+    }
+    pub fn info(&self, e: &Entry) {
+        let (link, e) = (self.link.clone(), e.clone());
+        thread("info", move || {
+            let mut i = Info { path: e.path.clone(), ..Default::default() };
+            if !e.folder {
+                for (n, (_, t)) in disk::details(&e.path).into_iter().enumerate() {
+                    if n == 0 {
+                        i.kind = t;
+                    } else {
+                        i.facts.push(t);
+                    }
+                }
+                if super::is_text(&e.name) {
+                    i.text = disk::beginning(&e.path, 64 << 10);
+                }
+            }
+            link.send(Msg::Info(i));
+        });
+    }
+    pub fn op(&self, op: Op, g: Arc<Gauge>) {
+        let _ = self.ops.send((op, g));
+    }
+    pub fn films(&self, v: Vec<(String, String)>) {
+        v.into_iter().for_each(|x| {
+            let _ = self.films.send(x);
+        });
+    }
+    pub fn frame(&self, path: String, k: usize) {
+        *self.frames.0.lock().unwrap() = Some((path, k));
+        self.frames.1.notify_one();
+    }
+    /// Looks for names that are taken before anything is copied.
+    pub fn plan(&self, from: Vec<String>, dir: String, cut: bool) {
+        let link = self.link.clone();
+        thread("plan", move || link.send(Msg::Planned(bulk::plan(&from, &dir, cut))));
+    }
+    pub fn compare(&self, a: String, b: String) -> u64 {
+        let me = self.compare.fetch_add(1, Relaxed) + 1;
+        let (link, now) = (self.link.clone(), self.compare.clone());
+        thread("compare", move || {
+            // Hidden files count, too: one of these may be a backup.
+            let r = bulk::compare(&a, &b, true, &|| now.load(Relaxed) != me);
+            link.send(Msg::Compared(me, r));
+        });
+        me
+    }
+    pub fn stop_compare(&self) {
+        self.compare.fetch_add(1, Relaxed);
+    }
+    pub fn twins(&self, root: String) -> u64 {
+        let me = self.search.fetch_add(1, Relaxed) + 1;
+        let (link, now) = (self.link.clone(), self.search.clone());
+        thread("twins", move || {
+            if let Some(v) = bulk::twins(&root, &|| now.load(Relaxed) != me, &mut |a, b| link.send(Msg::Progress(me, a, b))) {
+                link.send(Msg::Twins(me, v));
+            }
+        });
+        me
+    }
+    pub fn biggest(&self, root: String) -> u64 {
+        let me = self.search.fetch_add(1, Relaxed) + 1;
+        let (link, now) = (self.link.clone(), self.search.clone());
+        thread("biggest", move || {
+            if let Some(v) = bulk::biggest(&root, 200, &|| now.load(Relaxed) != me) {
+                link.send(Msg::Found(me, v, true));
+            }
+        });
+        me
+    }
+    pub fn template(&self, dir: String) {
+        let link = self.link.clone();
+        thread("template", move || {
+            let v = bulk::tree(&dir, 200);
+            link.send(Msg::Template(smooth_core::files::name_of(&dir).into(), v));
+        });
+    }
+    /// What to tell about a file or a folder. Only the last one asked for is told about.
+    pub fn peek(&self, path: String, hidden: bool) {
+        let me = self.peek.fetch_add(1, Relaxed) + 1;
+        let (link, now) = (self.link.clone(), self.peek.clone());
+        thread("peek", move || {
+            let p = super::card::peek(&path, hidden);
+            let folder = p.e.folder && !is_root(&path);
+            if now.load(Relaxed) != me {
+                return;
+            }
+            link.send(Msg::Peek(me, Box::new(p)));
+            if let Some(w) = folder.then(|| disk::weight(&path, &|| now.load(Relaxed) != me)).flatten() {
+                link.send(Msg::Peeked(me, w));
+            }
+        });
+    }
+    pub fn stop_peek(&self) {
+        self.peek.fetch_add(1, Relaxed);
+    }
+    pub fn peeking(&self, token: u64) -> bool {
+        self.peek.load(Relaxed) == token
+    }
+    pub fn weigh(&self, dirs: Vec<String>) {
+        let (link, now) = (self.link.clone(), self.weigh.clone());
+        let me = now.load(Relaxed);
+        thread("weigh", move || {
+            for d in dirs {
+                let w = disk::weight(&d, &|| now.load(Relaxed) != me);
+                link.send(Msg::Weight(d, w));
+            }
+        });
+    }
+    pub fn stop_weighing(&self) {
+        self.weigh.fetch_add(1, Relaxed);
+    }
+    /// Everything below a folder whose name fits. The number says which answers belong to it.
+    pub fn search(&self, root: String, what: String, hidden: bool) -> u64 {
+        let me = self.search.fetch_add(1, Relaxed) + 1;
+        let (link, now) = (self.link.clone(), self.search.clone());
+        thread("search", move || {
+            let (mut left, mut found, mut told) = (vec![root], vec![], Instant::now());
+            // Depth first keeps the list of what is left short.
+            while let Some(d) = left.pop() {
+                for e in disk::list(&d).unwrap_or_default() {
+                    if e.hidden && !hidden {
+                        continue;
+                    }
+                    if e.folder {
+                        left.push(e.path.clone());
+                    }
+                    if matches(&e.name, &what) {
+                        found.push(e);
+                    }
+                }
+                if now.load(Relaxed) != me {
+                    return;
+                }
+                if !found.is_empty() && told.elapsed() > Duration::from_millis(150) {
+                    link.send(Msg::Found(me, std::mem::take(&mut found), false));
+                    told = Instant::now();
+                }
+            }
+            link.send(Msg::Found(me, found, true));
+        });
+        me
+    }
+    pub fn stop_search(&self) {
+        self.search.fetch_add(1, Relaxed);
+    }
+    pub fn resolve(&self, pane: usize, path: String) {
+        let link = self.link.clone();
+        thread("resolve", move || {
+            let m = std::fs::metadata(&path).ok().map(|m| m.is_dir());
+            let m = if path.is_empty() || is_root(&path) { Some(m.unwrap_or(path.is_empty())).filter(|x| *x) } else { m };
+            link.send(Msg::Resolved(pane, path, m));
+        });
+    }
+    pub fn media(&self, path: String) {
+        let link = self.link.clone();
+        thread("media", move || {
+            let open = || {
+                let f = windows::Storage::StorageFile::GetFileFromPathAsync(&HSTRING::from(&path))?.join()?;
+                MediaSource::CreateFromStorageFile(&f)
+            };
+            let r = open().map_err(|e| e.message());
+            link.send(Msg::Media(path, r));
+        });
+    }
+}
+
+/// A film or a sound in the preview.
+pub struct Player {
+    pub path: String,
+    mp: MediaPlayer,
+    pub visual: SpriteVisual,
+    _surface: MediaPlayerSurface,
+}
+impl Player {
+    pub fn new(c: &Compositor, path: &str, src: &MediaSource) -> Result<Player> {
+        let mp = MediaPlayer::new()?;
+        // The keys of the keyboard belong to the music, not to a file that is looked at.
+        mp.CommandManager()?.SetIsEnabled(false)?;
+        mp.SetSource(src)?;
+        let surface = mp.GetSurface(c)?;
+        let brush = c.CreateSurfaceBrush()?;
+        brush.SetSurface(&surface.CompositionSurface()?)?;
+        brush.SetStretch(CompositionStretch::Uniform)?;
+        let visual = c.CreateSpriteVisual()?;
+        visual.SetBrush(&brush)?;
+        mp.Play()?;
+        Ok(Player { path: path.into(), mp, visual, _surface: surface })
+    }
+    pub fn size(&self, w: f32, h: f32) {
+        let _ = self.mp.SetSurfaceSize(windows::Foundation::Size { Width: w.max(2.0), Height: h.max(2.0) });
+        let _ = self.visual.SetSize(windows_numerics::Vector2 { X: w, Y: h });
+    }
+    pub fn playing(&self) -> bool {
+        self.mp.PlaybackSession().and_then(|s| s.PlaybackState()).is_ok_and(|s| s == MediaPlaybackState::Playing || s == MediaPlaybackState::Opening || s == MediaPlaybackState::Buffering)
+    }
+    pub fn toggle(&self) {
+        let _ = if self.playing() { self.mp.Pause() } else { self.mp.Play() };
+    }
+    /// Where it is and how long it is, in seconds.
+    pub fn time(&self) -> (f32, f32) {
+        let s = |t: Result<windows::Foundation::TimeSpan>| t.map_or(0.0, |t| t.Duration as f32 / 1e7);
+        self.mp.PlaybackSession().map_or((0.0, 0.0), |p| (s(p.Position()), s(p.NaturalDuration())))
+    }
+    pub fn seek(&self, part: f32) {
+        let to = (self.time().1 * part.clamp(0.0, 1.0)) as f64 * 1e7;
+        if let Ok(s) = self.mp.PlaybackSession() {
+            let _ = s.SetPosition(windows::Foundation::TimeSpan { Duration: to as i64 });
+        }
+    }
+}
+impl Drop for Player {
+    fn drop(&mut self) {
+        // Lets go of the file, so that it can be renamed or deleted.
+        let _ = self.mp.Close();
+    }
+}

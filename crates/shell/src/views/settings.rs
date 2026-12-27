@@ -4,7 +4,6 @@ use super::welcome::mark;
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::config::*;
-use smooth_core::date::minutes;
 use smooth_core::i18n::{plural, tr};
 use smooth_core::release::Version;
 use smooth_core::usage::seats;
@@ -100,7 +99,10 @@ impl List<'_, '_, '_> {
         self.card(title, sub, ctl).map(|r| r.inset(ROW_PAD, 0.0))
     }
     fn card(&mut self, title: &str, sub: &str, ctl: f32) -> Option<Rect> {
-        let r = self.a.cut_top(if sub.is_empty() { 50.0 } else { 62.0 }).inset(0.0, 3.0);
+        self.tall(title, sub, ctl, if sub.is_empty() { 50.0 } else { 62.0 })
+    }
+    fn tall(&mut self, title: &str, sub: &str, ctl: f32, h: f32) -> Option<Rect> {
+        let r = self.a.cut_top(h).inset(0.0, 3.0);
         if self.dry {
             return None;
         }
@@ -180,6 +182,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Github => "GitHub",
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
+        Island::Mark => tr("App in front"),
     }
 }
 
@@ -224,15 +227,29 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Bar => {
             l.section(tr("Position"));
-            l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
+            let mac = cfg.bar.shape == Shape::Mac;
+            let mut shapes = picks!(cfg.bar.shape, bar.shape; tr("Islands") => Shape::Islands, tr("Strip") => Shape::Strip, tr("Full width") => Shape::Full).to_vec();
+            // Like there, the bar starts at the top.
+            let like: Change = Rc::new(|c: &mut Config| {
+                if c.bar.shape != Shape::Mac {
+                    (c.bar.shape, c.bar.edge) = (Shape::Mac, Edge::Top);
+                }
+            });
+            shapes.push((tr("Like macOS"), mac, like));
+            l.pick(tr("Shape"), tr("Pieces, one strip, or a bar and a dock"), &shapes);
+            let sub = if mac { tr("Of the bar; the dock is always at the bottom") } else { "" };
+            l.pick(tr("Place on the screen"), sub, picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
             l.pick(
-                tr("Hide by itself"),
+                if cfg.bar.shape == Shape::Mac { tr("Hide the dock") } else { tr("Hide by itself") },
                 tr("Touch the edge of the screen to bring it back"),
                 picks!(cfg.bar.hide, bar.hide; tr("Never") => Hide::Never, tr("When in the way") => Hide::Covered, tr("Always") => Hide::Always),
             );
+            if cfg.bar.hide == Hide::Never || cfg.bar.shape == Shape::Mac {
+                l.toggle(tr("Keep space for the bar"), tr("Maximised windows do not go under it"), cfg.bar.reserve_space, |c| c.bar.reserve_space ^= true);
+            }
             match cfg.bar.hide {
-                Hide::Never => l.toggle(tr("Keep space for the bar"), tr("Maximised windows end above it"), cfg.bar.reserve_space, |c| c.bar.reserve_space ^= true),
+                Hide::Never => {}
                 Hide::Covered => l.note(tr("The bar leaves while a window reaches it. The pill still comes out for notifications, codes and the volume.")),
                 Hide::Always => l.note(tr("The pill still comes out for notifications, codes and the volume.")),
             }
@@ -281,7 +298,13 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Show in the pill"), "", cfg.alerts.in_pill, |c| c.alerts.in_pill ^= true);
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; "4 s" => 4, "6 s" => 6, "10 s" => 10, "20 s" => 20));
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
-            l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
+            l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment: click to draw on them, or drag them where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
+            l.section(tr("Finished renders"));
+            for p in &cfg.alerts.renders {
+                let k = p.clone();
+                l.button(p, tr("Films in the RENDER folders in there"), tr("Remove"), Act::Set(Rc::new(move |c| c.alerts.renders.retain(|x| *x != k))));
+            }
+            l.button(tr("Tell when a render is ready"), tr("Choose a folder with your projects"), tr("Add a folder"), Act::RenderFolder);
             l.section("T3 Code");
             l.pick(
                 tr("Agents"),
@@ -302,6 +325,9 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Taken over from Windows"));
             l.toggle(tr("Windows key"), tr("Start, Win+1–9, Win+A, Win+B, Win+S"), cfg.general.win_key, |c| c.general.win_key ^= true);
             l.toggle("Alt+Tab", tr("Live window switcher; type to filter, Del closes"), cfg.general.alt_tab, |c| c.general.alt_tab ^= true);
+            if cfg.general.alt_tab {
+                l.toggle(tr("Keep windows side by side together"), tr("Alt+Tab brings back all that share the screen"), cfg.general.alt_tab_sides, |c| c.general.alt_tab_sides ^= true);
+            }
             l.toggle(tr("Volume keys"), tr("The pill shows the volume instead of the Windows bubble"), cfg.general.media_keys, |c| c.general.media_keys ^= true);
             l.toggle(
                 "Win+V",
@@ -309,6 +335,13 @@ fn rows(l: &mut List, p: Page) {
                 cfg.general.clips_key,
                 |c| c.general.clips_key ^= true,
             );
+            l.toggle("Win+`", tr("A small player; ` is the key below Esc"), cfg.general.player_key, |c| c.general.player_key ^= true);
+            l.toggle(tr("Window layouts"), tr("Win+Ctrl+1–9 remembers where windows are, Win+Alt+1–9 brings them back"), cfg.general.layout_keys, |c| c.general.layout_keys ^= true);
+            for (n, v) in &st.layouts {
+                let mut names: Vec<&str> = v.iter().map(|k| k.name.as_str()).collect();
+                names.dedup();
+                l.button(&format!("{} {}", tr("Layout"), n + 1), &names.join(", "), tr("Remove"), Act::LayoutDelete(*n));
+            }
             l.section(tr("All shortcuts"));
             for (k, t) in [
                 ("Win", tr("Start and search")),
@@ -317,6 +350,9 @@ fn rows(l: &mut List, p: Page) {
                 ("Win + A", tr("Quick settings")),
                 ("Win + B", tr("Apps in the background")),
                 ("Win + V", tr("What you copied")),
+                ("Win + `", tr("Player")),
+                ("Win + Ctrl + 1…9", tr("Remember where windows are")),
+                ("Win + Alt + 1…9", tr("Bring windows back")),
                 ("Alt + Tab", tr("Switch windows")),
                 ("Ctrl + ↵", tr("Open a result as administrator")),
                 ("Esc", tr("Close")),
@@ -425,18 +461,20 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::About => {
             l.section(smooth_core::APP);
+            l.row(&format!("{} {}", tr("Version"), Version::own()), tr("Made from Smooth by fursonek"), 0.0);
+            l.toggle(tr("Update by itself"), tr("New versions come from GitHub and are installed once you take a break"), cfg.general.updates, |c| c.general.updates ^= true);
             let u = &st.update;
-            let title = format!("{} {}", tr("Version"), Version::own());
-            let last = || u.looked.map_or(String::new(), |t| format!("{} {}", tr("looked at"), st.clock(minutes(t))));
-            match (&u.stage, u.newer()) {
-                (Stage::Fetching(_) | Stage::Ready, _) => drop(l.row(&title, tr("Fetching the new version"), 0.0)),
-                (_, Some(r)) => l.button(&title, &tr("Smooth {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
-                (Stage::Looking, _) => drop(l.row(&title, tr("Looking for a new version…"), 0.0)),
-                (Stage::Failed(e), _) => l.button(&title, e, tr("Look again"), Act::LookForUpdate),
-                (Stage::Rest, None) if u.looked.is_some() => l.button(&title, &format!("{} · {}", tr("This is the newest version"), last()), tr("Look again"), Act::LookForUpdate),
-                (Stage::Rest, None) => l.button(&title, "", tr("Look for a new one"), Act::LookForUpdate),
+            let sub = match (&u.stage, u.newer()) {
+                (Stage::Looking, _) => tr("Looking for a new version…").to_string(),
+                (Stage::Failed(e), _) => e.clone(),
+                (_, Some(r)) => format!("{} {}", smooth_core::APP, r.version),
+                (_, None) if u.looked.is_some() => tr("This is the newest version").into(),
+                _ => String::new(),
+            };
+            match u.newer() {
+                Some(_) => l.button(tr("Updates"), &sub, tr("Update now"), Act::Update),
+                None => l.button(tr("Updates"), &sub, tr("Look now"), Act::LookForUpdate),
             }
-            l.toggle(tr("Look for new versions"), tr("Asks GitHub a few times a day; nothing is installed by itself"), cfg.general.updates, |c| c.general.updates ^= true);
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
         }
@@ -449,24 +487,25 @@ const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "use
 fn accent(l: &mut List) {
     let st = l.ui.st;
     let cur = st.cfg.look.accent.clone();
-    let Some(q) = l.row(tr("Accent"), tr("Automatic follows the wallpaper"), 290.0) else { return };
+    const STEP: f32 = 31.0;
+    const COLUMNS: usize = 9;
+    let Some(q) = l.tall(tr("Accent"), tr("Automatic follows the wallpaper"), 290.0, 84.0) else { return };
+    let q = q.inset(ROW_PAD, 0.0);
     let c = l.ui.c;
-    let choices = ["", "#7aa2f7", "#a78bfa", "#f472b6", "#fb7185", "#fb923c", "#facc15", "#4ade80", "#2dd4bf"];
-    let mut x = q.right();
-    for hex in choices.iter().rev() {
-        let r = rect(x - 28.0, q.cy() - 13.0, 26.0, 26.0);
-        x -= 31.0;
+    for (n, hex) in std::iter::once("").chain(smooth_core::color::ACCENTS).enumerate() {
+        let (column, line) = ((n % COLUMNS) as f32, (n / COLUMNS) as f32);
+        let r = rect(q.right() + 3.0 - STEP * (COLUMNS as f32 - column), q.cy() - STEP + 2.5 + STEP * line, 26.0, 26.0);
         let col = smooth_core::color::Color::parse(hex).unwrap_or(st.accent);
         l.ui.p.circle(r.cx(), r.cy(), 10.0, col);
         if hex.is_empty() {
             l.ui.center("A", r, 11.0, 600, smooth_core::color::rgb(0x101014));
         }
-        if *hex == cur {
+        if hex == cur {
             l.ui.p.ring(r.cx(), r.cy(), 12.6, 1.8, 1.0, c.text, c.text);
         }
         let v = hex.to_string();
         let name = if hex.is_empty() { tr("Automatic") } else { hex };
-        l.ui.spot(r, name, 13.0, Act::Set(Rc::new(move |c| c.look.accent = v.clone()))).role = Role::Radio(*hex == cur);
+        l.ui.spot(r, name, 13.0, Act::Set(Rc::new(move |c| c.look.accent = v.clone()))).role = Role::Radio(hex == cur);
     }
 }
 

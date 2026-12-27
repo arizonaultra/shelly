@@ -2,15 +2,23 @@
 use super::bar::{greeting, music_color};
 use crate::state::*;
 use crate::ui::*;
-use smooth_compose::Align;
+use smooth_compose::{painter::Shared, Align};
 use smooth_core::date::{clock, countdown, minutes};
 use smooth_core::i18n::{capital, long_date, month, tr, weekday_short};
 use smooth_core::stash::StashKind;
 use smooth_core::{rect, Rect};
 
-const W: f32 = 456.0;
+pub const W: f32 = 456.0;
+/// How much wider it is with a to-do beside the list.
+const SIDE: f32 = 372.0;
+pub const NOTE_TEXT: f32 = 14.0;
+const NOTE_HEAD: f32 = 48.0;
 const PAD: f32 = 18.0;
 const LIST: f32 = 186.0;
+/// What is playing, with the volume below it.
+const MUSIC: f32 = 116.0 + 30.0;
+/// The size of the small player.
+pub const PLAYER: (f32, f32) = (408.0, 170.0);
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
@@ -42,7 +50,7 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     let h = &st.cfg.home;
     let mut y = PAD + 50.0 + 12.0;
     if h.media && st.track.is_some() {
-        y += 116.0 + 10.0;
+        y += MUSIC + 10.0;
     }
     if h.timer {
         y += 52.0 + 10.0;
@@ -53,13 +61,74 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     if h.calendar {
         y += 34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + agenda_height(st) + 8.0 + 40.0 + PAD - 4.0;
     }
-    (W, y.min(ctx.h - 24.0))
+    (if note(st).is_some() { W + SIDE } else { W }, y.min(ctx.h - 24.0))
+}
+/// The to-do that is shown in full.
+fn note(st: &State) -> Option<(Note, &smooth_core::store::Todo)> {
+    let n = st.note.filter(|_| tab(st) == Some(Tab::Todo))?;
+    Some((n, st.todos.get(n.at)?))
+}
+/// Where its text is on a panel of this height.
+pub fn note_area(h: f32) -> Rect {
+    rect(W + 16.0, PAD + NOTE_HEAD, SIDE - PAD - 32.0, h - 2.0 * PAD - NOTE_HEAD - 14.0)
+}
+/// How far that text is moved up: to where it was left, plus `by`, but not away from the caret.
+pub fn note_shift(st: &State, sh: &Shared, a: Rect, by: f32) -> f32 {
+    let Some(n) = st.note else { return 0.0 };
+    let empty = Default::default();
+    let t = st.drafts.get(&Field::Note).unwrap_or(&empty);
+    let caret = sh.caret_at(&t.text, NOTE_TEXT, 400, a.w, t.caret);
+    let all = sh.measure(&t.text, NOTE_TEXT, 400, Some(a.w)).1.max(caret.bottom());
+    let mut s = n.scroll + by;
+    if st.field == Some(Field::Note) && !n.free {
+        s = s.max(caret.bottom() - a.h).min(caret.y);
+    }
+    s.clamp(0.0, (all - a.h).max(0.0))
+}
+fn beside(ui: &mut Ui, h: f32) {
+    let (st, c) = (ui.st, ui.c);
+    let Some((n, t)) = note(st) else { return };
+    let card = rect(W, PAD, SIDE - PAD, h - 2.0 * PAD);
+    ui.p.fill(card, 16.0, c.well);
+    let mut head = rect(card.x + 12.0, card.y, card.w - 20.0, NOTE_HEAD);
+    let b = head.cut_left(28.0).center(20.0, 20.0);
+    check(ui, b, t.done);
+    ui.spot(b.inset(-4.0, -4.0), tr("Done"), 9.0, Act::TodoDone(n.at)).role = Role::Toggle(t.done);
+    head.cut_left(6.0);
+    ui.icon_button(head.cut_right(32.0).center(28.0, 28.0), g::CLOSE, tr("Close"), Act::TodoClose);
+    ui.icon_button(head.cut_right(32.0).center(28.0, 28.0), g::COPY, tr("Copy"), Act::TodoCopy(n.at));
+    ui.text(tr("Note"), head, 14.0, 600, c.text);
+    let a = note_area(h);
+    let sh = ui.p.shared();
+    let shift = note_shift(st, sh, a, 0.0);
+    let all = sh.measure(st.draft(Field::Note), NOTE_TEXT, 400, Some(a.w)).1;
+    ui.paper(a, Field::Note, tr("Write here"), NOTE_TEXT, shift);
+    if all > a.h + 1.0 {
+        let bar = (a.h * a.h / all).max(24.0);
+        ui.p.fill(rect(card.right() - 8.0, a.y + (a.h - bar) * shift / (all - a.h), 3.0, bar), 1.5, c.faint);
+    }
+}
+fn check(ui: &Ui, b: Rect, done: bool) {
+    let c = ui.c;
+    if done {
+        ui.p.fill(b, 6.0, c.accent);
+        ui.p.icon(g::CHECK, b, 11.0, c.on_accent);
+    } else {
+        ui.p.stroke(b, 6.0, 1.6, c.faint);
+    }
+}
+const TODO: f32 = 13.0;
+/// A to-do in the list has two lines at most.
+fn todo_height(ui: &Ui, text: &str, w: f32) -> f32 {
+    36.0 + if ui.p.height(text, TODO, 400, w - 72.0) > TODO * 2.0 { 17.0 } else { 0.0 }
 }
 
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let h = &st.cfg.home;
-    let mut a = ui.p.area().inset(PAD, PAD);
+    let whole = ui.p.area();
+    beside(ui, whole.h);
+    let mut a = rect(whole.x, whole.y, W.min(whole.w), whole.h).inset(PAD, PAD);
     let mut head = a.cut_top(50.0);
     a.cut_top(12.0);
     let set = head.cut_right(36.0);
@@ -79,7 +148,9 @@ pub fn draw(ui: &mut Ui) {
     ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
 
     if h.media && st.track.is_some() {
-        media(ui, a.cut_top(116.0));
+        let card = a.cut_top(MUSIC);
+        media(ui, card, rect(card.x, card.y, card.w, 116.0));
+        volume(ui, rect(card.x + 12.0, card.y + 110.0, card.w - 26.0, 28.0));
         a.cut_top(10.0);
     }
     if h.timer {
@@ -120,7 +191,8 @@ pub fn draw(ui: &mut Ui) {
             }
         } else {
             let extra = if on == Tab::Todo { 0.0 } else { 34.0 };
-            ui.out.body = Some((list, rows as f32 * row_height(on) + extra));
+            let all = if on == Tab::Todo { st.todos.iter().map(|t| todo_height(ui, &flat(&t.text), list.w)).sum() } else { rows as f32 * row_height(on) };
+            ui.out.body = Some((list, all + extra));
         }
     }
     if h.calendar {
@@ -128,11 +200,103 @@ pub fn draw(ui: &mut Ui) {
     }
 }
 
-fn media(ui: &mut Ui, r: Rect) {
+/// Whether a point of the panel is on the music.
+pub fn on_music(st: &State, x: f32, y: f32) -> bool {
+    st.cfg.home.media && st.track.is_some() && rect(PAD, PAD + 62.0, W - 2.0 * PAD, MUSIC).contains(x, y)
+}
+
+/// The music and nothing else.
+pub fn player(ui: &mut Ui) {
+    let mut a = ui.p.area().inset(10.0, 10.0);
+    if ui.st.track.is_some() {
+        let card = a.cut_top(116.0);
+        media(ui, card, card);
+        a.cut_top(4.0);
+        volume(ui, a.inset(6.0, 0.0));
+    } else {
+        ui.empty(a, g::PLAY, tr("Nothing is playing"), tr("Start some music, and it shows up here"));
+    }
+}
+
+/// How loud the program is that plays, on a thin line like that of the track.
+fn volume(ui: &mut Ui, mut r: Rect) {
+    let c = ui.c;
+    let Some(s) = ui.st.player() else {
+        // Nothing to turn: it has made no sound yet, or plays on some other device.
+        ui.p.icon(g::VOLUME[0], r.cut_left(28.0).center(28.0, 28.0), 14.0, c.faint);
+        r.cut_right(44.0);
+        r.cut_left(8.0);
+        ui.p.fill(rect(r.x, r.cy() - 2.0, r.w, 4.0), 2.0, c.track);
+        return;
+    };
+    let name = format!("{}: {}", tr("Volume"), ui.st.app_name(&ui.st.track.as_ref().map_or(String::new(), |t| t.app.clone())));
+    let v = if s.muted { 0.0 } else { s.volume.clamp(0.0, 1.0) };
+    ui.icon_button(r.cut_left(28.0).center(28.0, 28.0), super::bar::loudness(s.volume, s.muted), if s.muted { tr("Unmute") } else { tr("Mute") }, Act::MuteApp(s.exe.clone(), !s.muted));
+    ui.right(&format!("{:.0} %", v * 100.0), r.cut_right(44.0), 11.5, 400, c.dim);
+    r.cut_left(8.0);
+    let line = r.center(r.w, 14.0);
+    let bar = rect(line.x, line.cy() - 2.0, line.w, 4.0);
+    let tint = music_color(ui.st);
+    ui.p.fill(bar, 2.0, c.track);
+    ui.p.fill(rect(bar.x, bar.y, (bar.w * v).max(4.0), 4.0), 2.0, tint);
+    ui.p.circle(bar.x + bar.w * v, bar.cy(), 5.0, tint.mix(c.text, 0.3));
+    let s = ui.spot(line, &name, 0.0, Act::Slide(Slide::App(s.exe.clone())));
+    s.role = Role::Slider;
+    s.glow = None;
+    s.value = v;
+}
+
+const MESSAGE: f32 = 13.5;
+fn message(st: &State) -> (String, f32) {
+    let text = st.answer.as_ref().map_or(String::new(), |a| a.note.body.trim().to_string());
+    (text, PLAYER.0 - 2.0 * 22.0)
+}
+pub fn reply_size(st: &State, sh: &Shared) -> (f32, f32) {
+    let (text, w) = message(st);
+    // Six lines at most; the rest is for the program itself.
+    let h = if text.is_empty() { 0.0 } else { sh.measure(&text, MESSAGE, 400, Some(w)).1.min(112.0).ceil() + 12.0 };
+    (PLAYER.0, 22.0 + 40.0 + 12.0 + h + 42.0 + 20.0)
+}
+/// A message, and a field to answer it.
+pub fn reply(ui: &mut Ui) {
+    let (st, c) = (ui.st, ui.c);
+    let Some(a) = &st.answer else { return };
+    let mut r = ui.p.area().inset(22.0, 0.0);
+    r.cut_top(22.0);
+    r.cut_bottom(20.0);
+    let mut head = r.cut_top(40.0);
+    ui.sender(&a.note, head.cut_left(40.0));
+    head.cut_left(12.0);
+    ui.icon_button(head.cut_right(28.0).center(28.0, 28.0), g::CLOSE, tr("Close"), Act::Close);
+    ui.icon_button(head.cut_right(32.0).center(28.0, 28.0), g::WINDOW, tr("Open the chat"), Act::ReplyThere);
+    let app = if a.note.title.is_empty() { "" } else { &a.note.app };
+    let (sub, col) = match a.stage {
+        Answering::Writing => (app, c.dim),
+        Answering::Sending => (tr("Sending…"), c.dim),
+        Answering::Failed => (tr("Not sent. Open the chat to answer"), c.bad),
+    };
+    ui.text(if a.note.title.is_empty() { &a.note.app } else { &a.note.title }, rect(head.x, head.y, head.w - 6.0, 21.0), 14.5, 600, c.text);
+    ui.text(sub, rect(head.x, head.y + 20.0, head.w - 6.0, 18.0), 12.5, 400, col);
+    let mut low = r.cut_bottom(42.0);
+    r.cut_top(12.0);
+    r.cut_bottom(12.0);
+    ui.p.clip(r);
+    ui.p.text(&message(st).0, r, smooth_compose::TextStyle { size: MESSAGE, weight: 400, align: Align::Left, color: c.text, wrap: true });
+    ui.p.unclip();
+    let send = low.cut_right(42.0);
+    low.cut_right(8.0);
+    ui.field(low, Field::Reply, tr("Write an answer…"), None, 13.5);
+    let ready = a.stage != Answering::Sending && !st.draft(Field::Reply).trim().is_empty();
+    ui.p.fill(send, 14.0, if ready { c.accent } else { c.track });
+    ui.p.icon(g::SEND, send, 15.0, if ready { c.on_accent } else { c.faint });
+    ui.spot(send, tr("Send"), 14.0, Act::Submit(Field::Reply));
+}
+
+fn media(ui: &mut Ui, card: Rect, r: Rect) {
     let (st, c) = (ui.st, ui.c);
     let Some(t) = &st.track else { return };
     let tint = music_color(st);
-    ui.p.fill_gradient(r, 18.0, &[(0.0, tint.alpha(0.26)), (1.0, tint.alpha(0.07))], true);
+    ui.p.fill_gradient(card, 18.0, &[(0.0, tint.alpha(0.26)), (1.0, tint.alpha(0.07))], true);
     let mut a = r.inset(12.0, 12.0);
     let cover = a.cut_left(92.0);
     match &st.cover {
@@ -215,6 +379,10 @@ fn timer(ui: &mut Ui, r: Rect) {
     ui.edit(a, Field::Timer, tr("Timer: 1h 30…"), 13.0);
 }
 
+/// On one line, as the list shows it.
+fn flat(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
 fn rows(st: &State, t: Tab) -> usize {
     match t {
         Tab::Stash => st.stash.items.len(),
@@ -276,21 +444,26 @@ pub fn body(ui: &mut Ui) {
         }
         Tab::Todo => {
             for (i, t) in st.todos.iter().enumerate() {
+                let text = flat(&t.text);
+                let h = todo_height(ui, &text, a.w);
                 let mut r = a.cut_top(h);
                 let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
-                let s = ui.spot(hit, &t.text, 10.0, Act::TodoDone(i));
-                s.role = Role::Toggle(t.done);
+                if st.note.is_some_and(|n| n.at == i) {
+                    ui.p.fill(hit, 10.0, c.raised);
+                }
+                ui.spot(hit, &format!("{}: {text}", tr("Show all of it")), 10.0, Act::TodoOpen(i));
                 r.cut_left(8.0);
                 let b = r.cut_left(20.0).center(18.0, 18.0);
-                if t.done {
-                    ui.p.fill(b, 6.0, c.accent);
-                    ui.p.icon(g::CHECK, b, 11.0, c.on_accent);
-                } else {
-                    ui.p.stroke(b, 6.0, 1.6, c.faint);
-                }
+                check(ui, b, t.done);
+                ui.spot(b.inset(-6.0, -6.0), &text, 9.0, Act::TodoDone(i)).role = Role::Toggle(t.done);
                 r.cut_left(10.0);
                 ui.icon_button(r.cut_right(30.0).center(26.0, 26.0), g::CLOSE, tr("Delete"), Act::TodoDelete(i));
-                ui.text(&t.text, r, 13.0, 400, if t.done { c.faint } else { c.text });
+                let color = if t.done { c.faint } else { c.text };
+                if h > 36.0 {
+                    ui.p.text(&text, rect(r.x, r.y + 8.0, r.w, h - 16.0), smooth_compose::TextStyle { size: TODO, weight: 400, align: Align::Left, color, wrap: true });
+                } else {
+                    ui.text(&text, r, TODO, 400, color);
+                }
             }
         }
         Tab::Notes => {

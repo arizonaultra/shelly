@@ -195,6 +195,43 @@ pub fn from_hicon(icon: HICON) -> Option<Pixels> {
         Some(p)
     }
 }
+impl Pixels {
+    /// The picture as icon files and icon resources have it.
+    fn dib(&self) -> Vec<u8> {
+        let mut out = vec![];
+        for v in [40u32, self.w, self.h * 2, 1 | 32 << 16, 0, 0, 0, 0, 0, 0] {
+            out.extend(v.to_le_bytes());
+        }
+        for row in self.bgra.chunks_exact(self.w as usize * 4).rev() {
+            for q in row.as_chunks::<4>().0 {
+                let a = q[3] as u32;
+                out.extend([q[0], q[1], q[2]].map(|c| (c as u32 * 255).checked_div(a).unwrap_or(0).min(255) as u8));
+                out.push(q[3]);
+            }
+        }
+        // The old mask, which nobody needs with an alpha channel.
+        out.resize(out.len() + (self.w.div_ceil(32) * 4 * self.h) as usize, 0);
+        out
+    }
+    /// Whoever asks for it destroys it.
+    pub fn hicon(&self) -> Option<HICON> {
+        unsafe { CreateIconFromResourceEx(&self.dib(), true, 0x30000, self.w as i32, self.h as i32, LR_DEFAULTCOLOR) }.ok()
+    }
+}
+/// An icon file with these pictures in it, none larger than 256.
+pub fn ico(v: &[Pixels]) -> Vec<u8> {
+    let dibs: Vec<_> = v.iter().map(Pixels::dib).collect();
+    let mut out = vec![0, 0, 1, 0, v.len() as u8, 0];
+    let mut at = 6 + 16 * v.len();
+    for (p, d) in v.iter().zip(&dibs) {
+        out.extend([p.w as u8, p.h as u8, 0, 0, 1, 0, 32, 0]);
+        out.extend((d.len() as u32).to_le_bytes());
+        out.extend((at as u32).to_le_bytes());
+        at += d.len();
+    }
+    dibs.iter().for_each(|d| out.extend(d));
+    out
+}
 /// Trim transparent margins, so icons from different sources end up the same size.
 pub fn trim(p: Pixels) -> Pixels {
     let (w, h) = (p.w as usize, p.h as usize);

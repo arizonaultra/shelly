@@ -15,7 +15,7 @@ use windows::Win32::System::Com::*;
 use windows::Win32::System::Registry::{RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_NAME};
 use windows::Win32::System::Threading::{CreateEventW, WaitForMultipleObjects, INFINITE};
 use windows::Win32::UI::Shell::*;
-use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
+use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, DispatchMessageW, PeekMessageW, HICON, MSG, PM_REMOVE};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct App {
@@ -266,13 +266,40 @@ pub fn preview(path: &str, px: i32) -> Option<Pixels> {
 }
 /// Open a picture where it can be drawn on: in the Snipping Tool, or in whatever edits pictures here.
 pub fn draw_on(path: &str) -> bool {
+    let p = path.to_string();
+    // The shell does this only from an apartment of its own, and the callers have none.
+    let snip = std::thread::spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let done = with_snipping_tool(&p).is_ok();
+        // The file is asked for while the program starts, so stay around to answer.
+        let since = std::time::Instant::now();
+        while done && since.elapsed().as_secs() < 5 {
+            let mut m = MSG::default();
+            while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&m);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        done
+    });
+    snip.join().unwrap_or(false) || crate::util::edit(path)
+}
+/// As "Open with" does it. Asked for by its id, the Snipping Tool says it cannot open files.
+fn with_snipping_tool(path: &str) -> Result<()> {
+    let kind = std::path::Path::new(path).extension().map_or(String::new(), |e| format!(".{}", e.to_string_lossy()));
     unsafe {
-        let snip = || -> Result<u32> {
-            let m: IApplicationActivationManager = CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_ALL)?;
-            let one: IShellItemArray = SHCreateShellItemArrayFromShellItem(&item(path)?)?;
-            m.ActivateForFile(w!("Microsoft.ScreenSketch_8wekyb3d8bbwe!App"), &one, w!("open"))
-        };
-        snip().is_ok() || crate::util::edit(path)
+        let all = SHAssocEnumHandlers(&HSTRING::from(kind), ASSOC_FILTER_NONE)?;
+        loop {
+            let mut one = [None];
+            let mut n = 0;
+            all.Next(&mut one, Some(&mut n))?;
+            let Some(h) = one[0].take().filter(|_| n == 1) else { return Err(Error::from(E_FAIL)) };
+            let name = h.GetName().map(take).unwrap_or_default();
+            if name.contains("ScreenSketch") || name.to_lowercase().ends_with("snippingtool.exe") {
+                let file: IDataObject = item(path)?.BindToHandler(None, &BHID_DataObject)?;
+                return h.Invoke(&file);
+            }
+        }
     }
 }
 /// What a program that sends notifications calls itself; empty if nobody knows.
@@ -398,13 +425,21 @@ fn link_target(lnk: &str) -> Option<String> {
     }
 }
 
-/// Put a shortcut to a program in a folder.
-pub fn write_link(at: &Path, exe: &str, args: &str, about: &str) -> Result<()> {
+/// Put a shortcut to a program in a folder. With an `id` the windows that say the same belong to it.
+pub fn write_link(at: &Path, exe: &str, args: &str, about: &str, id: &str, icon: Option<&Path>) -> Result<()> {
     unsafe {
         let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         l.SetPath(&HSTRING::from(exe))?;
         l.SetArguments(&HSTRING::from(args))?;
         l.SetDescription(&HSTRING::from(about))?;
+        if let Some(i) = icon {
+            l.SetIconLocation(&HSTRING::from(i.as_os_str()), 0)?;
+        }
+        if !id.is_empty() {
+            let s: PropertiesSystem::IPropertyStore = l.cast()?;
+            s.SetValue(&PKEY_AppUserModel_ID, &StructuredStorage::PROPVARIANT::from(id))?;
+            s.Commit()?;
+        }
         l.cast::<IPersistFile>()?.Save(&HSTRING::from(at.as_os_str()), true)
     }
 }
@@ -509,6 +544,14 @@ pub fn watch(post: Post<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Opens a window: `cargo test -p smooth-platform snipping -- --ignored --nocapture`, with a picture in `PICTURE`.
+    #[test]
+    #[ignore]
+    fn the_snipping_tool_takes_a_picture() {
+        // As the shell calls it.
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() };
+        assert!(draw_on(&std::env::var("PICTURE").unwrap()));
+    }
     #[test]
     fn a_shortcut_with_arguments_does_not_own_the_program() {
         let a = |n: &str, t: &str| App { id: n.into(), name: n.into(), target: t.into(), ..Default::default() };

@@ -79,6 +79,36 @@ fn is_link(s: &str) -> bool {
     named && !["file", "shell"].iter().any(|n| scheme.eq_ignore_ascii_case(n))
 }
 
+/// How to answer it from where it is shown.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reply {
+    /// The name of the field, and what goes back to the program together with it.
+    pub field: String,
+    pub send: String,
+    /// The same for a click on the notification itself.
+    pub open: String,
+}
+/// If it has one field for text and a button that sends it.
+pub fn reply(xml: &str) -> Option<Reply> {
+    let field = tags(xml, "<input").find(|t| attr(t, "type").is_some_and(|t| t.eq_ignore_ascii_case("text"))).and_then(|t| attr(t, "id"))?;
+    let send = tags(xml, "<action").find(|t| attr(t, "hint-inputId").as_ref() == Some(&field)).and_then(|t| attr(t, "arguments"))?;
+    let open = tags(xml, "<toast").next().and_then(|t| attr(t, "launch")).unwrap_or_default();
+    Some(Reply { field, send, open })
+}
+/// What is inside of every tag of that name.
+fn tags<'a>(xml: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> {
+    let mut rest = xml;
+    std::iter::from_fn(move || loop {
+        rest = &rest[rest.find(name)? + name.len()..];
+        // `<actions>` is not an `<action>`.
+        if rest.starts_with(char::is_whitespace) {
+            let (tag, after) = rest.split_at(end_of_tag(rest)?);
+            rest = after;
+            return Some(tag);
+        }
+    })
+}
+
 fn attr(tag: &str, name: &str) -> Option<String> {
     let mut at = 0;
     loop {
@@ -146,6 +176,16 @@ fn decode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn knows_how_to_answer() {
+        let telegram = r#"<toast launch="action=open&amp;pid=1&amp;msg=7"><visual><binding><text>a</text></binding></visual><actions>
+            <input id="fastReply" type="text" placeHolderContent="x > y"/><action content="Send" arguments="action=reply&amp;pid=1&amp;msg=7" activationType="background" hint-inputId="fastReply"/>
+            <action content="Read" arguments="action=mark&amp;pid=1"/></actions></toast>"#;
+        assert_eq!(reply(telegram), Some(Reply { field: "fastReply".into(), send: "action=reply&pid=1&msg=7".into(), open: "action=open&pid=1&msg=7".into() }));
+        for x in ["", "<input", "<input id='a' type='text'", "<toast><actions><action arguments='a'/></actions></toast>", "<input id='a' type='selection'/><action hint-inputId='a' arguments='b'/>"] {
+            assert_eq!(reply(x), None, "{x}");
+        }
+    }
     #[test]
     fn reads_the_words() {
         let xml = &r#"<toast launch="a>b"><visual><binding template="ToastGeneric"><text hint-maxLines="1"> Ola &amp; Jan </text><text/><text></text>

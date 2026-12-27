@@ -1,7 +1,7 @@
 //! Notifications that other apps show.
 use crate::sqlite::Db;
 use crate::Post;
-use smooth_core::toast::{face, lines, link, Face};
+use smooth_core::toast::{face, lines, link, reply, Face, Reply};
 use std::collections::HashSet;
 use std::ffi::CStr;
 use std::path::Path;
@@ -23,6 +23,8 @@ pub struct Note {
     pub face: Option<Face>,
     /// Where a click leads, when the notification says so itself.
     pub link: Option<String>,
+    /// How to answer it, if we can.
+    pub reply: Option<Reply>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -54,6 +56,7 @@ fn read(ids: &[u32], known: &[Note]) -> Option<Vec<Note>> {
         out.push(Note {
             id: *id,
             app: known.iter().find(|n| n.aumid == sender).map_or_else(|| crate::apps::sender_name(&sender), |n| n.app.clone()),
+            reply: if crate::answer::takes(&sender) { reply(&xml) } else { None },
             aumid: sender,
             title,
             body: lines.join("\n"),
@@ -87,6 +90,7 @@ fn ask(n: &UserNotification) -> Result<Note> {
         at: n.CreationTime()?.UniversalTime / 10_000_000 - 11_644_473_600,
         face: None,
         link: None,
+        reply: None,
     })
 }
 

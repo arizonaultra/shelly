@@ -34,7 +34,7 @@ impl App {
             Act::None | Act::Slide(_) => {}
             Act::Open(What::Menu(m)) => {
                 // A menu of the bar has nothing to do with the panel that is open next to it.
-                if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| grows_from(p) != Some(i))) {
+                if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| grows_from(&self.st, p) != Some(i))) {
                     self.close(false);
                 }
                 self.open_menu(What::Menu(m), at.monitor, at.x, at.y)
@@ -118,8 +118,9 @@ impl App {
                 }
             }
             Act::Window(h) => {
+                let sides = self.sides_of(h);
                 self.close(false);
-                wins::activate(h);
+                self.bring(h, sides);
             }
             Act::CloseWindow(h) => {
                 wins::close(h);
@@ -156,6 +157,7 @@ impl App {
 
             Act::Tab(t) => {
                 self.set_field(None);
+                self.close_note();
                 self.st.tab = t;
                 self.dirty |= topic::VIEW;
             }
@@ -184,10 +186,38 @@ impl App {
                 self.todos_changed();
             }
             Act::TodoDelete(i) => {
+                match self.st.note.as_mut() {
+                    Some(n) if n.at == i => {
+                        self.st.note = None;
+                        self.drop_note_field();
+                    }
+                    Some(n) if n.at > i => n.at -= 1,
+                    _ => {}
+                }
                 if i < self.st.todos.len() {
                     self.st.todos.remove(i);
                 }
                 self.todos_changed();
+            }
+            Act::TodoOpen(i) => {
+                let same = self.st.note.is_some_and(|n| n.at == i);
+                let gone = self.close_note();
+                // An emptied one that was open before this one is no longer in the list.
+                let i = if gone.is_some_and(|g| g < i) { i - 1 } else { i };
+                if let Some(t) = self.st.todos.get(i).filter(|_| !same) {
+                    let mut b = TextBox::new(&t.text);
+                    b.place(0, false);
+                    self.st.drafts.insert(Field::Note, b);
+                    self.st.note = Some(Note { at: i, ..Default::default() });
+                }
+            }
+            Act::TodoClose => {
+                self.close_note();
+            }
+            Act::TodoCopy(i) => {
+                if let Some(t) = self.st.todos.get(i).map(|t| t.text.clone()) {
+                    self.copy(&t);
+                }
             }
             Act::Agent(id) => {
                 if self.st.toast.as_ref().is_some_and(|t| t.to == To::Thread(id.clone())) {
@@ -200,6 +230,9 @@ impl App {
             }
             Act::NoteOpen(id) => {
                 let note = self.st.notes.iter().find(|n| n.id == id).or(self.st.toast.as_ref().map(|t| &t.note)).cloned();
+                if let Some(n) = note.clone().filter(|n| n.reply.is_some()) {
+                    return self.answer(n, at);
+                }
                 self.dismiss(id);
                 match note {
                     Some(notify::Note { link: Some(l), .. }) => self.act(Act::Url(l), at),
@@ -208,6 +241,7 @@ impl App {
                 }
             }
             Act::NoteDismiss(id) => self.dismiss(id),
+            Act::ReplyThere => self.reply_there(),
             Act::NotesClear => {
                 let _ = self.to.notes.send(notify::Cmd::Clear);
                 self.st.notes.clear();
@@ -375,6 +409,7 @@ impl App {
             Act::Update => {
                 if let (Some(r), false) = (self.st.update.newer().cloned(), self.st.update.busy()) {
                     self.st.update.stage = Stage::Fetching(0.0);
+                    self.st.update.alone = false;
                     self.dirty |= topic::UPDATE;
                     crate::update::fetch(&self.link, r, self.run.trial);
                 }
@@ -382,6 +417,18 @@ impl App {
             Act::ColorPicker => {
                 self.close(false);
                 crate::pick::colour(&self.link);
+            }
+            Act::RenderFolder => {
+                let link = self.link.clone();
+                util::thread("folder", move || {
+                    if let Some(p) = crate::pick::folder() {
+                        link.send(jobs::Msg::RenderFolder(p));
+                    }
+                });
+            }
+            Act::LayoutDelete(n) => {
+                self.st.layouts.remove(&n);
+                self.keep_layouts();
             }
             Act::Quit => self.quit(),
             Act::RestartExplorer => util::thread("explorer", || {
@@ -454,6 +501,73 @@ impl App {
             self.close(true);
         }
     }
+    /// Show a message with a field to answer it. The notification stays until that is done: without it
+    /// the program no longer knows what the answer is to.
+    fn answer(&mut self, n: smooth_platform::notify::Note, at: At) {
+        if self.st.answer.as_ref().is_none_or(|a| a.note.id != n.id) {
+            self.st.drafts.remove(&Field::Reply);
+        }
+        if self.st.toast.as_ref().is_some_and(|t| t.note.id == n.id) {
+            self.st.toast = None;
+        }
+        self.st.answer = Some(Answer { note: n, stage: Answering::Writing });
+        self.open(What::Reply, Some(at.monitor), None);
+        self.set_field(Some(Field::Reply));
+        self.dirty |= topic::NOTES;
+    }
+    fn reply(&mut self, text: String) {
+        let Some(a) = &mut self.st.answer else { return };
+        if text.is_empty() || a.stage == Answering::Sending {
+            return;
+        }
+        let Some(how) = a.note.reply.clone() else { return };
+        self.dirty |= topic::NOTES;
+        // Read or taken back in the meantime: the program would drop the answer without a word.
+        if !self.run.hands_off && !self.st.notes.iter().any(|n| n.id == a.note.id) {
+            a.stage = Answering::Failed;
+            return;
+        }
+        a.stage = Answering::Sending;
+        let (id, app) = (a.note.id, a.note.aumid.clone());
+        let (link, notes, test) = (self.link.clone(), self.to.notes.clone(), self.run.hands_off);
+        util::thread("answer", move || {
+            let ok = test || smooth_platform::answer::give(&app, &how.send, Some((&how.field, &text))).inspect_err(|e| eprintln!("answer: {e}")).is_ok();
+            link.send(crate::jobs::Msg::Answered(id, ok));
+            if ok && !test {
+                // It works on the answer a little later, and needs its notification for that.
+                std::thread::sleep(Duration::from_millis(1500));
+                let _ = notes.send(notify::Cmd::Remove(id));
+            }
+        });
+    }
+    pub fn answered(&mut self, id: u32, ok: bool) {
+        let Some(a) = self.st.answer.as_mut().filter(|a| a.note.id == id) else { return };
+        self.dirty |= topic::NOTES;
+        if !ok {
+            a.stage = Answering::Failed;
+            return;
+        }
+        self.st.answer = None;
+        self.st.drafts.remove(&Field::Reply);
+        if self.panel() == Some(&What::Reply) {
+            self.close(true);
+        }
+    }
+    /// What was written so far goes along.
+    fn reply_there(&mut self) {
+        let Some(a) = self.st.answer.take() else { return };
+        let text = self.st.draft(Field::Reply).trim().to_string();
+        let app = self.st.sender(&a.note);
+        self.close(false);
+        self.st.drafts.remove(&Field::Reply);
+        let there = self.st.notes.iter().any(|n| n.id == a.note.id);
+        let how = a.note.reply.filter(|r| there && !r.open.is_empty() && !self.run.hands_off);
+        let Some(how) = how else { return self.show(&app) };
+        util::thread("answer", move || {
+            let _ = smooth_platform::answer::give(&a.note.aumid, &how.open, Some((&how.field, &text)));
+        });
+        self.show(&app);
+    }
     fn dismiss(&mut self, id: u32) {
         if id != 0 {
             let _ = self.to.notes.send(notify::Cmd::Remove(id));
@@ -482,6 +596,32 @@ impl App {
         }
         clipboard::write(self.link_host(), &clipboard::Clip::Text(t.into()))
     }
+    fn drop_note_field(&mut self) {
+        if self.st.field == Some(Field::Note) {
+            self.set_field(None);
+        }
+        self.st.drafts.remove(&Field::Note);
+        self.dirty |= topic::LISTS | topic::VIEW;
+    }
+    /// The text beside the list goes away. One that was emptied leaves the list too: which one it was.
+    pub fn close_note(&mut self) -> Option<usize> {
+        let n = self.st.note.take()?;
+        self.drop_note_field();
+        let empty = self.st.todos.get(n.at).is_some_and(|t| t.text.trim().is_empty());
+        empty.then(|| {
+            self.st.todos.remove(n.at);
+            self.todos_changed();
+            n.at
+        })
+    }
+    /// What was typed in it is kept at once.
+    pub fn note_typed(&mut self) {
+        let text = self.st.draft(Field::Note).to_string();
+        if let Some(t) = self.st.note.and_then(|n| self.st.todos.get_mut(n.at)) {
+            t.text = text;
+            self.todos_changed();
+        }
+    }
     fn todos_changed(&mut self) {
         self.unsaved.todos = true;
         self.after(Tick::Save, 500);
@@ -501,7 +641,8 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
-            Field::Search | Field::Filter | Field::Clips => {}
+            Field::Search | Field::Filter | Field::Clips | Field::Note => {}
+            Field::Reply => self.reply(text),
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 let Some(e) = quickadd::parse(&text, today) else { return };

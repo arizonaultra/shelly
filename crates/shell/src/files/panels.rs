@@ -1,0 +1,410 @@
+//! What lies over the lists: how far the copies are, two folders compared, one file as big as the window,
+//! and the questions that have a face of their own.
+use super::view::*;
+use super::*;
+use smooth_compose::{Align, TextStyle};
+use smooth_core::color::{rgb, Color};
+use smooth_platform::bulk::{Answer, Phase};
+
+pub fn label_color(id: u8) -> Color {
+    rgb([0x000000, 0x4ade80, 0x60a5fa, 0xfb923c][id.min(LABELS) as usize])
+}
+fn st(size: f32, weight: u16, color: Color, align: Align) -> TextStyle {
+    TextStyle { size, weight, align, color, wrap: false }
+}
+fn sheet(i: &Ink) -> Color {
+    let pal = &i.m.pal;
+    if pal.dark {
+        pal.solid.mix(Color::WHITE, 0.05)
+    } else {
+        pal.solid
+    }
+}
+/// A word that can be pressed. Returns its width.
+fn chip(i: &mut Ink, x: f32, y: f32, h: f32, word: &str, on: bool, hit: Hit) -> f32 {
+    let pal = i.m.pal;
+    let r = rect(x, y, i.p.measure(word, 12.5, 400) + 22.0, h);
+    let over = i.spot(r, hit);
+    i.p.fill(
+        r,
+        7.0,
+        if on {
+            pal.accent
+        } else if over {
+            pal.raised
+        } else {
+            pal.track
+        },
+    );
+    i.p.text(word, r, st(12.5, 400, if on { pal.on_accent } else { pal.text }, Align::Center));
+    r.w
+}
+fn sign(i: &mut Ink, r: Rect, glyph: char, hit: Hit) {
+    let pal = i.m.pal;
+    if i.spot(r, hit) {
+        i.p.fill(r, 7.0, pal.track);
+    }
+    i.p.icon(glyph, r, 11.0, pal.dim);
+}
+/// `1:05`, `2:03:00`.
+fn left_text(s: f64) -> String {
+    let s = s.round().clamp(1.0, 359_999.0) as u64;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+const JOB: f32 = 62.0;
+pub fn jobs(i: &mut Ink, w: f32, h: f32) {
+    let m = i.m;
+    let pal = m.pal;
+    let v: Vec<usize> = (0..m.jobs.len()).filter(|k| m.jobs[*k].shown).collect();
+    if v.is_empty() {
+        return;
+    }
+    let seen = v.len().min(4);
+    let cw = 400.0f32.min(w - 32.0);
+    let ch = seen as f32 * JOB + 38.0;
+    let mut r = rect(w - cw - 16.0, h - ch - 16.0, cw, ch);
+    i.p.fill(r, 14.0, sheet(i));
+    i.p.stroke(r.inset(0.5, 0.5), 14.0, 1.0, pal.rim);
+    i.spots.push((r, Hit::Sheet));
+    r = r.inset(14.0, 6.0);
+    for k in v.iter().take(seen) {
+        let j = &m.jobs[*k];
+        let mut a = r.cut_top(JOB);
+        let phase = j.gauge.phase();
+        let stopping = j.gauge.cancelled.load(Relaxed);
+        let paused = j.gauge.paused.load(Relaxed);
+        let mut line = a.cut_top(26.0);
+        sign(i, line.cut_right(26.0).center(26.0, 24.0), '\u{E711}', Hit::Job(*k, JobKey::Stop));
+        if phase != Phase::Waiting {
+            sign(i, line.cut_right(28.0).center(26.0, 24.0), if paused { '\u{E768}' } else { '\u{E769}' }, Hit::Job(*k, JobKey::Pause));
+        }
+        i.p.text(&j.title, line, st(12.5, 600, pal.text, Align::Left));
+        let (now, all) = (j.gauge.now.load(Relaxed), j.gauge.all.load(Relaxed));
+        let part = if all > 0 { (now as f32 / all as f32).clamp(0.0, 1.0) } else { 0.0 };
+        let bar = rect(a.x, a.y + 3.0, a.w, 5.0);
+        i.p.fill(bar, 2.5, pal.track);
+        i.p.fill(rect(bar.x, bar.y, bar.w * part, bar.h), 2.5, if paused { pal.faint } else { i.mark() });
+        let mut words = vec![];
+        if stopping {
+            words.push(t("Stopping…", "Останавливаю…").to_string());
+        } else {
+            match phase {
+                Phase::Waiting => words.push(t("In the queue", "В очереди").into()),
+                Phase::Checking => words.push(t("Checking", "Сверяю").into()),
+                _ => {}
+            }
+            if paused {
+                words.push(t("Paused", "Пауза").into());
+            }
+            if j.gauge.bytes.load(Relaxed) && all > 0 {
+                words.push(format!("{} {} {}", size_text(now, m.ru), t("of", "из"), size_text(all, m.ru)));
+                if !paused && j.rate > 1.0 {
+                    words.push(format!("{}/{}", size_text(j.rate as u64, m.ru), t("s", "с")));
+                    words.push(format!("{} {}", t("left", "осталось"), left_text((all - now.min(all)) as f64 / j.rate)));
+                }
+            }
+        }
+        i.small(&words.join(" · "), rect(a.x, a.y + 11.0, a.w, 20.0), pal.dim, Align::Left);
+    }
+    let foot = r.cut_top(26.0);
+    // A tick box: read the copies back and compare them.
+    let b = rect(foot.x, foot.y, i.p.measure(t("Check the copies", "Сверять копии"), 12.0, 400) + 26.0, 24.0);
+    let over = i.spot(b, Hit::Do(Cmd::Verify));
+    let q = rect(b.x, b.y, 16.0, b.h).center(14.0, 14.0);
+    if m.saved.verify {
+        i.p.fill(q, 4.0, pal.accent);
+        i.p.icon('\u{E73E}', q, 9.0, pal.on_accent);
+    } else {
+        i.p.stroke(q.inset(0.6, 0.6), 4.0, 1.2, if over { pal.text } else { pal.faint });
+    }
+    i.small(t("Check the copies", "Сверять копии"), rect(b.x + 22.0, b.y, b.w, b.h), if over { pal.text } else { pal.dim }, Align::Left);
+    if v.len() > seen {
+        i.small(&format!("+ {}", v.len() - seen), foot, pal.faint, Align::Right);
+    }
+}
+
+/// What two folders do not share, or how much is there twice.
+pub fn strip(i: &mut Ink, w: f32, h: f32) {
+    let m = i.m;
+    let pal = m.pal;
+    let mut keys: Vec<(String, Hit)> = vec![];
+    let twins = m.tab().found.as_ref().filter(|f| f.kind == Kind::Twins);
+    let (words, shut) = if m.comparing.is_some() && m.diff.is_none() {
+        (t("Comparing…", "Сравниваю…").to_string(), Hit::Do(Cmd::Compare))
+    } else if let Some(d) = &m.diff {
+        for (side, to) in [(0, t("Copy to the right", "Докопировать вправо")), (1, t("Copy to the left", "Докопировать влево"))] {
+            if !d.only[side].is_empty() {
+                keys.push((format!("{to} · {}", size_text(d.bytes[side], m.ru)), Hit::Level(side)));
+            }
+        }
+        let [a, b] = [d.only[0].len(), d.only[1].len()];
+        let mut v = vec![];
+        if a > 0 {
+            v.push(format!("{}: {a}", t("Not on the right", "Нет справа")));
+        }
+        if b > 0 {
+            v.push(format!("{}: {b}", t("Not on the left", "Нет слева")));
+        }
+        if d.changed > 0 {
+            v.push(format!("{}: {}", t("Different", "Различаются"), d.changed));
+        }
+        (if v.is_empty() { t("Both folders have the same", "В обеих папках одно и то же").into() } else { v.join(" · ") }, Hit::Do(Cmd::Compare))
+    } else if let Some(f) = twins {
+        let words = if f.running {
+            match f.progress {
+                (now, all) if all > 0 => format!("{} {} {} {}", t("Reading", "Сверяю"), size_text(now, m.ru), t("of", "из"), size_text(all, m.ru)),
+                _ => t("Looking for doubles…", "Ищу одинаковые…").into(),
+            }
+        } else {
+            let mut seen = HashSet::new();
+            let extra: u64 = f.items.iter().filter(|e| f.groups.get(&e.path).is_some_and(|g| !seen.insert(*g))).map(|e| e.size).sum();
+            if extra > 0 {
+                keys.push((t("Select the extra ones", "Выделить лишние").into(), Hit::Extras));
+            }
+            format!("{}: {} · {} {}", t("Groups", "Групп"), seen.len(), t("too much", "лишнего"), size_text(extra, m.ru))
+        };
+        (words, Hit::Leave)
+    } else {
+        return;
+    };
+    let tw = i.p.measure(&words, 12.5, 400);
+    let kw: f32 = keys.iter().map(|k| i.p.measure(&k.0, 12.5, 400) + 30.0).sum();
+    let (Some(a), b) = (part_rect(m, Part::Pane(0)), part_rect(m, Part::Pane(1))) else { return };
+    let right = b.map_or(a.right(), |b| b.right());
+    let bw = (tw + kw + 62.0).min(w - 24.0);
+    let x = ((a.x + right) / 2.0 - bw / 2.0).clamp(12.0, (w - bw - 12.0).max(12.0));
+    let r = rect(x, h - if m.find.is_empty() { 88.0 } else { 128.0 }, bw, 42.0);
+    i.p.fill(r, 13.0, sheet(i));
+    i.p.stroke(r.inset(0.5, 0.5), 13.0, 1.0, i.mark().alpha(0.6));
+    i.spots.push((r, Hit::Sheet));
+    i.p.text(&words, rect(r.x + 16.0, r.y, tw + 4.0, r.h), st(12.5, 400, pal.text, Align::Left));
+    let mut x = r.x + 16.0 + tw + 14.0;
+    for (s, hit) in keys {
+        x += chip(i, x, r.y + 7.0, 28.0, &s, false, hit) + 8.0;
+    }
+    sign(i, rect(r.right() - 36.0, r.y + 7.0, 28.0, 28.0), '\u{E711}', shut);
+}
+
+/// Where the file is, when it is as big as the window.
+pub fn look_stage(w: f32, h: f32) -> Rect {
+    rect(36.0, 36.0, w - 72.0, (h - 36.0 - 104.0).max(40.0))
+}
+pub fn look(i: &mut Ink, w: f32, h: f32) {
+    let m = i.m;
+    let pal = m.pal;
+    i.p.fill(rect(0.0, 0.0, w, h), 8.0, Color::BLACK.alpha(0.88));
+    i.spots.push((rect(0.0, 0.0, w, h), Hit::Leave));
+    let Some(e) = m.shown() else { return };
+    let info = m.info.as_ref().filter(|x| x.path == e.path);
+    let media = is_media(&e.name);
+    let s = look_stage(w, h);
+    let white = |a: f32| Color::WHITE.alpha(a);
+    if let Some(text) = info.and_then(|x| x.text.as_ref()) {
+        let s = s.center(s.w.min(980.0), s.h);
+        i.p.fill(s, 12.0, sheet(i));
+        i.p.clip(s);
+        i.p.text(text, s.inset(24.0, 18.0), TextStyle { size: 14.0, weight: 400, align: Align::Left, color: pal.text, wrap: true });
+        i.p.unclip();
+        i.spots.push((s, Hit::Sheet));
+    } else if e.folder {
+        i.icon(&e, s.center(180.0, 180.0), 1.0);
+    } else {
+        // The one from the preview is there at once, the sharp one comes a moment later.
+        let sharp = if media { None } else { m.picture(format!("b:{}:{}", e.modified, e.path), &e.path) };
+        match sharp.or_else(|| m.picture(format!("v:{}:{}", e.modified, e.path), &e.path)) {
+            Some(b) if b.w.max(b.h) < 280 => i.p.image_fit(&b, s.center(b.w as f32, b.h as f32), 1.0),
+            Some(b) => i.p.image_fit(&b, s, 1.0),
+            None => i.icon(&e, s.center(96.0, 96.0), 0.7),
+        }
+        if media {
+            i.spots.push((s, Hit::Play));
+            if m.play.is_none_or(|x| !x.2) {
+                let c = s.center(72.0, 72.0);
+                i.p.fill(c, 36.0, Color::BLACK.alpha(if m.hover == Some(Hit::Play) { 0.75 } else { 0.55 }));
+                i.p.icon('\u{E768}', c.offset(2.0, 0.0), 27.0, Color::WHITE);
+            }
+        }
+    }
+    let mut foot = rect(36.0, h - 92.0, w - 72.0, 80.0);
+    if let Some((at, len, _)) = m.play.filter(|_| media) {
+        let mut r = foot.cut_top(24.0);
+        let clock = |s: f32| format!("{}:{:02}", s as u32 / 60, s as u32 % 60);
+        i.small(&clock(at), r.cut_left(52.0), white(0.7), Align::Left);
+        i.small(&clock(len), r.cut_right(52.0), white(0.7), Align::Right);
+        let bar = rect(r.x, r.cy() - 2.0, r.w, 4.0);
+        i.spots.push((rect(bar.x, r.y, bar.w, r.h), Hit::Seek));
+        let k = if len > 0.0 { (at / len).clamp(0.0, 1.0) } else { 0.0 };
+        i.p.fill(bar, 2.0, white(0.2));
+        i.p.fill(rect(bar.x, bar.y, bar.w * k, 4.0), 2.0, i.mark());
+        i.p.circle(bar.x + bar.w * k, bar.cy(), 6.5, i.mark());
+    } else {
+        foot.cut_top(12.0);
+    }
+    i.p.text(&e.name, foot.cut_top(26.0), st(15.0, 600, Color::WHITE, Align::Center));
+    let mut facts = info.map(|x| x.facts.clone()).unwrap_or_default();
+    if !e.folder {
+        facts.push(size_text(e.size, m.ru));
+    }
+    let tab = m.tab();
+    if let Some(k) = tab.index(&tab.focus) {
+        facts.push(format!("{} {} {}", k + 1, t("of", "из"), tab.rows.len()));
+    }
+    i.small(&facts.join(" · "), foot.cut_top(20.0), white(0.6), Align::Center);
+    let close = rect(w - 52.0, 8.0, 40.0, 32.0);
+    if i.spot(close, Hit::Leave) {
+        i.p.fill(rect(close.x, close.y, close.w, close.h), 8.0, white(0.15));
+    }
+    i.p.icon('\u{E711}', close, 14.0, Color::WHITE);
+}
+
+/// So many pairs of files are seen at once.
+pub const PAIRS: usize = 4;
+const PAIR: f32 = 96.0;
+pub fn clash_size(n: usize) -> (f32, f32) {
+    (780.0, 164.0 + n.min(PAIRS) as f32 * PAIR)
+}
+pub fn clash(i: &mut Ink, r: &mut Rect, plan: &smooth_platform::bulk::Plan, answers: &[Answer], first: usize) {
+    let m = i.m;
+    let pal = m.pal;
+    let words = [(Answer::Both, t("Keep both", "Оставить оба")), (Answer::Replace, t("Replace", "Заменить")), (Answer::Skip, t("Skip", "Пропустить"))];
+    let mut top = r.cut_top(36.0);
+    top.h = 28.0;
+    let all = t("For all:", "Для всех:");
+    let mut x = top.x + i.p.measure(all, 12.5, 400) + 12.0;
+    i.small(all, top, pal.dim, Align::Left);
+    for (a, s) in words {
+        x += chip(i, x, top.y, top.h, s, answers.iter().all(|b| *b == a), Hit::Answer(None, a)) + 6.0;
+    }
+    for (k, c) in plan.clashes.iter().enumerate().skip(first).take(PAIRS) {
+        let b = r.cut_top(PAIR);
+        let mut b = rect(b.x, b.y, b.w, PAIR - 8.0);
+        i.p.fill(b, 10.0, pal.well);
+        b = b.inset(10.0, 8.0);
+        let mut side = b.cut_right(118.0);
+        for (a, s) in words {
+            let q = side.cut_top(24.0);
+            let q = rect(q.x, q.y, q.w, 22.0);
+            let on = answers[k] == a;
+            let over = i.spot(q, Hit::Answer(Some(k), a));
+            i.p.fill(
+                q,
+                6.0,
+                if on {
+                    pal.accent
+                } else if over {
+                    pal.raised
+                } else {
+                    pal.track
+                },
+            );
+            i.small(s, q, if on { pal.on_accent } else { pal.text }, Align::Center);
+        }
+        b.cut_right(12.0);
+        let halves = b.columns(2, 12.0);
+        for (n, (mut h, e, o, s)) in [(halves[0], &c.from, &c.to, t("Coming", "Копируется")), (halves[1], &c.to, &c.from, t("There now", "Уже лежит"))].into_iter().enumerate() {
+            // Out loses, in wins: shown without a word.
+            let gone = match answers[k] {
+                Answer::Replace => n == 1,
+                Answer::Skip => n == 0,
+                Answer::Both => false,
+            };
+            let faded = if gone { 0.4 } else { 1.0 };
+            let pic = h.cut_left(84.0);
+            let shot = (!e.folder).then(|| m.picture(format!("t:{}:{}", e.modified, e.path), &e.path)).flatten();
+            match shot {
+                Some(b) if b.w.max(b.h) >= 200 => i.p.image_fit(&b, pic, faded),
+                Some(b) => i.p.image_fit(&b, pic.center(44.0, 44.0), faded),
+                None => i.icon(e, pic.center(40.0, 40.0), faded),
+            }
+            h.cut_left(10.0);
+            let dim = pal.dim.alpha(pal.dim.a * faded);
+            i.small(s, h.cut_top(17.0), pal.faint, Align::Left);
+            i.text(&e.name, h.cut_top(20.0), pal.text.alpha(faded));
+            let mut size = if e.folder { t("Folder", "Папка").to_string() } else { size_text(e.size, m.ru) };
+            if e.size > o.size {
+                size += t(" · bigger", " · больше");
+            }
+            let mut date = date_text(e.modified);
+            if e.modified > o.modified {
+                date += t(" · newer", " · новее");
+            }
+            i.small(&size, h.cut_top(17.0), dim, Align::Left);
+            i.small(&date, h.cut_top(17.0), dim, Align::Left);
+        }
+    }
+    if plan.clashes.len() > PAIRS {
+        let s = format!("{}–{} {} {}", first + 1, (first + PAIRS).min(plan.clashes.len()), t("of", "из"), plan.clashes.len());
+        i.small(&s, rect(r.x, r.bottom() - 32.0, 200.0, 32.0), pal.faint, Align::Left);
+    }
+}
+
+pub const PLACES: usize = 10;
+pub fn jump(i: &mut Ink, r: &mut Rect, found: &[String], at: usize) {
+    let pal = i.m.pal;
+    let f = r.cut_top(34.0);
+    i.field(f, &Field::Jump, "", t("Part of a folder's name", "Часть имени папки"));
+    r.cut_top(8.0);
+    if found.is_empty() {
+        i.small(t("No folder seen lately has this", "Среди недавних папок такой нет"), r.cut_top(30.0), pal.faint, Align::Left);
+    }
+    let first = (at + 1).saturating_sub(PLACES);
+    for (k, p) in found.iter().enumerate().skip(first).take(PLACES) {
+        let b = r.cut_top(32.0);
+        let over = i.spot(b, Hit::Place(k));
+        if k == at || over {
+            i.p.fill(b, 7.0, if k == at { pal.accent.alpha(0.26) } else { pal.glow });
+        }
+        i.folder(rect(b.x + 8.0, b.y, 18.0, b.h).center(18.0, 16.0), 1.0, 1.0);
+        let name = name_of(p);
+        i.text(name, rect(b.x + 34.0, b.y, b.w - 40.0, b.h), pal.text);
+        let x = 34.0 + i.p.measure(name, 13.0, 400) + 14.0;
+        i.small(&parent(p), rect(b.x + x, b.y, (b.w - x - 8.0).max(0.0), b.h), pal.faint, Align::Left);
+    }
+}
+
+pub fn project(i: &mut Ink, r: &mut Rect, pick: usize, bad: bool, name: &str) {
+    let m = i.m;
+    let pal = m.pal;
+    let f = r.cut_top(32.0);
+    i.field(f, &Field::Project, name, t("Name of the project", "Имя проекта"));
+    if bad {
+        i.p.stroke(f.inset(0.6, 0.6), 6.0, 1.2, pal.bad);
+    }
+    r.cut_top(10.0);
+    let row = r.cut_top(28.0);
+    let mut x = row.x;
+    for (k, one) in m.saved.templates.iter().enumerate() {
+        let name = if one.name == "Video" { t("Video", "Видео") } else { &one.name };
+        let w = i.p.measure(name, 12.5, 400) + 22.0;
+        if x + w > row.right() {
+            break;
+        }
+        x += chip(i, x, row.y, row.h, name, k == pick, Hit::Pick(k)) + 6.0;
+    }
+    r.cut_top(8.0);
+    let mut list = rect(r.x, r.y, r.w, r.h - 64.0);
+    i.p.fill(list, 8.0, pal.well);
+    list = list.inset(10.0, 6.0);
+    let Some(one) = m.saved.templates.get(pick) else { return };
+    let fit = (list.h / 24.0) as usize;
+    for p in one.folders.iter().take(if one.folders.len() > fit { fit - 1 } else { fit }) {
+        let b = list.cut_top(24.0);
+        let x = b.x + p.matches('\\').count() as f32 * 18.0;
+        i.folder(rect(x, b.y, 18.0, b.h).center(18.0, 16.0), 1.0, 1.0);
+        i.text(name_of(p), rect(x + 26.0, b.y, b.right() - x - 26.0, b.h), pal.text);
+    }
+    if one.folders.len() > fit {
+        i.small(&format!("+ {}", one.folders.len() + 1 - fit), list.cut_top(24.0), pal.faint, Align::Left);
+    }
+    let hint = rect(r.x, r.bottom() - 60.0, r.w, 20.0);
+    i.small(t("Right-click any folder to make a template of it", "Свой шаблон: правый клик по любой папке"), hint, pal.faint, Align::Left);
+    if m.saved.templates.len() > 1 {
+        let s = t("Remove this template", "Убрать этот шаблон");
+        chip(i, r.x, r.bottom() - 30.0, 28.0, s, false, Hit::Unpick(pick));
+    }
+}

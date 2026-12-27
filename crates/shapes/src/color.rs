@@ -115,6 +115,27 @@ pub fn vivid(c: Color) -> Color {
     out
 }
 
+/// A colour that stands out next to this accent, and never one that could pass for it.
+pub fn beside(accent: Color, dark: bool) -> Color {
+    let (h, s, _) = accent.hsl();
+    let hue = match h {
+        _ if s < 0.08 => 205.0,
+        h if (70.0..165.0).contains(&h) => 285.0,
+        h if (165.0..230.0).contains(&h) => 28.0,
+        h if (230.0..330.0).contains(&h) => 172.0,
+        _ => 205.0,
+    };
+    let mut c = Color::from_hsl(hue, 0.72, 0.64);
+    while !dark && c.contrast(Color::WHITE) < 4.5 {
+        c = c.mix(Color::BLACK, 0.06);
+    }
+    c
+}
+
+/// The accents to choose from, in two rows: first what is quiet, then once around the circle.
+pub const ACCENTS: [&str; 17] =
+    ["#ffffff", "#b4bac6", "#e8d5b5", "#38bdf8", "#7aa2f7", "#818cf8", "#a78bfa", "#c084fc", "#e879f9", "#f472b6", "#fb7185", "#ff5f57", "#fb923c", "#facc15", "#a3e635", "#4ade80", "#2dd4bf"];
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
     pub dark: bool,
@@ -144,12 +165,14 @@ pub struct Palette {
 
 impl Palette {
     pub fn new(dark: bool, accent: Color, strength: f32) -> Self {
-        let (h, _, _) = accent.hsl();
+        let (h, s, _) = accent.hsl();
+        // White and grey have no hue to give to the glass.
+        let hue = |sat: f32, l: f32| Color::from_hsl(h, if s < 0.08 { 0.0 } else { sat }, l);
         let strength = strength.clamp(0.3, 0.95);
         let on_accent = if accent.contrast(rgb(0x101014)) >= accent.contrast(Color::WHITE) { rgb(0x101014) } else { Color::WHITE };
         if dark {
-            let base = Color::from_hsl(h, 0.16, 0.075);
-            let deep = Color::from_hsl(h, 0.20, 0.055);
+            let base = hue(0.16, 0.075);
+            let deep = hue(0.20, 0.055);
             Self {
                 dark,
                 text: rgb(0xf6f6f8),
@@ -164,7 +187,7 @@ impl Palette {
                 accent,
                 on_accent,
                 tint: (base.alpha(strength), deep.alpha((strength + 0.08).min(0.97))),
-                solid: Color::from_hsl(h, 0.10, 0.09),
+                solid: hue(0.10, 0.09),
                 rim: Color::WHITE.alpha(0.16),
                 good: rgb(0x4ade80),
                 warn: rgb(0xfbbf24),
@@ -173,7 +196,7 @@ impl Palette {
         } else {
             // White glass needs more body than black, or a dark wallpaper makes it look dirty.
             let strength = 1.0 - (1.0 - strength) * 0.62;
-            let base = Color::from_hsl(h, 0.30, 0.97);
+            let base = hue(0.30, 0.97);
             let mut accent = accent;
             while accent.contrast(Color::WHITE) < 4.5 {
                 accent = accent.mix(Color::BLACK, 0.06);
@@ -191,8 +214,8 @@ impl Palette {
                 line: Color::BLACK.alpha(0.08),
                 accent,
                 on_accent: Color::WHITE,
-                tint: (base.alpha(strength), base.mix(Color::from_hsl(h, 0.35, 0.9), 0.6).alpha((strength + 0.06).min(0.97))),
-                solid: Color::from_hsl(h, 0.16, 0.95),
+                tint: (base.alpha(strength), base.mix(hue(0.35, 0.9), 0.6).alpha((strength + 0.06).min(0.97))),
+                solid: hue(0.16, 0.95),
                 rim: Color::WHITE.alpha(0.7),
                 good: rgb(0x16a34a),
                 warn: rgb(0xb45309),
@@ -232,5 +255,24 @@ mod tests {
                 assert!(p.on_accent.contrast(p.accent) > 3.0, "hue {h} dark {dark}: {}", p.on_accent.contrast(p.accent));
             }
         }
+    }
+    #[test]
+    fn every_offered_accent_works() {
+        for hex in ACCENTS {
+            for dark in [true, false] {
+                let p = Palette::new(dark, Color::parse(hex).unwrap(), 0.7);
+                assert!(p.on_accent.contrast(p.accent) > 3.0 && p.accent.contrast(p.solid) > 3.0, "{hex} dark {dark}");
+            }
+        }
+        for (hex, dark) in ACCENTS.iter().flat_map(|h| [(h, true), (h, false)]) {
+            let p = Palette::new(dark, Color::parse(hex).unwrap(), 0.7);
+            let b = beside(p.accent, dark);
+            let far = (b.hsl().0 - p.accent.hsl().0).abs();
+            assert!(b.contrast(p.solid) > 3.0, "{hex} dark {dark}");
+            assert!(p.accent.hsl().1 < 0.08 || far.min(360.0 - far) > 60.0, "{hex} dark {dark}: {far}");
+        }
+        // White leaves the glass without a colour.
+        let p = Palette::new(true, Color::WHITE, 0.7);
+        assert!(p.solid.hsl().1 < 0.01 && p.tint.0.hsl().1 < 0.01 && p.tint.1.hsl().1 < 0.01);
     }
 }

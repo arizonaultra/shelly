@@ -103,7 +103,16 @@ fn window_aumid(h: HWND) -> Option<String> {
         (!t.is_empty()).then_some(t)
     }
 }
-fn process_aumid(pid: u32) -> Option<String> {
+/// Write on a window whose it is. What a process says of itself is for Windows only: others cannot read it. To be done
+/// before the window shows.
+pub fn sign(h: isize, app: &str) -> Result<()> {
+    unsafe {
+        let s: IPropertyStore = SHGetPropertyStoreForWindow(hwnd(h))?;
+        s.SetValue(&PKEY_AppUserModel_ID, &windows::Win32::System::Com::StructuredStorage::PROPVARIANT::from(app))?;
+        s.Commit()
+    }
+}
+pub fn process_aumid(pid: u32) -> Option<String> {
     unsafe {
         let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let (mut b, mut n) = ([0u16; 256], 256u32);
@@ -190,6 +199,33 @@ pub fn front(h: isize) {
     unsafe {
         // Bring its open dialog, if there is one.
         let _ = SetForegroundWindow(GetLastActivePopup(hwnd(h)));
+    }
+}
+
+/// What is seen of a window that shares a screen with others, and the part of that screen windows may use.
+/// Nothing for one that is hidden, maximised or always on top.
+pub fn placed(h: isize) -> Option<(Rect, Rect)> {
+    unsafe {
+        let w = hwnd(h);
+        if IsIconic(w).as_bool() || IsZoomed(w).as_bool() || WINDOW_EX_STYLE(GetWindowLongW(w, GWL_EXSTYLE) as u32).contains(WS_EX_TOPMOST) {
+            return None;
+        }
+        let mut q = RECT::default();
+        if DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut q as *mut _ as _, size_of::<RECT>() as u32).is_err() {
+            GetWindowRect(w, &mut q).ok()?;
+        }
+        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mut i).as_bool().then(|| (from(q), from(i.rcWork)))
+    }
+}
+/// Put windows right behind another one, without giving them the keyboard.
+pub fn behind(h: isize, others: &[isize]) {
+    let mut above = h;
+    for o in others.iter().filter(|o| exists(**o)) {
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+        if unsafe { SetWindowPos(hwnd(*o), Some(hwnd(above)), 0, 0, 0, 0, flags) }.is_ok() {
+            above = *o;
+        }
     }
 }
 
@@ -286,6 +322,57 @@ pub fn move_to(h: isize, l: &Landing) -> bool {
             let _ = ShowWindowAsync(w, SW_MAXIMIZE);
         }
         true
+    }
+}
+/// What is seen of a window.
+pub fn frame(h: isize) -> Option<Rect> {
+    let mut q = RECT::default();
+    unsafe {
+        if DwmGetWindowAttribute(hwnd(h), DWMWA_EXTENDED_FRAME_BOUNDS, &mut q as *mut _ as _, size_of::<RECT>() as u32).is_err() {
+            GetWindowRect(hwnd(h), &mut q).ok()?;
+        }
+    }
+    Some(from(q))
+}
+/// Where a window is, to put it there again: left, top, width, height, and whether it is maximised.
+pub fn whereabouts(h: isize) -> Option<([i32; 4], bool)> {
+    let four = |r: RECT| [r.left, r.top, r.right - r.left, r.bottom - r.top];
+    unsafe {
+        let w = hwnd(h);
+        let mut r = RECT::default();
+        GetWindowRect(w, &mut r).ok()?;
+        if !IsZoomed(w).as_bool() {
+            return Some((four(r), false));
+        }
+        // Only the screen matters; made smaller, it leaves some room around.
+        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mut i).ok().ok()?;
+        let [x, y, w, h] = four(i.rcWork);
+        Some(([x + w / 10, y + h / 10, w * 8 / 10, h * 8 / 10], true))
+    }
+}
+/// Put it there, whatever state it is in. `false` when Windows does not allow it.
+pub fn put(h: isize, place: [i32; 4], maximized: bool) -> bool {
+    unsafe {
+        let w = hwnd(h);
+        let [mut x, mut y, cx, cy] = place;
+        let r = RECT { left: x, top: y, right: x + cx, bottom: y + cy };
+        let m = MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST);
+        if MonitorFromRect(&r, MONITOR_DEFAULTTONULL).is_invalid() {
+            // That screen is not there now.
+            let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if GetMonitorInfoW(m, &mut i).as_bool() {
+                (x, y) = (i.rcWork.left, i.rcWork.top);
+            }
+        }
+        let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        let hidden = IsIconic(w).as_bool();
+        let was = IsZoomed(w).as_bool() || hidden && GetWindowPlacement(w, &mut p).is_ok() && p.flags.contains(WPF_RESTORETOMAXIMIZED);
+        if maximized && was && MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) == m {
+            return !hidden || ShowWindowAsync(w, SW_RESTORE).as_bool();
+        }
+        let place = rect(x as f32, y as f32, cx as f32, cy as f32);
+        move_to(h, &Landing { monitor: id_of(m), seen: place, place, maximized })
     }
 }
 fn id_of(m: HMONITOR) -> isize {
@@ -551,6 +638,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_signed_window_says_whose_it_is() {
+        unsafe {
+            let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("signed"), WS_POPUP, 0, 0, 10, 10, None, None, None, None).unwrap();
+            assert_eq!(owner_of(h).aumid, "");
+            sign(id(h), "Shelly.Files").unwrap();
+            assert_eq!(owner_of(h).aumid, "Shelly.Files");
+            let _ = DestroyWindow(h);
+        }
+    }
+    #[test]
     fn a_program_windows_never_saw_as_a_game_is_not_listed() {
         assert!(!listed_game(""));
         assert!(!listed_game(r"c:\windows\explorer.exe"));
@@ -589,5 +686,52 @@ mod tests {
         assert!(overlay_style(WS_EX_NOACTIVATE));
         assert!(!overlay_style(WS_EX_TOOLWINDOW));
         assert!(!overlay_style(WS_EX_TOPMOST));
+    }
+    /// Shows a window for a moment.
+    #[test]
+    #[ignore]
+    fn a_window_goes_back_to_its_place() {
+        unsafe {
+            let w = CreateWindowExW(WS_EX_NOACTIVATE, w!("STATIC"), w!("place"), WS_OVERLAPPEDWINDOW, 120, 130, 500, 400, None, None, None, None).unwrap();
+            let h = id(w);
+            let settle = || {
+                for _ in 0..40 {
+                    let mut m = MSG::default();
+                    while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                        DispatchMessageW(&m);
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            };
+            let _ = ShowWindow(w, SW_SHOWNOACTIVATE);
+            settle();
+            let (place, big) = whereabouts(h).unwrap();
+            assert!(!big && frame(h).is_some());
+            for from in [SW_SHOWMINNOACTIVE, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE] {
+                let _ = SetWindowPos(w, None, 300, 300, 640, 480, SWP_NOACTIVATE | SWP_NOZORDER);
+                let _ = ShowWindow(w, from);
+                settle();
+                assert!(put(h, place, false));
+                settle();
+                assert_eq!((whereabouts(h), IsIconic(w).as_bool()), (Some((place, false)), false), "{from:?}");
+            }
+            let _ = ShowWindow(w, SW_SHOWMAXIMIZED);
+            settle();
+            let full = whereabouts(h).unwrap();
+            assert!(full.1);
+            for from in [SW_SHOWNOACTIVATE, SW_SHOWMINNOACTIVE] {
+                let _ = ShowWindow(w, SW_RESTORE);
+                let _ = ShowWindow(w, from);
+                settle();
+                assert!(put(h, full.0, true));
+                settle();
+                assert_eq!(whereabouts(h), Some(full), "{from:?}");
+            }
+            // On a screen that is gone.
+            assert!(put(h, [90_000, 90_000, 500, 400], false));
+            settle();
+            assert!(!MonitorFromWindow(w, MONITOR_DEFAULTTONULL).is_invalid());
+            let _ = DestroyWindow(w);
+        }
     }
 }

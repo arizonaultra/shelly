@@ -17,6 +17,11 @@ macro_rules! choice {
 
 choice!(Edge { Bottom, Top });
 choice!(
+    /// What the bar looks like: separate pieces of glass, one piece under all of them, or one from side to side;
+    /// or a thin bar at the top and the apps in a dock at the bottom.
+    Shape { Islands, Strip, Full, Mac }
+);
+choice!(
     /// When the bar leaves by itself.
     Hide { Never, Covered, Always }
 );
@@ -95,14 +100,16 @@ pub enum Island {
     Github,
     ScreenTime,
     Wallpaper,
+    /// The mark and the name of the app in front. Only on the bar at the top that goes with a dock.
+    Mark,
 }
 
 impl Island {
     pub const ALL: &'static [Island] =
-        &[Island::Status, Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::Github, Island::ScreenTime, Island::Wallpaper];
+        &[Island::Status, Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::Github, Island::ScreenTime, Island::Wallpaper, Island::Mark];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
-        matches!(self, Island::Pill | Island::Apps | Island::Status)
+        matches!(self, Island::Pill | Island::Apps | Island::Status | Island::Mark)
     }
 }
 
@@ -130,13 +137,19 @@ pub struct General {
     pub replace_taskbar: bool,
     pub win_key: bool,
     pub alt_tab: bool,
+    /// Windows that share a screen side by side are one there.
+    pub alt_tab_sides: bool,
     pub media_keys: bool,
     /// Win+V opens our list of copied things.
     pub clips_key: bool,
+    /// Win+` opens the small player.
+    pub player_key: bool,
+    /// Win+Ctrl+1…9 keeps where the windows are, Win+Alt+1…9 brings them back.
+    pub layout_keys: bool,
     pub clock: Clock,
     pub week_starts_monday: bool,
     pub welcomed: bool,
-    /// Ask GitHub for new versions.
+    /// Fetch new versions from GitHub and install them when nobody is busy.
     pub updates: bool,
 }
 
@@ -160,6 +173,7 @@ pub struct Look {
 #[serde(default)]
 pub struct Bar {
     pub edge: Edge,
+    pub shape: Shape,
     pub order: Vec<Island>,
     pub all_screens: bool,
     pub hide: Hide,
@@ -213,6 +227,8 @@ pub struct Alerts {
     pub agents: Agents,
     /// Screenshots wait in the pill for a moment, to be dragged somewhere.
     pub shots: bool,
+    /// Folders where finished films are looked for, in those called RENDER.
+    pub renders: Vec<String>,
     pub muted: Vec<String>,
 }
 
@@ -256,8 +272,11 @@ impl Default for General {
             replace_taskbar: true,
             win_key: true,
             alt_tab: true,
+            alt_tab_sides: true,
             media_keys: true,
             clips_key: true,
+            player_key: true,
+            layout_keys: true,
             clock: Clock::Auto,
             week_starts_monday: true,
             welcomed: false,
@@ -285,6 +304,7 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
+            shape: Shape::Islands,
             order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
             all_screens: true,
             hide: Hide::Never,
@@ -315,7 +335,7 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
+        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, renders: vec![], muted: vec![] }
     }
 }
 impl Default for Games {
@@ -380,7 +400,7 @@ impl Config {
     }
     pub fn repair(&mut self) {
         let mut seen = std::collections::HashSet::new();
-        self.bar.order.retain(|i| seen.insert(*i));
+        self.bar.order.retain(|i| *i != Island::Mark && seen.insert(*i));
         for (must, at) in [(Island::Pill, self.bar.order.len() / 2), (Island::Status, 0), (Island::Apps, usize::MAX)] {
             if !self.bar.order.contains(&must) {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);
@@ -426,6 +446,12 @@ mod tests {
             assert_eq!(c.bar.order.iter().filter(|i| **i == must).count(), 1);
         }
         assert_eq!(Config::parse("not toml ["), Config::default());
+    }
+    #[test]
+    fn older_settings_keep_the_islands() {
+        assert_eq!(Config::parse("[bar]\nedge = \"top\"\n").bar.shape, Shape::Islands);
+        assert_eq!(Config::parse("[bar]\nshape = \"full\"\n").bar.shape, Shape::Full);
+        assert!(Config::parse("[general]\nwin_key = false\n").general.player_key);
     }
     #[test]
     fn limits_count_down_unless_told_otherwise() {

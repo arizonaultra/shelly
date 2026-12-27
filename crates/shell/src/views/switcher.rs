@@ -2,7 +2,7 @@
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::i18n::tr;
-use smooth_core::rect;
+use smooth_core::{rect, Rect};
 
 const PAD: f32 = 16.0;
 const HEAD: f32 = 32.0;
@@ -33,6 +33,19 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     ((cols as f32 * w + 2.0 * PAD).max(260.0), n.div_ceil(cols) as f32 * h + 2.0 * PAD + filter)
 }
 
+/// What an entry is called: its title, or the apps that are side by side, from left to right.
+pub fn name(st: &State, h: isize) -> String {
+    match st.sides.get(&h) {
+        Some(v) => across(v).iter().map(|s| st.owner.get(&s.0).map(|id| st.app_name(id)).unwrap_or_default()).collect::<Vec<_>>().join(" + "),
+        None => st.wins.iter().find(|w| w.hwnd == h).map(|w| w.title.clone()).unwrap_or_default(),
+    }
+}
+fn across(v: &[(isize, Rect)]) -> Vec<(isize, Rect)> {
+    let mut v = v.to_vec();
+    v.sort_by(|a, b| a.1.x.total_cmp(&b.1.x).then(a.1.y.total_cmp(&b.1.y)));
+    v
+}
+
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area().inset(PAD, PAD);
@@ -50,24 +63,39 @@ pub fn draw(ui: &mut Ui) {
     for (i, hwnd) in st.switch.iter().enumerate() {
         let Some(win) = st.wins.iter().find(|x| x.hwnd == *hwnd) else { continue };
         let id = st.owner.get(hwnd).cloned().unwrap_or_default();
+        let title = name(st, *hwnd);
+        let sides = st.sides.get(hwnd).map(|v| across(v)).unwrap_or_default();
         let r = rect(left + (i % cols) as f32 * w, a.y + (i / cols) as f32 * h, w, h).inset(4.0, 4.0);
         let on = i == st.selected;
         if on {
             ui.out.ring = Some((r, 16.0));
         }
-        let s = ui.spot(r, &win.title, 16.0, Act::Window(*hwnd));
+        let s = ui.spot(r, &title, 16.0, Act::Window(*hwnd));
         s.role = Role::Radio(on);
         s.glow = None;
         let mut t = rect(r.x + 10.0, r.y + 5.0, r.w - 14.0, 22.0);
-        ui.picture(&IconRef::App(id.clone()), t.cut_left(18.0).center(17.0, 17.0));
+        if sides.is_empty() {
+            ui.picture(&IconRef::App(id.clone()), t.cut_left(18.0).center(17.0, 17.0));
+        }
+        for (n, s) in sides.iter().enumerate() {
+            if n > 0 {
+                t.cut_left(4.0);
+            }
+            ui.picture(&IconRef::App(st.owner.get(&s.0).cloned().unwrap_or_default()), t.cut_left(18.0).center(17.0, 17.0));
+        }
         t.cut_left(7.0);
         if i < 9 {
             ui.center(&(i + 1).to_string(), t.cut_right(18.0), 11.0, 600, c.faint);
         }
-        ui.text(&win.title, t, 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
+        ui.text(&title, t, 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
         let shot = rect(r.x + 7.0, r.y + 30.0, r.w - 14.0, r.h - 37.0);
         ui.p.fill(shot, 11.0, c.card);
-        if win.minimized {
+        if !sides.is_empty() {
+            for (h, p) in sides {
+                let half = rect(shot.x + p.x * shot.w, shot.y + p.y * shot.h, p.w * shot.w, p.h * shot.h);
+                ui.out.thumbs.push((h, half.inset(1.5, 1.5)));
+            }
+        } else if win.minimized {
             ui.picture(&IconRef::App(id), shot.center(48.0, 48.0));
         } else {
             ui.out.thumbs.push((*hwnd, shot));

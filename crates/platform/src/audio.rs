@@ -1,6 +1,6 @@
 //! Volume, outputs, per-app volume, and the live levels behind the music animation.
 #![allow(non_snake_case)] // for `IPolicyConfig`, whose names are not ours
-use crate::util::{process_path, take};
+use crate::util::{file_stem, process_path, take};
 use crate::Post;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
@@ -22,9 +22,23 @@ pub struct Device {
 pub struct Session {
     /// Program path, or empty for system sounds.
     pub exe: String,
+    /// The name Windows knows it by, if it came as a package.
+    pub app: String,
     pub volume: f32,
     pub muted: bool,
     pub playing: bool,
+}
+impl Session {
+    /// Whether this is the program that calls itself `id` when it plays music. `target` is what the
+    /// shortcut with that id starts.
+    pub fn is(&self, id: &str, target: &str) -> bool {
+        let same = |a: &str, b: &str| !a.is_empty() && a.eq_ignore_ascii_case(b);
+        if self.exe.is_empty() || id.is_empty() {
+            return false;
+        }
+        let stem = |p: &str| file_stem(p).to_lowercase();
+        same(&self.app, id) || same(&self.exe, target) || (!id.contains('!') && stem(&self.exe) == stem(id)) || (!target.is_empty() && stem(&self.exe) == stem(target))
+    }
 }
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Sound {
@@ -112,6 +126,21 @@ fn devices(e: &IMMDeviceEnumerator) -> Result<Vec<Device>> {
 }
 
 type Control = (IAudioSessionControl2, ISimpleAudioVolume, String);
+/// Those of the output in use, then those a program sends elsewhere.
+fn everywhere(e: &IMMDeviceEnumerator, d: &IMMDevice) -> Vec<Control> {
+    let mut out = controls(d).unwrap_or_default();
+    unsafe {
+        let own = d.GetId().map(take).unwrap_or_default();
+        let Ok(c) = e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else { return out };
+        for i in 0..c.GetCount().unwrap_or(0) {
+            let Ok(o) = c.Item(i) else { continue };
+            if o.GetId().map(take).unwrap_or_default() != own {
+                out.extend(controls(&o).unwrap_or_default().into_iter().filter(|c| !c.2.is_empty()));
+            }
+        }
+    }
+    out
+}
 fn controls(d: &IMMDevice) -> Result<Vec<Control>> {
     unsafe {
         let m: IAudioSessionManager2 = d.Activate(CLSCTX_ALL, None)?;
@@ -132,13 +161,16 @@ fn controls(d: &IMMDevice) -> Result<Vec<Control>> {
         Ok(out)
     }
 }
-fn sessions(d: &IMMDevice) -> Vec<Session> {
+fn sessions(all: Vec<Control>) -> Vec<Session> {
     let mut out: Vec<Session> = vec![];
-    for (c, v, exe) in controls(d).unwrap_or_default() {
+    for (c, v, exe) in all {
         unsafe {
-            let s = Session { exe, volume: v.GetMasterVolume().unwrap_or(1.0), muted: v.GetMute().is_ok_and(|m| m.as_bool()), playing: c.GetState().is_ok_and(|s| s == AudioSessionStateActive) };
+            let app = if exe.is_empty() { None } else { c.GetProcessId().ok().and_then(crate::wins::process_aumid) }.unwrap_or_default();
+            let s = Session { exe, app, volume: v.GetMasterVolume().unwrap_or(1.0), muted: v.GetMute().is_ok_and(|m| m.as_bool()), playing: c.GetState().is_ok_and(|s| s == AudioSessionStateActive) };
             match out.iter_mut().find(|o| o.exe == s.exe) {
-                Some(o) => o.playing |= s.playing,
+                // The one that is heard says how loud it is.
+                Some(o) if s.playing && !o.playing => *o = s,
+                Some(_) => {}
                 None => out.push(s),
             }
         }
@@ -193,13 +225,13 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                         let _ = v.SetMute(!m, std::ptr::null());
                     }
                     Cmd::Session(exe, x) => {
-                        for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| c.2 == *exe) {
+                        for (_, s, _) in everywhere(&e, d).iter().filter(|c| c.2 == *exe) {
                             let _ = s.SetMasterVolume(x.clamp(0.0, 1.0), std::ptr::null());
                             let _ = s.SetMute(false, std::ptr::null());
                         }
                     }
                     Cmd::SessionMute(exe, m) => {
-                        for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| c.2 == *exe) {
+                        for (_, s, _) in everywhere(&e, d).iter().filter(|c| c.2 == *exe) {
                             let _ = s.SetMute(*m, std::ptr::null());
                         }
                     }
@@ -222,9 +254,8 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
             if let Some((d, v, _)) = &open {
                 now.volume = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
                 now.muted = v.GetMute().is_ok_and(|m| m.as_bool());
-                if watch {
-                    now.sessions = sessions(d);
-                }
+                // What was seen last is there at once when somebody looks again.
+                now.sessions = if watch { sessions(everywhere(&e, d)) } else { last.sessions.clone() };
             }
             if now != last {
                 last = now.clone();
@@ -375,6 +406,17 @@ fn fft(re: &mut [f32], im: &mut [f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_player_is_found_among_the_sounds() {
+        let s = |exe: &str, app: &str| Session { exe: exe.into(), app: app.into(), volume: 1.0, muted: false, playing: true };
+        let store = s(r"C:\Program Files\WindowsApps\SpotifyAB\Spotify.exe", "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify");
+        assert!(store.is("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", ""));
+        assert!(s(r"C:\Users\a\Spotify\Spotify.exe", "").is("Spotify.exe", ""));
+        assert!(s(r"C:\Program Files\Google\chrome.exe", "").is("Chrome", ""));
+        let fox = s(r"C:\Program Files\Mozilla Firefox\firefox.exe", "");
+        assert!(fox.is("308046B0AF4A39CB", r"C:\Program Files\Mozilla Firefox\firefox.exe") && !fox.is("308046B0AF4A39CB", ""));
+        assert!(!fox.is("Chrome", "") && !store.is("Chrome", "") && !s("", "").is("", ""));
+    }
     #[test]
     fn a_tone_lights_up_its_band() {
         for (hz, band) in [(90.0, 0), (250.0, 1), (700.0, 2), (2000.0, 3), (6000.0, 4)] {

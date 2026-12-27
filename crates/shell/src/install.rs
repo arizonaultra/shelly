@@ -1,6 +1,8 @@
 //! Everything written outside the data folder: starting with Windows, the installed copy, and
 //! the connection to Claude Code. All of it belongs to the current user and can be undone.
+use crate::icons::FILES;
 use crate::win::{call, Call};
+use smooth_core::color::Color;
 use smooth_core::i18n::tr;
 use smooth_core::store::write_atomic;
 use smooth_core::APP;
@@ -22,7 +24,7 @@ type Done = windows::core::Result<()>;
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// Task Manager's switch for it.
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-const REMOVE: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Smooth";
+const REMOVE: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Shelly";
 
 fn exe() -> PathBuf {
     std::env::current_exe().unwrap_or_default()
@@ -49,36 +51,45 @@ fn folder(var: &str, rest: &str) -> PathBuf {
     PathBuf::from(std::env::var_os(var).unwrap_or_default()).join(rest)
 }
 fn home() -> PathBuf {
-    folder("LOCALAPPDATA", r"Programs\Smooth")
+    folder("LOCALAPPDATA", r"Programs\Shelly")
 }
 fn shortcut() -> PathBuf {
-    folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Smooth.lnk")
+    folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Shelly.lnk")
+}
+
+/// The file manager is found on its own.
+fn files_shortcut() -> PathBuf {
+    folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Shelly Files.lnk")
 }
 
 /// Ask the running copy to leave, and wait until its file is free.
 fn stop(file: &Path) -> Done {
     call(Call::Quit);
+    crate::files::close_all();
     for _ in 0..60 {
         if !file.exists() || std::fs::OpenOptions::new().write(true).open(file).is_ok() {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Err(wrong(tr("Smooth is still running")))
+    Err(wrong(tr("Shelly is still running")))
 }
 
 /// Copy this program to the user's programs, with a shortcut and an entry in Installed apps.
 pub fn install() -> Done {
     // Shortcuts are written by a COM object.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
-    let (from, to) = (exe(), home().join("smooth.exe"));
+    let (from, to) = (exe(), home().join("shelly.exe"));
     if from != to {
         stop(&to)?;
         std::fs::create_dir_all(home()).map_err(wrong)?;
         std::fs::copy(&from, &to).map_err(wrong)?;
     }
     let path = to.to_string_lossy();
-    apps::write_link(&shortcut(), &path, "", tr("A shell for Windows 11"))?;
+    apps::write_link(&shortcut(), &path, "", tr("A shell for Windows 11"), "", None)?;
+    // The copy that starts now draws its icon and tells the shortcut.
+    old_icons(None);
+    apps::write_link(&files_shortcut(), &path, "--files", "Shelly Files", FILES, None)?;
     let size = to.metadata().map(|m| m.len() / 1024).unwrap_or(0) as u32;
     for (k, v) in [
         ("DisplayName", APP),
@@ -103,9 +114,41 @@ pub fn install() -> Done {
     Ok(())
 }
 
+/// Remove the icons of the file manager in other colours than this one.
+fn old_icons(but: Option<&Path>) {
+    for f in std::fs::read_dir(util::data_dir()).into_iter().flatten().flatten().map(|f| f.path()) {
+        let ours = f.file_name().is_some_and(|n| n.to_string_lossy().starts_with("files-")) && f.extension().is_some_and(|e| e == "ico");
+        if ours && Some(f.as_path()) != but {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+}
+/// Give the shortcut of the file manager an icon in this colour. Each colour has a file of its own,
+/// because Windows keeps showing what it once read from a file.
+pub fn files_icon(accent: Color) {
+    let to = home().join("shelly.exe");
+    if exe() != to || !files_shortcut().exists() {
+        return;
+    }
+    let file = util::data_dir().join(format!("files-{}.ico", accent.hex().trim_start_matches('#')));
+    if file.exists() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let v: Vec<_> = [16, 20, 24, 32, 40, 48, 64, 96, 256].into_iter().filter_map(|px| crate::icons::folder(accent, px)).collect();
+        if v.is_empty() || write_atomic(&file, &smooth_platform::image::ico(&v)).is_err() {
+            return;
+        }
+        if apps::write_link(&files_shortcut(), &to.to_string_lossy(), "--files", "Shelly Files", FILES, Some(&file)).is_ok() {
+            old_icons(Some(&file));
+        }
+    });
+}
+
 /// After an update: *Installed apps* in Windows should show the version that is there now.
 pub fn refresh() {
-    let to = home().join("smooth.exe");
+    let to = home().join("shelly.exe");
     if exe() != to || util::reg_text(HKEY_CURRENT_USER, REMOVE, "DisplayVersion").is_none() {
         return;
     }
@@ -117,16 +160,18 @@ pub fn refresh() {
 /// Undo all of it. Settings and lists are deleted only when the user says so.
 pub fn uninstall() -> Done {
     let ask = |text: &str, kind| unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(APP), kind | MB_SETFOREGROUND) };
-    if ask(tr("Remove Smooth from this computer?"), MB_YESNO | MB_ICONQUESTION) != IDYES {
+    if ask(tr("Remove Shelly from this computer?"), MB_YESNO | MB_ICONQUESTION) != IDYES {
         return Ok(());
     }
-    let to = home().join("smooth.exe");
+    let to = home().join("shelly.exe");
     call(Call::Quit);
     std::thread::sleep(Duration::from_millis(1500));
     taskbar::restore();
     let _ = claude_undo();
     set_autostart(false)?;
     let _ = std::fs::remove_file(shortcut());
+    crate::files::close_all();
+    let _ = std::fs::remove_file(files_shortcut());
     if exe() == to {
         crate::update::clean();
     }
@@ -136,7 +181,7 @@ pub fn uninstall() -> Done {
     if ours && ask(tr("Delete your settings, notes and lists too?"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES {
         let _ = std::fs::remove_dir_all(util::data_dir());
     }
-    ask(tr("Smooth has been removed."), MB_OK | MB_ICONINFORMATION);
+    ask(tr("Shelly has been removed."), MB_OK | MB_ICONINFORMATION);
     if exe() == to {
         // A running program cannot delete itself, so a command does it a moment later:
         // this one file, and its folder if nothing else is in it.
@@ -154,7 +199,7 @@ pub fn failed(e: &Error) {
         return eprintln!("{e}");
     }
     unsafe {
-        MessageBoxW(None, &HSTRING::from(e.message()), w!("Smooth"), MB_OK | MB_ICONERROR);
+        MessageBoxW(None, &HSTRING::from(e.message()), w!("Shelly"), MB_OK | MB_ICONERROR);
     }
 }
 

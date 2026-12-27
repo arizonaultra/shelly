@@ -81,6 +81,7 @@ pub mod g {
     pub const CAST: char = '\u{EC15}';
     pub const PICKER: char = '\u{EF3C}';
     pub const ACCESS: char = '\u{E776}';
+    pub const SEND: char = '\u{E724}';
     pub const EDIT: char = '\u{E70F}';
     pub const KEY: char = '\u{E8D7}';
     pub const STOP: char = '\u{E71A}';
@@ -342,6 +343,36 @@ impl<'a, 'p> Ui<'a, 'p> {
         self.p.unclip();
         if on {
             self.out.caret = Some(rect(a.x + caret - shift, a.cy() - size * 0.7, 1.6, size * 1.4));
+        }
+    }
+    /// A field of many lines, as tall as `a` and moved up by `shift`.
+    pub fn paper(&mut self, a: Rect, f: Field, placeholder: &str, size: f32, shift: f32) {
+        let s = self.spot(a.inset(-8.0, -6.0), placeholder, 12.0, Act::Field(f));
+        s.role = Role::Field;
+        s.glow = None;
+        let empty = Default::default();
+        let t = self.st.drafts.get(&f).unwrap_or(&empty);
+        let on = self.st.field == Some(f);
+        let sh = self.p.shared();
+        let all = sh.measure(&t.text, size, 400, Some(a.w)).1.max(a.h) + size * 2.0;
+        let page = rect(a.x, a.y - shift, a.w, all);
+        self.out.edits.push((f, page, size));
+        self.p.clip(a.inset(-2.0, 0.0));
+        let (from, to) = t.selection();
+        if on && from != to {
+            for m in sh.marks(&t.text, size, 400, a.w, (from, to)) {
+                self.p.fill(rect(m.x, m.y, m.w.max(4.0), m.h).offset(page.x, page.y), 3.0, self.c.accent.alpha(0.35));
+            }
+        }
+        let style = |color| smooth_compose::TextStyle { size, weight: 400, align: Align::Left, color, wrap: true };
+        if t.text.is_empty() {
+            self.p.text(placeholder, page, style(self.c.faint));
+        }
+        self.p.text(&t.text, page, style(self.c.text));
+        self.p.unclip();
+        let caret = sh.caret_at(&t.text, size, 400, a.w, t.caret).offset(page.x, page.y);
+        if on && caret.y >= a.y - 1.0 && caret.bottom() <= a.bottom() + 1.0 {
+            self.out.caret = Some(caret);
         }
     }
     /// Draw an app or file picture, or its first letter until it arrives.

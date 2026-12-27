@@ -90,10 +90,17 @@ fn recent(st: &State) -> usize {
     }
 }
 
+/// The whole text for pointing at it, where it does not fit in `w`.
+fn whole(ui: &Ui, text: &str, size: f32, weight: u16, w: f32) -> Option<String> {
+    (ui.p.measure(text, size, weight) > w).then(|| text.to_string())
+}
 fn tile(ui: &mut Ui, r: Rect, id: &str) {
     let name = ui.st.app_name(id);
     let q = r.inset(4.0, 3.0);
-    ui.spot(q, &name, 16.0, Act::Launch(id.into())).alt = Act::Open(What::Menu(Menu::StartApp(id.into())));
+    let tip = whole(ui, &name, 12.0, 400, q.w - 10.0);
+    let s = ui.spot(q, &name, 16.0, Act::Launch(id.into()));
+    s.alt = Act::Open(What::Menu(Menu::StartApp(id.into())));
+    s.tip = tip;
     let key = ui.st.cfg.bar.icons.get(id).map_or(id, |s| s.as_str());
     ui.picture(&IconRef::App(key.into()), rect(q.cx() - 20.0, q.y + 12.0, 40.0, 40.0));
     ui.center(&name, rect(q.x + 5.0, q.bottom() - 28.0, q.w - 10.0, 20.0), 12.0, 400, ui.c.text);
@@ -117,7 +124,10 @@ pub fn body(ui: &mut Ui) {
         for row in st.recent[..recent(st)].chunks(2) {
             for ((name, path), mut r) in row.iter().zip(a.cut_top(48.0).columns(2, 6.0)) {
                 r = r.inset(2.0, 2.0);
-                ui.spot(r, name, 12.0, Act::Url(path.clone())).alt = Act::Open(What::Menu(Menu::File(path.clone())));
+                let tip = whole(ui, name, 12.5, 400, r.w - 46.0);
+                let s = ui.spot(r, name, 12.0, Act::Url(path.clone()));
+                s.alt = Act::Open(What::Menu(Menu::File(path.clone())));
+                s.tip = tip;
                 r.cut_left(8.0);
                 ui.picture(&IconRef::File(path.clone()), r.cut_left(28.0).center(26.0, 26.0));
                 r.cut_left(10.0);
@@ -161,7 +171,11 @@ fn results(ui: &mut Ui, mut a: Rect) {
         if i == st.selected {
             ui.out.ring = Some((q, 13.0));
         }
+        // Beside the picture and the kind.
+        let room = q.w - 20.0 - 42.0 - 12.0 - ui.p.measure(h.kind, 11.5, 400);
+        let tip = whole(ui, &h.title, 13.5, 600, room).or_else(|| whole(ui, &h.sub, 11.5, 400, room));
         let s = ui.spot(q, &format!("{}. {}", h.title, h.kind), 13.0, Act::Result(i));
+        s.tip = tip;
         s.role = Role::Radio(i == st.selected);
         s.alt = match (&h.act, &h.icon) {
             (Act::Launch(id), _) => Act::Open(What::Menu(Menu::StartApp(id.clone()))),

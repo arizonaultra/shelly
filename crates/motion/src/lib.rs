@@ -102,6 +102,24 @@ impl Animated {
     pub fn set(&mut self, value: f32) {
         *self = Self { target: value, from: value, velocity: 0.0, instant: true, ..*self };
     }
+    /// The rest of the way as pieces for those who cannot run a spring: when each starts, in seconds from `now`, and
+    /// the factors of its cubic. After the last one, at the time that comes with them, it stands at the target.
+    pub fn pieces(&self, now: Instant) -> (Vec<(f32, [f32; 4])>, f32) {
+        const STEP: f32 = 0.025;
+        if self.settled(now) {
+            return (vec![], 0.0);
+        }
+        let at = |t: f32| self.at(now + Duration::from_secs_f32(t));
+        let left = self.spring.settle(0.0005) - now.saturating_duration_since(self.start).as_secs_f32();
+        let n = (left / STEP).ceil().max(1.0) as usize;
+        let piece = |i: usize| {
+            let t = i as f32 * STEP;
+            let ((x0, v0), (x1, v1)) = (at(t), at(t + STEP));
+            let way = (x1 - x0) / STEP;
+            (t, [x0, v0, (3.0 * way - 2.0 * v0 - v1) / STEP, (v0 + v1 - 2.0 * way) / (STEP * STEP)])
+        };
+        ((0..n).map(piece).collect(), n as f32 * STEP)
+    }
     /// Head for `target`, keeping position and velocity. Returns the starting velocity.
     pub fn go(&mut self, now: Instant, target: f32, spring: Option<Spring>) -> f32 {
         let Some(spring) = spring else {
@@ -264,6 +282,23 @@ mod tests {
         assert!((x - x2).abs() < 1e-3 && (v - v2).abs() < 1e-2 && v > 0.0);
     }
 
+    #[test]
+    fn pieces_go_the_same_way() {
+        let t0 = Instant::now();
+        let mut a = Animated::new(10.0);
+        a.go(t0, 400.0, Some(Spring::new(22.0, 0.82)));
+        let now = t0 + Duration::from_millis(40);
+        a.go(now, 250.0, Some(Spring::new(22.0, 0.82)));
+        let (v, end) = a.pieces(now);
+        for (n, (t, [a0, a1, a2, a3])) in v.iter().enumerate() {
+            for d in [0.0, 0.01, 0.02] {
+                let want = a.value(now + Duration::from_secs_f32(t + d));
+                assert!((a0 + d * (a1 + d * (a2 + d * a3)) - want).abs() < 0.5, "piece {n} at {d}");
+            }
+        }
+        assert!((a.value(now + Duration::from_secs_f32(end)) - 250.0).abs() < 0.5);
+        assert!(Animated::new(3.0).pieces(t0).0.is_empty());
+    }
     #[test]
     fn reduced_motion_is_instant() {
         let m = Motion { reduced: true, ..Default::default() };

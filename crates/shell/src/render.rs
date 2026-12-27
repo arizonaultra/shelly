@@ -6,7 +6,7 @@ use crate::{layout, views};
 use smooth_compose::{Bitmap, Gfx, Painter};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::config::{Agents, Config, Island};
+use smooth_core::config::{Agents, Config, Edge, Island, Shape};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Sky, Town, Weather};
@@ -59,6 +59,13 @@ pub fn run(args: &[String]) -> Result<()> {
             };
             return layers(&gfx, staged, icons, &dir, &names, scale);
         }
+        if name.starts_with("files") {
+            let size = |f: &str, d: f32| val(f).and_then(|s| s.parse().ok()).unwrap_or(d);
+            let m = crate::files::sample(name, st.pal, size("w", 1500.0), size("h", 860.0));
+            let (w, h) = ((size("w", 1500.0) * scale) as u32, (size("h", 860.0) * scale) as u32);
+            let bgra = gfx.offscreen(w, h, scale, |p| crate::files::paint_all(&m, p))?;
+            return os::image::save_png(std::path::Path::new(args.get(1).map_or("out.png", |s| s.as_str())), &Pixels { w, h, bgra });
+        }
         let Some(list) = pick(&mut st, name) else {
             eprintln!("unknown view: {name}");
             std::process::exit(2);
@@ -83,7 +90,49 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
+        "bar-strip" | "bar-full" | "bar-mac" | "bar-mac-low" => {
+            st.cfg.bar.shape = match name {
+                "bar-full" => Shape::Full,
+                "bar-mac" | "bar-mac-low" => Shape::Mac,
+                _ => Shape::Strip,
+            };
+            if name == "bar-mac" {
+                st.cfg.bar.edge = Edge::Top;
+            }
+            return Some(vec![]);
+        }
+        "player" => What::Player,
+        "reply" | "reply-typed" | "reply-failed" => {
+            let mut note = st.notes[0].clone();
+            if name != "reply" {
+                note.body = "The new cut is much better. Only the beginning still feels a bit slow to me, maybe we could start right with the question and leave the drive for later? Then the whole thing would also stay under five minutes.".into();
+                st.drafts.insert(Field::Reply, TextBox::new("Sure, I'll try it tonight"));
+            }
+            st.field = Some(Field::Reply);
+            st.answer = Some(Answer { note, stage: if name == "reply-failed" { Answering::Failed } else { Answering::Writing } });
+            What::Reply
+        }
+        "player-empty" => {
+            st.track = None;
+            What::Player
+        }
         "home" => What::Home,
+        "todo" | "todo-note" | "todo-edit" => {
+            st.tab = Tab::Todo;
+            st.todos[0].text = "Notes for the second cut:\n\n1. Start with the question, not with the drive.\n2. The chart at 2:14 stays too short, give it two more seconds.\n3. Music is too loud under the interview.\n\nThe subtitles still have the old name of the channel, and the last shot needs another grade. Ask Ola whether the still photos may be used, and send her the link to the new version when it is up.\n\nThen the thumbnail: three versions, one of them without any text on it.\n\nAnd the description, with the links to all the sources in the order they appear in the video.\nThat is all for now.".into();
+            if name != "todo" {
+                let mut b = TextBox::new(&st.todos[0].text);
+                if name == "todo-edit" {
+                    st.field = Some(Field::Note);
+                    b.anchor = b.caret - 60;
+                } else {
+                    b.place(0, false);
+                }
+                st.drafts.insert(Field::Note, b);
+                st.note = Some(crate::state::Note::default());
+            }
+            What::Home
+        }
         "month" => {
             st.month = true;
             st.tab = Tab::Todo;
@@ -142,6 +191,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Home
         }
         "switcher" => What::Switcher,
+        "switcher-sides" => {
+            st.switch.retain(|h| *h != 41);
+            st.sides.insert(21, vec![(21, rect(0.324, 0.0, 0.676, 1.0)), (41, rect(0.0, 0.0, 0.324, 1.0))]);
+            What::Switcher
+        }
         "windows" => What::Windows("Notes".into()),
         "carried" => What::Carried(61),
         "quick" => What::Quick(Quick::Main),
@@ -324,7 +378,7 @@ fn new_version(newer: bool) -> Update {
     let item = |t: &str| Note::Item(t.into());
     let notes = vec![
         Note::Head("New".into()),
-        item("Smooth updates itself: the pill tells when there is a new version, one click brings it."),
+        item("Shelly updates itself: the pill tells when there is a new version, one click brings it."),
         item("Windows can be moved to another screen by dragging their preview."),
         Note::Head("Better".into()),
         item("Alt+Tab lays windows out wider than tall."),
@@ -332,7 +386,7 @@ fn new_version(newer: bool) -> Update {
     ];
     let version = if newer { Version(own.0, own.1 + 1, 0) } else { own };
     let release = Release { version, notes, url: String::new(), api: String::new(), size: 1, sum: String::new(), page: String::new() };
-    Update { release: Some(release), stage: Stage::Rest, looked: Some(Date::new(2026, 5, 14).at(16 * 60)) }
+    Update { release: Some(release), stage: Stage::Rest, looked: Some(Date::new(2026, 5, 14).at(16 * 60)), alone: false }
 }
 
 fn agent(title: &str, phase: Phase) -> Agent {
@@ -398,6 +452,11 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
     let sh = &gfx.shared;
     let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
     let (w, h) = match list.first() {
+        // Both edges of a low screen.
+        None if views::bar::mac(st) => {
+            ctx.h = 300.0;
+            (1920.0, 300.0)
+        }
         None => (1920.0, 130.0),
         Some(x) => {
             let s = views::size(st, sh, ctx, x);
@@ -413,10 +472,16 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
         match list.first() {
             None => {
                 let all = layout::islands(st, sh, &mut ctx, None);
+                let slab = layout::slab(st, ctx, &all);
+                if let Some((r, q)) = slab {
+                    glass(p, st, r.offset(0.0, h - ctx.h), q);
+                }
                 for (i, r) in all {
                     let r = r.offset(0.0, h - ctx.h);
                     let what = What::Island(i);
-                    glass(p, st, r, views::radius(&what, r.h));
+                    if slab.is_none_or(|s| r.h > s.0.h) {
+                        glass(p, st, r, views::radius(&what, r.h));
+                    }
                     view(p, st, ctx, &what, r);
                 }
             }
@@ -528,7 +593,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         sources: 2,
     });
     let dev = |id: &str, name: &str, h| os::audio::Device { id: id.into(), name: name.into(), headphones: h };
-    let ses = |exe: &str, volume, muted| os::audio::Session { exe: exe.into(), volume, muted, playing: true };
+    let ses = |exe: &str, volume, muted| os::audio::Session { exe: exe.into(), app: String::new(), volume, muted, playing: true };
     st.sound = os::audio::Sound {
         volume: 0.62,
         muted: false,
@@ -536,6 +601,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         devices: vec![dev("a", "Headphones", true), dev("b", "Desk speakers", false)],
         sessions: vec![ses(r"C:\Windows\explorer.exe", 0.8, false), ses(r"C:\Windows\notepad.exe", 0.4, true), ses("", 0.5, false)],
     };
+    st.sound.sessions[0].app = "MSEdge".into();
     let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: String::new() };
     let bt = |n: &str, connected, battery| os::net::Bluetooth { name: n.into(), connected, battery };
     st.net = os::net::Net {
@@ -574,6 +640,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         at: utc - ago,
         face: None,
         link: None,
+        reply: None,
     };
     st.notes = vec![
         note(1, "Mail", "MSEdge", "Olek Kowal", "Are we still on for tomorrow? I can bring the prints.", 240),

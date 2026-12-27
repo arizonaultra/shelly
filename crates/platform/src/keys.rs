@@ -20,6 +20,10 @@ pub enum Key {
     Search,
     /// Win+V: what was copied.
     Clips,
+    /// Win and the key below Esc (VK_OEM_3, ` or Ё): the small player. Windows leaves it free.
+    Player,
+    /// Win+Alt+1…9, counted from 0: windows go where they were; with Ctrl instead of Alt that is written down.
+    Layout(usize, bool),
     /// Alt+Tab pressed; true goes backwards.
     Switch(bool),
     /// Alt released: go to the chosen window.
@@ -35,6 +39,8 @@ pub static WIN: AtomicBool = AtomicBool::new(false);
 pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
 pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
+pub static PLAYER: AtomicBool = AtomicBool::new(false);
+pub static LAYOUTS: AtomicBool = AtomicBool::new(false);
 /// Set by the shell while the window switcher is open.
 pub static SWITCHING: AtomicBool = AtomicBool::new(false);
 static THREAD: AtomicU32 = AtomicU32::new(0);
@@ -79,6 +85,8 @@ struct On {
     alt_tab: bool,
     volume: bool,
     clips: bool,
+    player: bool,
+    layouts: bool,
     switching: bool,
 }
 
@@ -189,9 +197,16 @@ impl Machine {
             return Verdict { swallow: true, mask: false, key: down.then_some(Key::SwitchKey(vk)) };
         }
         if self.win {
+            let ctrl = self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize];
+            if on.layouts && !self.shift && self.alt != ctrl && (0x31..=0x39).contains(&vk) {
+                self.kept = true;
+                self.alt_kept |= self.alt;
+                return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::Layout(vk as usize - 0x31, ctrl)) };
+            }
             if !self.alt && !self.down[VK_LCONTROL.0 as usize] && !self.down[VK_RCONTROL.0 as usize] {
                 let k = match vk {
                     0x56 if on.clips && !self.shift => Some(Key::Clips),
+                    0xC0 if on.player && !self.shift => Some(Key::Player),
                     _ if !on.win => None,
                     0x31..=0x39 => Some(Key::App(vk as usize - 0x31, self.shift)),
                     0x41 if !self.shift => Some(Key::Quick),
@@ -246,7 +261,15 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
             if k.dwExtraInfo != OURS {
                 let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
-                let on = On { win: WIN.load(Relaxed), alt_tab: ALT_TAB.load(Relaxed), volume: VOLUME.load(Relaxed), clips: CLIPS.load(Relaxed), switching: SWITCHING.load(Relaxed) };
+                let on = On {
+                    win: WIN.load(Relaxed),
+                    alt_tab: ALT_TAB.load(Relaxed),
+                    volume: VOLUME.load(Relaxed),
+                    clips: CLIPS.load(Relaxed),
+                    player: PLAYER.load(Relaxed),
+                    layouts: LAYOUTS.load(Relaxed),
+                    switching: SWITCHING.load(Relaxed),
+                };
                 let v = STATE.with_borrow_mut(|(m, post)| {
                     let held = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
                     let v = VIRTUAL_KEY(k.vkCode as u16);
@@ -324,7 +347,7 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, switching: false };
+    const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, player: true, layouts: true, switching: false };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on)).collect()
     }
@@ -372,6 +395,35 @@ mod tests {
         assert!(v.iter().all(|v| *v == Verdict::default()));
     }
     #[test]
+    fn layouts() {
+        for (with, save) in [(ALT, false), (VK_LCONTROL.0, true)] {
+            let keys = [(LWIN, true), (with, true), (0x32, true), (0x32, true), (0x32, false), (with, false), (LWIN, false)];
+            let v = run(&mut Machine::default(), &On { win: false, ..ALL }, &keys);
+            assert_eq!(v[2], Verdict { swallow: true, mask: false, key: Some(Key::Layout(1, save)) });
+            assert_eq!((v[3].key, v[3].swallow, v[4].swallow), (None, true, true));
+            assert_eq!(v[5].mask, !save, "Alt alone would open a menu");
+            assert!(v[6].key.is_none());
+            assert!(run(&mut Machine::default(), &On { win: false, layouts: false, ..ALL }, &keys).iter().all(|v| *v == Verdict::default()));
+        }
+        // Alt Gr is both, and stays what it is.
+        let v = run(&mut Machine::default(), &ALL, &[(LWIN, true), (VK_LCONTROL.0, true), (ALT, true), (0x32, true)]);
+        assert_eq!(v[3], Verdict::default());
+    }
+    #[test]
+    fn the_small_player() {
+        const TICK: u16 = 0xC0;
+        let press = [(LWIN, true), (TICK, true), (TICK, true), (TICK, false), (LWIN, false)];
+        for on in [ALL, On { win: false, ..ALL }] {
+            let v = run(&mut Machine::default(), &on, &press);
+            assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::Player) });
+            assert_eq!((v[2].key, v[2].swallow, v[3].swallow), (None, true, true));
+            assert_eq!(v[4], Verdict { swallow: false, mask: true, key: None }, "start must not open afterwards");
+        }
+        // Switched off, or without the Windows key, it is typed. Win+Z stays with Windows.
+        assert!(run(&mut Machine::default(), &On { player: false, ..ALL }, &press).iter().all(|v| *v == Verdict::default()));
+        assert!(run(&mut Machine::default(), &ALL, &[(TICK, true), (TICK, false), (LWIN, true), (0x5A, true), (0x5A, false)]).iter().all(|v| *v == Verdict::default()));
+    }
+    #[test]
     fn alt_tab() {
         let mut m = Machine::default();
         let v = run(&mut m, &ALL, &[(ALT, true), (TAB, true)]);
@@ -408,7 +460,7 @@ mod tests {
     }
     #[test]
     fn everything_off_changes_nothing() {
-        let off = On { win: false, alt_tab: false, volume: false, clips: false, switching: false };
+        let off = On { win: false, alt_tab: false, volume: false, clips: false, player: false, layouts: false, switching: false };
         let v = run(&mut Machine::default(), &off, &[(LWIN, true), (0x31, true), (0x56, true), (LWIN, false), (ALT, true), (TAB, true), (ALT, false), (VK_VOLUME_UP.0, true)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
     }

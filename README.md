@@ -1,3 +1,8 @@
+> **SHELLY** is a personal fork of [Smooth](https://github.com/fursonek/smooth) by fursonek, under the same GPL-3.0 licence (changed since December 2026).
+> New here: a small player on Win+` (the key below Esc), and *Settings → Bar → Shape* with islands, one strip, a strip across the whole screen, or a thin bar at the top (or below) and a dock at the bottom as in macOS.
+> It has its own name, data folder and program folder, and does not look for updates: the releases of Smooth would replace it.
+> Build it with `.\cargo.ps1 build --release --locked -p smooth-shell`; the program is `target\release\shelly.exe`. The text below is that of Smooth.
+
 <p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
 <h1 align="center">Smooth</h1>
 <p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
