@@ -109,6 +109,8 @@ pub enum Cmd {
     Jump,
     SaveSet,
     Label(u8),
+    /// The menu with all labels.
+    Mark,
     /// Only files with one label.
     Labelled,
 }
@@ -117,6 +119,12 @@ fn label_name(id: u8) -> &'static str {
         1 => t("Done", "Готово"),
         2 => t("In work", "В работе"),
         3 => t("To be changed", "На правки"),
+        4 => t("Red", "Красная"),
+        5 => t("Yellow", "Жёлтая"),
+        6 => t("Violet", "Фиолетовая"),
+        7 => t("Pink", "Розовая"),
+        8 => t("Turquoise", "Бирюзовая"),
+        9 => t("Grey", "Серая"),
         _ => t("No label", "Без метки"),
     }
 }
@@ -191,6 +199,13 @@ const KEYS: &[(u8, VIRTUAL_KEY, Cmd)] = &[
     (C | S, VK_1, Cmd::Label(1)),
     (C | S, VK_2, Cmd::Label(2)),
     (C | S, VK_3, Cmd::Label(3)),
+    (C | S, VK_4, Cmd::Label(4)),
+    (C | S, VK_5, Cmd::Label(5)),
+    (C | S, VK_6, Cmd::Label(6)),
+    (C | S, VK_7, Cmd::Label(7)),
+    (C | S, VK_8, Cmd::Label(8)),
+    (C | S, VK_9, Cmd::Label(9)),
+    (C | S, VK_0, Cmd::Label(0)),
     (0, VK_F1, Cmd::Help),
 ];
 fn command(mods: u8, vk: u16) -> Option<Cmd> {
@@ -261,6 +276,7 @@ impl Cmd {
             Cmd::Jump => t("Go to a recent folder", "Перейти в недавнюю папку"),
             Cmd::SaveSet => t("Save these tabs as a set…", "Сохранить вкладки как набор…"),
             Cmd::Label(id) => label_name(id),
+            Cmd::Mark => t("Label…", "Метка…"),
             Cmd::Labelled => t("Only files with a label", "Показать только с меткой"),
             Cmd::Help => t("Keys", "Горячие клавиши"),
             Cmd::Terminal => t("Terminal here", "Терминал здесь"),
@@ -1273,7 +1289,7 @@ pub fn sample(name: &str, pal: Palette, w: f32, h: f32) -> Model {
                 film_key(e),
                 Film { ms: 61_000 + i as u64 * 47_310, w: if i % 3 == 0 { 1920 } else { 3840 }, h: if i % 3 == 0 { 1080 } else { 2160 }, fps: if i % 2 == 0 { 23_976 } else { 59_940 } },
             );
-            m.labels.set(&e.path, (i % 4) as u8);
+            m.labels.set(&e.path, (i % 10) as u8);
         }
         m.saved.view = !m.saved.dual;
         m.rebuild_all();

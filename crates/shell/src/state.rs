@@ -138,6 +138,8 @@ pub enum Slide {
     Volume,
     Brightness(isize),
     App(String),
+    /// The slider inside the player itself.
+    Player,
     Seek,
     Tint,
 }
@@ -222,6 +224,8 @@ pub enum Act {
     Output(String),
     Mute,
     MuteApp(String, bool),
+    /// The slider inside the player itself, down to nothing and back.
+    MutePlayer,
     Mode(os::power::Mode),
     Plan(u128),
     Tray(usize),
@@ -403,6 +407,9 @@ pub struct State {
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
     pub levels: [f32; os::audio::BANDS],
     pub sound: os::audio::Sound,
+    /// Where the volume slider of Spotify stands, and where it stood before it was muted.
+    pub knob: os::knob::Knob,
+    pub knob_was: f32,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
     pub screens: Vec<os::power::Screen>,
@@ -495,6 +502,8 @@ impl State {
             cover: None,
             levels: Default::default(),
             sound: Default::default(),
+            knob: Default::default(),
+            knob_was: 0.0,
             net: Default::default(),
             battery: None,
             screens: vec![],
@@ -594,6 +603,18 @@ impl State {
             return a.name.clone();
         }
         self.names.get(id).cloned().unwrap_or_else(|| os::util::file_stem(id))
+    }
+    /// How loud the music is, whether it is muted, and what changes the two. A player that has a slider
+    /// of its own is asked for that one, so that both always say the same.
+    pub fn loud(&self) -> Option<(f32, bool, Slide, Act)> {
+        if self.track.as_ref().is_some_and(|t| os::knob::known(&t.app)) {
+            match self.knob {
+                os::knob::Knob::At { level, .. } => return Some((level, level < 0.001, Slide::Player, Act::MutePlayer)),
+                os::knob::Knob::Unknown => return None,
+                os::knob::Knob::Missing => {}
+            }
+        }
+        self.player().map(|s| (s.volume, s.muted, Slide::App(s.exe.clone()), Act::MuteApp(s.exe.clone(), !s.muted)))
     }
     /// How loud the program is whose music is shown, once it has made a sound.
     pub fn player(&self) -> Option<&os::audio::Session> {

@@ -8,6 +8,8 @@ use smooth_platform::bulk::Mark;
 pub const TOP: f32 = 48.0;
 pub const FAVS: f32 = 34.0;
 pub const GAP: f32 = 8.0;
+/// How strong the colour of a label is on its line.
+const LABEL: f32 = 0.28;
 pub const ROW: f32 = 28.0;
 const TABS: f32 = 36.0;
 const PATH: f32 = 34.0;
@@ -644,7 +646,7 @@ fn pane(i: &mut Ink, n: usize, w: f32, h: f32) {
     let find = rect(w - 6.0 - (w * 0.3).clamp(90.0, 210.0), l.path.y + 2.0, (w * 0.3).clamp(90.0, 210.0), PATH - 6.0);
     let hint = if w > 520.0 { t("Filter · Enter: in subfolders", "Фильтр · Enter: в подпапках") } else { t("Filter", "Фильтр") };
     i.field(find, &Field::Filter(n), &tab.filter, hint);
-    // The dots of the labels: all three, or the one that is chosen.
+    // The dots of the labels: the first three, or the one that is chosen.
     let dots = rect(find.x - 34.0, find.y, 28.0, find.h);
     if i.spot(dots, Hit::Labels(n)) || tab.label > 0 {
         i.p.fill(dots, 6.0, pal.track);
@@ -652,7 +654,7 @@ fn pane(i: &mut Ink, n: usize, w: f32, h: f32) {
     if tab.label > 0 {
         i.p.circle(dots.cx(), dots.cy(), 5.0, panels::label_color(tab.label));
     } else {
-        for id in 1..=LABELS {
+        for id in 1..=3 {
             i.p.circle(dots.cx() + (id as f32 - 2.0) * 7.0, dots.cy(), 2.5, panels::label_color(id));
         }
     }
@@ -793,12 +795,19 @@ fn pane(i: &mut Ink, n: usize, w: f32, h: f32) {
         if differs == Some(Mark::Only) {
             i.p.fill(bg, 6.0, pal.good.alpha(0.13));
         }
+        // The whole line wears the colour of its label, and what is chosen shines over it.
+        if label > 0 {
+            i.p.fill(bg, 6.0, panels::label_color(label).alpha(LABEL));
+        }
         if into {
             i.p.fill(bg, 6.0, pal.accent.alpha(0.42));
         } else if on {
             i.p.fill(bg, 6.0, if active && m.focused { pal.accent.alpha(0.26) } else { pal.raised });
         } else if over {
             i.p.fill(bg, 6.0, pal.glow);
+        }
+        if on && label > 0 {
+            i.p.stroke(bg.inset(0.5, 0.5), 6.0, 1.0, pal.accent.alpha(0.9));
         }
         if active && m.focused && tab.focus.as_ref() == Some(&row.e.path) && !on {
             i.p.stroke(bg.inset(0.5, 0.5), 6.0, 1.0, pal.line);
@@ -822,10 +831,6 @@ fn pane(i: &mut Ink, n: usize, w: f32, h: f32) {
                 i.p.fill(bar, 1.5, Color::BLACK.alpha(0.5));
                 i.p.fill(rect(bar.x, bar.y, bar.w * (s.k + 1) as f32 / FRAMES as f32, bar.h), 1.5, i.mark());
             }
-            if label > 0 {
-                i.p.circle(a.right() - 12.0, a.y + 12.0, 6.5, pal.solid);
-                i.p.circle(a.right() - 12.0, a.y + 12.0, 5.0, panels::label_color(label));
-            }
             if let Some(d) = differs {
                 differ(i, rect(a.x + 4.0, a.y + 4.0, 16.0, 16.0), d);
             }
@@ -846,10 +851,6 @@ fn pane(i: &mut Ink, n: usize, w: f32, h: f32) {
         }
         i.icon(&row.e, rect(x + 20.0, a.y, 18.0, ROW).center(18.0, 18.0), faded);
         let mut nr = rect(x + 45.0, a.y, name_right - x - 51.0, ROW);
-        if label > 0 {
-            let c = nr.cut_right(16.0);
-            i.p.circle(c.cx(), c.cy(), 4.5, panels::label_color(label));
-        }
         if let Some(d) = differs {
             differ(i, nr.cut_right(20.0), d);
         }

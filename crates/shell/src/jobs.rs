@@ -26,6 +26,7 @@ pub enum Msg {
     Track(Option<os::media::Track>),
     Levels([f32; os::audio::BANDS]),
     Sound(os::audio::Sound),
+    Knob(os::knob::Knob),
     Net(os::net::Net),
     Screens(Vec<os::power::Screen>),
     InUse(os::privacy::InUse),

@@ -12,6 +12,7 @@ pub mod disk;
 pub mod files;
 pub mod image;
 pub mod keys;
+pub mod knob;
 pub mod media;
 pub mod net;
 pub mod notify;

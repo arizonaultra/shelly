@@ -14,7 +14,7 @@ use smooth_core::i18n::tr;
 use smooth_core::layout::{drop_index, move_item};
 use smooth_core::sides::Kept;
 use smooth_core::{rect, Rect};
-use smooth_platform::{audio, clipboard, keys, util, wins};
+use smooth_platform::{audio, clipboard, keys, knob, util, wins};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -550,6 +550,17 @@ impl App {
                 let _ = self.to.audio.send(audio::Cmd::Volume(v));
                 self.dirty |= topic::SOUND;
             }
+            Slide::Player => {
+                let v = self.st.knob.snap(v);
+                if let knob::Knob::At { level, .. } = &mut self.st.knob {
+                    // It stands at tenths; between them there is nothing to say.
+                    if (*level - v).abs() > 0.001 {
+                        *level = v;
+                        let _ = self.to.knob.send(knob::Cmd::Set(v));
+                        self.dirty |= topic::SOUND;
+                    }
+                }
+            }
             Slide::App(exe) => {
                 for x in self.st.sound.sessions.iter_mut().filter(|x| x.exe == *exe) {
                     (x.volume, x.muted) = (v, false);
@@ -662,6 +673,16 @@ impl App {
     }
     /// The program that plays, louder or quieter.
     fn player_volume(&mut self, steps: i32) {
+        if let (Some((level, _, Slide::Player, _)), knob::Knob::At { step, .. }) = (self.st.loud(), self.st.knob) {
+            // One notch of the wheel is one step there, however small ours are.
+            self.nudge += steps;
+            if self.nudge.abs() >= 2 {
+                let by = step.max(0.01) * self.nudge.signum() as f32;
+                self.nudge = 0;
+                self.slide_to(&Slide::Player, (level + by).clamp(0.0, 1.0));
+            }
+            return;
+        }
         let Some(s) = self.st.player() else { return };
         let (exe, now) = (s.exe.clone(), if s.muted { 0.0 } else { s.volume });
         let v = ((now * 100.0).round() + steps as f32) / 100.0;

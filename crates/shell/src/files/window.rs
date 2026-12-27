@@ -113,6 +113,8 @@ struct App {
     again: HashSet<String>,
     watched: Vec<String>,
     later: Vec<Later>,
+    /// The key 0 has been seen going down.
+    nought: bool,
     grab: Option<Grab>,
     mouse: (f32, f32),
     player: Option<Player>,
@@ -1092,6 +1094,7 @@ impl App {
             Cmd::Biggest => self.gather(Kind::Biggest),
             Cmd::Verify => self.verify(),
             Cmd::Label(id) => self.label(id),
+            Cmd::Mark => self.mark_menu(),
             Cmd::Labelled => self.label_menu(),
             Cmd::Jump => self.dialog(Some(Dialog::Jump { found: vec![], at: 0 })),
             Cmd::SaveSet => self.dialog(Some(Dialog::SetName)),
@@ -2216,11 +2219,7 @@ impl App {
             }
             l.push(gap());
         }
-        for id in 1..=LABELS {
-            let c = Cmd::Label(id);
-            l.push((Line { on: v.iter().all(|e| self.m.labels.of(&e.path) == id), ..Line::new(c.line()) }, Act::Do(c)));
-        }
-        l.push(gap());
+        l.extend([line(Cmd::Mark), gap()]);
         if self.m.saved.dual {
             l.extend([line(Cmd::CopyTo), line(Cmd::MoveTo)]);
         }
@@ -2267,6 +2266,7 @@ impl App {
     /// `true` when the key was for us.
     fn key(&mut self, vk: u16) -> bool {
         let mods = self.mods();
+        self.nought |= vk == VK_0.0;
         let k = VIRTUAL_KEY(vk);
         if self.m.edit.is_some() {
             return self.edit_key(k, mods);
@@ -2987,6 +2987,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     return LRESULT(0);
                 }
             }
+            // Windows may take Ctrl+Shift+0 for changing the language, and lets only its end through.
+            WM_KEYUP if w.0 == VK_0.0 as usize => {
+                with(|a| {
+                    if !std::mem::take(&mut a.nought) && a.mods() == C | S && a.m.edit.is_none() && a.m.dialog.is_none() {
+                        a.run(Cmd::Label(0));
+                    }
+                });
+                return LRESULT(0);
+            }
             WM_CHAR => {
                 with(|a| a.char(w.0 as u16));
                 return LRESULT(0);
@@ -3171,6 +3180,7 @@ pub fn run(path: &str) -> Result<()> {
             again: HashSet::new(),
             watched: vec![],
             later: vec![],
+            nought: false,
             grab: None,
             mouse: (0.0, 0.0),
             player: None,

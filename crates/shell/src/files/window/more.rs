@@ -173,11 +173,21 @@ impl App {
         v.iter().for_each(|p| l.set(p, id));
         self.keep_labels(l);
     }
+    /// All labels, for what is chosen.
+    pub(super) fn mark_menu(&mut self) {
+        let v = self.paths();
+        let lines = (1..=LABELS).chain([0]).map(|id| {
+            let c = Cmd::Label(id);
+            (Line { on: v.iter().all(|p| self.m.labels.of(p) == id), ..Line::new(c.line()) }, Act::Do(c))
+        });
+        let lines = lines.collect();
+        self.menu(lines, vec![]);
+    }
     pub(super) fn label_menu(&mut self) {
         let now = self.m.tab().label;
         let mut v = vec![(Line { on: now == 0, ..Line::new(t("All files", "Все файлы")) }, Act::Labelled(0))];
         for id in 1..=LABELS {
-            v.push((Line { on: now == id, ..Line::new(label_name(id)) }, Act::Labelled(id)));
+            v.push((Line { on: now == id, ..Line::new(format!("{}: {}", t("Only", "Только"), label_name(id))) }, Act::Labelled(id)));
         }
         self.menu(v, vec![]);
     }

@@ -259,7 +259,7 @@ pub fn fps_text(fps: u32) -> String {
 }
 
 /// How many labels there are. Nought is none.
-pub const LABELS: u8 = 3;
+pub const LABELS: u8 = 9;
 /// Labels people give to files, by their paths.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]

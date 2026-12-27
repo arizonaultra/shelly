@@ -7,7 +7,7 @@ use smooth_core::color::{rgb, Color};
 use smooth_platform::bulk::{Answer, Phase};
 
 pub fn label_color(id: u8) -> Color {
-    rgb([0x000000, 0x4ade80, 0x60a5fa, 0xfb923c][id.min(LABELS) as usize])
+    rgb([0x000000, 0x4ade80, 0x60a5fa, 0xfb923c, 0xef4444, 0xfacc15, 0xa855f7, 0xf472b6, 0x22d3ee, 0x9ca3af][id.min(LABELS) as usize])
 }
 fn st(size: f32, weight: u16, color: Color, align: Align) -> TextStyle {
     TextStyle { size, weight, align, color, wrap: false }

@@ -221,8 +221,8 @@ pub fn player(ui: &mut Ui) {
 /// How loud the program is that plays, on a thin line like that of the track.
 fn volume(ui: &mut Ui, mut r: Rect) {
     let c = ui.c;
-    let Some(s) = ui.st.player() else {
-        // Nothing to turn: it has made no sound yet, or plays on some other device.
+    let Some((level, muted, slide, mute)) = ui.st.loud() else {
+        // Nothing to turn yet: it has made no sound yet, or plays on some other device.
         ui.p.icon(g::VOLUME[0], r.cut_left(28.0).center(28.0, 28.0), 14.0, c.faint);
         r.cut_right(44.0);
         r.cut_left(8.0);
@@ -230,8 +230,8 @@ fn volume(ui: &mut Ui, mut r: Rect) {
         return;
     };
     let name = format!("{}: {}", tr("Volume"), ui.st.app_name(&ui.st.track.as_ref().map_or(String::new(), |t| t.app.clone())));
-    let v = if s.muted { 0.0 } else { s.volume.clamp(0.0, 1.0) };
-    ui.icon_button(r.cut_left(28.0).center(28.0, 28.0), super::bar::loudness(s.volume, s.muted), if s.muted { tr("Unmute") } else { tr("Mute") }, Act::MuteApp(s.exe.clone(), !s.muted));
+    let v = if muted { 0.0 } else { level.clamp(0.0, 1.0) };
+    ui.icon_button(r.cut_left(28.0).center(28.0, 28.0), super::bar::loudness(level, muted), if muted { tr("Unmute") } else { tr("Mute") }, mute);
     ui.right(&format!("{:.0} %", v * 100.0), r.cut_right(44.0), 11.5, 400, c.dim);
     r.cut_left(8.0);
     let line = r.center(r.w, 14.0);
@@ -240,7 +240,7 @@ fn volume(ui: &mut Ui, mut r: Rect) {
     ui.p.fill(bar, 2.0, c.track);
     ui.p.fill(rect(bar.x, bar.y, (bar.w * v).max(4.0), 4.0), 2.0, tint);
     ui.p.circle(bar.x + bar.w * v, bar.cy(), 5.0, tint.mix(c.text, 0.3));
-    let s = ui.spot(line, &name, 0.0, Act::Slide(Slide::App(s.exe.clone())));
+    let s = ui.spot(line, &name, 0.0, Act::Slide(slide));
     s.role = Role::Slider;
     s.glow = None;
     s.value = v;

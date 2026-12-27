@@ -22,7 +22,7 @@ use smooth_core::usage::{self, Turn};
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
-use smooth_platform::{audio, keys, media, net, notify, power, taskbar, tray, util, wins};
+use smooth_platform::{audio, keys, knob, media, net, notify, power, taskbar, tray, util, wins};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -128,6 +128,7 @@ struct Passing {
 
 pub struct Services {
     pub audio: Sender<audio::Cmd>,
+    pub knob: Sender<knob::Cmd>,
     pub media: Sender<media::Cmd>,
     pub net: Sender<net::Cmd>,
     pub notes: Sender<notify::Cmd>,
@@ -179,6 +180,8 @@ pub struct App {
     pub switch_cursor: Option<(i32, i32)>,
     /// Parts of a wheel step not used yet.
     pub turned: i32,
+    /// The same for the slider of the player.
+    pub nudge: i32,
     pub grab: crate::input::Grab,
     pub focus_tray: bool,
     pub focus: Option<(isize, Slot, Place)>,
@@ -257,6 +260,7 @@ impl App {
         st.autostart = crate::install::autostart();
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
+            knob: knob::start(link.post(Msg::Knob)),
             media: media::start(link.post(Msg::Track)),
             net: net::start(link.post(Msg::Net)),
             notes: notify::start(link.post(Msg::Notes)),
@@ -289,6 +293,7 @@ impl App {
             last: (0, 0),
             switch_cursor: None,
             turned: 0,
+            nudge: 0,
             grab: crate::input::Grab::None,
             focus_tray: false,
             focus: None,
@@ -875,8 +880,12 @@ impl App {
                     }
                     None => st.cover = None,
                 }
+                let other = st.track.as_ref().map(|t| &t.app) != t.as_ref().map(|t| &t.app);
                 st.track = t;
                 self.dirty |= topic::MEDIA;
+                if other {
+                    self.watch_knob(matches!(self.panel(), Some(What::Player | What::Home)));
+                }
             }
             Msg::Levels(v) => {
                 st.levels = v;
@@ -889,6 +898,13 @@ impl App {
                 let mine = matches!(&self.grab, crate::input::Grab::Slide(Slide::Volume | Slide::App(_), ..));
                 if !mine && st.sound != s {
                     st.sound = s;
+                    self.dirty |= topic::SOUND;
+                }
+            }
+            Msg::Knob(k) => {
+                let mine = matches!(&self.grab, crate::input::Grab::Slide(Slide::Player, ..));
+                if !mine && st.knob != k {
+                    st.knob = k;
                     self.dirty |= topic::SOUND;
                 }
             }
@@ -1565,9 +1581,14 @@ impl App {
         self.soft = true;
         self.dirty |= topic::VIEW;
     }
+    fn watch_knob(&self, seen: bool) {
+        let its = self.st.track.as_ref().is_some_and(|t| knob::known(&t.app));
+        let _ = self.to.knob.send(knob::Cmd::Watch(seen && its));
+    }
     /// How loud each program is matters only to who shows it.
     fn hear(&self, w: &What) {
         let _ = self.to.audio.send(audio::Cmd::Watch(matches!(w, What::Quick(Quick::Sound) | What::Player | What::Home)));
+        self.watch_knob(matches!(w, What::Player | What::Home));
     }
     /// Have ready what a panel is going to show.
     fn prepare(&mut self, w: &What) {
@@ -1639,6 +1660,7 @@ impl App {
             self.set(|c| c.general.welcomed = true);
         }
         let _ = self.to.audio.send(audio::Cmd::Watch(false));
+        self.watch_knob(false);
         self.focus = None;
         self.soft = false;
         self.switch_cursor = None;
