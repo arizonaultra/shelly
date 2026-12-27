@@ -361,6 +361,13 @@ impl Ink<'_, '_> {
         self.p.fill(f, 2.5 * k, c.alpha(0.55));
         self.p.fill(rect(f.right() - 4.6 * k, f.cy() - 1.0 * k, 2.4 * k, 2.0 * k), 1.0 * k, self.m.pal.text);
     }
+    /// The desktop, downloads and the like, each with a sign of its own.
+    fn home(&self, n: usize, path: &str, r: Rect) {
+        if !self.usual(path, r.center(17.0, 17.0), 1.0) {
+            let sign = ['\u{E7F4}', '\u{E896}', '\u{E8A5}', '\u{E8B9}', '\u{E714}', '\u{E8D6}'][n.min(5)];
+            self.p.icon(sign, r, 15.0, self.paper());
+        }
+    }
     fn computer(&self, r: Rect, k: f32) {
         if !self.usual(COMPUTER, r.center(17.0 * k, 17.0 * k), 1.0) {
             let c = if self.m.saved.folders == Folders::Usual { rgb(0x4aa8ff) } else { self.paper() };
@@ -648,10 +655,16 @@ fn tree(i: &mut Ink, w: f32, h: f32) {
             i.drive(&r.path, ic, 1.0);
         } else if r.path.is_empty() {
             i.computer(ic, 1.0);
+            // What is pinned stands apart from the computer.
+            if n > 0 {
+                i.p.fill(rect(a.x + 6.0, y - 0.5, a.w - 12.0, 1.0), 0.0, pal.line);
+            }
+        } else if let Some(home) = m.home(&r.path) {
+            i.home(home, &r.path, ic);
         } else {
             i.folder(ic, 1.0, if r.hidden { 0.5 } else { 1.0 });
         }
-        let pin = r.depth == 0 && !r.path.is_empty();
+        let pin = r.depth == 0 && !r.path.is_empty() && m.home(&r.path).is_none();
         i.text(&r.name, rect(x + 43.0, y, a.right() - x - if pin { 101.0 } else { 47.0 }, ROW), if r.hidden { pal.faint } else { pal.text });
         if pin {
             i.p.icon('\u{E718}', rect(a.right() - 58.0, y, 18.0, ROW), 10.0, pal.faint);

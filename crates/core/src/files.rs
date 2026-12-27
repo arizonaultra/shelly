@@ -612,6 +612,8 @@ pub struct Saved {
     pub rules: Vec<Rule>,
     /// Folders that stand on top of the tree.
     pub pins: Vec<String>,
+    /// The desktop, downloads and the like were put among them. Taken out again, they stay out.
+    pub homely: bool,
     /// Folders seen lately, the last one first.
     pub recent: Vec<String>,
     pub tabs: [Vec<SavedTab>; 2],
@@ -645,6 +647,7 @@ impl Default for Saved {
             searches: vec![],
             rules: vec![],
             pins: vec![],
+            homely: false,
             recent: vec![],
             tabs: Default::default(),
             active: [0; 2],

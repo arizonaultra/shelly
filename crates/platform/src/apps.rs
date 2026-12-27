@@ -499,6 +499,13 @@ impl Drop for Source {
 fn known_dir(id: &GUID) -> Option<PathBuf> {
     unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok().map(take).filter(|p| !p.is_empty()).map(PathBuf::from) }
 }
+/// The desktop, downloads, documents, pictures, videos and music of whoever is signed in, wherever
+/// they were moved to. The number says which is which.
+pub fn personal_dirs() -> Vec<(usize, String)> {
+    let all = [&FOLDERID_Desktop, &FOLDERID_Downloads, &FOLDERID_Documents, &FOLDERID_Pictures, &FOLDERID_Videos, &FOLDERID_Music];
+    let dirs = all.into_iter().enumerate().filter_map(|(n, id)| Some((n, known_dir(id)?)));
+    dirs.filter(|d| d.1.is_dir()).map(|(n, d)| (n, d.to_string_lossy().trim_end_matches('\\').to_string())).collect()
+}
 fn steam_dirs() -> Vec<PathBuf> {
     steam_libs().into_iter().map(|l| l.join("steamapps")).filter(|d| d.is_dir()).take(8).collect()
 }

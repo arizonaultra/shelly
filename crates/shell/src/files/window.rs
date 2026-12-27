@@ -226,6 +226,12 @@ fn store() -> std::path::PathBuf {
 fn read() -> Option<Saved> {
     serde_json::from_str(&smooth_core::store::read(&store())?).ok()
 }
+fn write(saved: &Saved) {
+    if let Ok(s) = serde_json::to_string_pretty(saved) {
+        let _ = std::fs::create_dir_all(util::data_dir());
+        let _ = smooth_core::store::write_atomic(&store(), s.as_bytes());
+    }
+}
 /// The same colours as the bar.
 fn look() -> Palette {
     let cfg = Config::load(&util::data_dir().join("config.toml"));
@@ -757,13 +763,10 @@ impl App {
                 }
             }
             mine.shapes = v;
-            theirs!(favourites usual pairs searches rules pins templates);
+            theirs!(favourites usual pairs searches rules pins homely templates);
         }
         self.known = self.m.saved.clone();
-        if let Ok(s) = serde_json::to_string_pretty(&self.m.saved) {
-            let _ = std::fs::create_dir_all(util::data_dir());
-            let _ = smooth_core::store::write_atomic(&store(), s.as_bytes());
-        }
+        write(&self.m.saved);
     }
     fn save_favs(&mut self, f: impl FnOnce(&mut Vec<Fav>)) {
         let mut v = self.m.saved.favourites.take().unwrap_or_default();
@@ -3495,6 +3498,10 @@ pub fn run(path: &str) -> Result<()> {
             let xml = std::fs::read_to_string(std::path::Path::new(&base).join(r"GPSoftware\Directory Opus\ConfigFiles\favorites.ofv"));
             saved.favourites = Some(xml.map(|x| files::opus(&x)).unwrap_or_default());
         }
+        let homes = smooth_platform::apps::personal_dirs();
+        if Model::settle_in(&mut saved, &homes) {
+            write(&saved);
+        }
         if !path.is_empty() {
             // `::` is the computer itself.
             let p = if path == "::" { String::new() } else { tidy(path) };
@@ -3589,6 +3596,7 @@ pub fn run(path: &str) -> Result<()> {
             second: None,
         };
         app.m.labels = more::read_labels();
+        app.m.homes = homes;
         app.restyle();
         app.works.drives();
         for n in 0..if app.m.saved.dual { 2 } else { 1 } {

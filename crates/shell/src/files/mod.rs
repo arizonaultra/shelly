@@ -657,6 +657,17 @@ pub struct TreeRow {
     hidden: bool,
 }
 
+fn home_name(n: usize) -> &'static str {
+    match n {
+        0 => t("Desktop", "Рабочий стол"),
+        1 => t("Downloads", "Загрузки"),
+        2 => t("Documents", "Документы"),
+        3 => t("Pictures", "Изображения"),
+        4 => t("Videos", "Видео"),
+        _ => t("Music", "Музыка"),
+    }
+}
+
 pub enum Dialog {
     Rename {
         items: Vec<Rc<Entry>>,
@@ -752,6 +763,8 @@ pub struct Model {
     weighing: HashSet<String>,
     panes: [Pane; 2],
     active: usize,
+    /// The desktop, downloads and the like: which one, and where it is.
+    homes: Vec<(usize, String)>,
     tree: Vec<TreeRow>,
     tree_open: HashSet<String>,
     tree_scroll: Scroll,
@@ -822,6 +835,7 @@ impl Model {
             ease: Default::default(),
             facts: Facts::default(),
             asked: Default::default(),
+            homes: Default::default(),
             films_wanted: Default::default(),
             labels: Labels::default(),
             weighing: HashSet::new(),
@@ -1122,11 +1136,26 @@ impl Model {
         }
         let mut out = vec![];
         for p in &self.saved.pins {
-            add(self, &Entry { folder: true, path: p.clone(), ..Default::default() }, name_of(p).into(), 0, &mut out);
+            let name = self.home(p).map_or_else(|| name_of(p), |n| home_name(n));
+            add(self, &Entry { folder: true, path: p.clone(), ..Default::default() }, name.into(), 0, &mut out);
         }
         add(self, &Entry { folder: true, ..Default::default() }, t("This PC", "Компьютер").into(), 0, &mut out);
         self.tree = out;
         self.settle(TREE);
+    }
+    fn home(&self, p: &str) -> Option<usize> {
+        self.homes.iter().find(|h| h.1.eq_ignore_ascii_case(p)).map(|h| h.0)
+    }
+    /// Once, the folders everybody has come to stand on top of the tree, before those chosen by hand.
+    fn settle_in(saved: &mut Saved, homes: &[(usize, String)]) -> bool {
+        if saved.homely || homes.is_empty() {
+            return false;
+        }
+        saved.homely = true;
+        let mut v: Vec<String> = homes.iter().map(|h| h.1.clone()).collect();
+        v.extend(saved.pins.drain(..).filter(|p| !homes.iter().any(|h| h.1.eq_ignore_ascii_case(p))));
+        saved.pins = v;
+        true
     }
     fn pinned(&self, p: &str) -> bool {
         self.saved.pins.iter().any(|x| x.eq_ignore_ascii_case(p))
@@ -1572,6 +1601,8 @@ pub fn sample(name: &str, pal: Palette, w: f32, h: f32) -> Model {
     }
     if name.contains("pins") {
         m.saved.pins = vec![r"F:\WORK\DEMO".into()];
+        m.homes = ["Desktop", "Downloads", "Documents", "Pictures", "Videos", "Music"].into_iter().enumerate().map(|(n, d)| (n, join(r"C:\Users\me", d))).collect();
+        Model::settle_in(&mut m.saved, &m.homes);
         m.rebuild_all();
     }
     if name.contains("project") {
@@ -1656,6 +1687,15 @@ mod tests {
         assert!(v.contains(&r"F:\WORK\TEASERS") && m.branches());
         m.shut_tree();
         assert!(!m.branches() && m.tree.len() == 5);
+    }
+    #[test]
+    fn personal_folders_come_once() {
+        let homes = vec![(0, r"C:\U\Desktop".to_string()), (1, r"D:\Downloads".to_string())];
+        let mut s = Saved { pins: vec![r"d:\downloads".into(), r"F:\WORK".into()], ..Default::default() };
+        assert!(Model::settle_in(&mut s, &homes));
+        assert_eq!(s.pins, [r"C:\U\Desktop", r"D:\Downloads", r"F:\WORK"]);
+        s.pins.remove(0);
+        assert!(!Model::settle_in(&mut s, &homes) && s.pins.len() == 2);
     }
     #[test]
     fn one_list_can_be_narrowed_down() {
