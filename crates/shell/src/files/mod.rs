@@ -1448,14 +1448,14 @@ impl Model {
 }
 
 /// The colours of the bar on a darker ground: this window is not glass, and full of small text.
-/// At night it is a dark blue, and only the words are warm.
+/// At night it has a touch of blue, and only the words are warm.
 fn deep(pal: Palette, night: bool) -> Palette {
     if !pal.dark {
         return pal;
     }
     let (h, s, l) = pal.solid.hsl();
     let white = |a: f32| Color::WHITE.alpha(a);
-    let solid = if night { smooth_core::color::rgb(0x0a1228) } else { Color::from_hsl(h, s, l * 0.5) };
+    let solid = if night { smooth_core::color::rgb(0x090d16) } else { Color::from_hsl(h, s, l * 0.5) };
     Palette { solid, dim: white(0.74), faint: white(0.52), raised: white(0.2), line: white(0.11), ..pal }
 }
 
