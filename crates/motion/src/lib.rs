@@ -208,6 +208,10 @@ impl Motion {
     pub fn sink(&self) -> Option<Spring> {
         self.spring(24.0, 1.0)
     }
+    /// How long what goes over the edge needs until it lies still.
+    pub fn sunk(&self) -> Duration {
+        self.time(360.0)
+    }
     /// When the wave that starts at the pointer gets `far` away from it.
     pub fn wave(&self, far: f32) -> Duration {
         self.time((far / 8.0).clamp(0.0, 120.0))

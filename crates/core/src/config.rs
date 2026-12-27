@@ -102,14 +102,29 @@ pub enum Island {
     Wallpaper,
     /// The mark and the name of the app in front. Only on the bar at the top that goes with a dock.
     Mark,
+    /// The open apps, small, on the bar below a dock that is away.
+    Tasks,
 }
 
 impl Island {
-    pub const ALL: &'static [Island] =
-        &[Island::Status, Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::Github, Island::ScreenTime, Island::Wallpaper, Island::Mark];
+    pub const ALL: &'static [Island] = &[
+        Island::Status,
+        Island::Pill,
+        Island::Apps,
+        Island::Memory,
+        Island::Cpu,
+        Island::Disk,
+        Island::Network,
+        Island::Ai,
+        Island::Github,
+        Island::ScreenTime,
+        Island::Wallpaper,
+        Island::Mark,
+        Island::Tasks,
+    ];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
-        matches!(self, Island::Pill | Island::Apps | Island::Status | Island::Mark)
+        matches!(self, Island::Pill | Island::Apps | Island::Status | Island::Mark | Island::Tasks)
     }
 }
 
@@ -403,7 +418,7 @@ impl Config {
     }
     pub fn repair(&mut self) {
         let mut seen = std::collections::HashSet::new();
-        self.bar.order.retain(|i| *i != Island::Mark && seen.insert(*i));
+        self.bar.order.retain(|i| !matches!(i, Island::Mark | Island::Tasks) && seen.insert(*i));
         for (must, at) in [(Island::Pill, self.bar.order.len() / 2), (Island::Status, 0), (Island::Apps, usize::MAX)] {
             if !self.bar.order.contains(&must) {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);

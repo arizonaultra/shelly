@@ -132,22 +132,41 @@ pub struct Sprite {
     /// Grows when the pointer comes near.
     pub magnify: bool,
 }
+/// The corners of a pulse, of its height.
+pub const PULSE: f32 = 0.28;
+/// What is left of a picture in the shade.
+const FAINT: f32 = 0.45;
 #[derive(Clone)]
 pub enum Drawn {
     Icon(Rc<Bitmap>, f32),
     /// Name to take a letter from while there is no icon.
     Letter(String),
     Dot(Color),
+    /// Light behind the picture of what calls. It comes and goes.
+    Pulse(Color),
     /// The mark of Start.
     Mark,
+    /// The same, but in the shade.
+    Faint(Box<Drawn>),
+}
+impl Drawn {
+    /// How much of it there is to see.
+    pub fn seen(&self) -> f32 {
+        if matches!(self, Drawn::Faint(_)) {
+            FAINT
+        } else {
+            1.0
+        }
+    }
 }
 impl PartialEq for Drawn {
     fn eq(&self, o: &Self) -> bool {
         match (self, o) {
             (Drawn::Icon(a, x), Drawn::Icon(b, y)) => Rc::ptr_eq(a, b) && x == y,
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
-            (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
+            (Drawn::Dot(a), Drawn::Dot(b)) | (Drawn::Pulse(a), Drawn::Pulse(b)) => a == b,
             (Drawn::Mark, Drawn::Mark) => true,
+            (Drawn::Faint(a), Drawn::Faint(b)) => a == b,
             _ => false,
         }
     }
@@ -417,11 +436,17 @@ pub fn letter(p: &Painter, c: &Palette, name: &str, r: Rect) {
     p.text(&l, r, Ui::style(r.h * 0.5, 600, c.dim, Align::Center));
 }
 
-pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
+pub fn draw_sprite(p: &mut Painter, c: &Palette, d: &Drawn, r: Rect) {
     match d {
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
         Drawn::Letter(n) => letter(p, c, n, r),
+        Drawn::Faint(d) => {
+            p.veil(r.inset(-1.0, -1.0), FAINT);
+            draw_sprite(p, c, d, r);
+            p.unveil();
+        }
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
+        Drawn::Pulse(col) => p.fill(r, r.h * PULSE, *col),
         // Four drops around a point.
         Drawn::Mark => {
             for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {

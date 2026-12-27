@@ -324,7 +324,12 @@ impl Overlay {
     }
     /// Whether an island can be seen.
     pub fn shows(&self, i: Island) -> bool {
-        self.side.shows(i) && !(self.docked && i == Island::Apps)
+        self.side.shows(i)
+            && match i {
+                Island::Apps => !self.docked,
+                Island::Tasks => self.docked,
+                _ => true,
+            }
     }
     /// Whether the pointer can call something back at the edge.
     pub fn hides(&self) -> bool {
@@ -809,7 +814,14 @@ impl Overlay {
             let _ = self.carry_slab(st, motion, side == Side::Here);
         }
         let _ = self.bare(st, motion, None);
-        let time = self.carry(st, motion, from, |i| Some(self.shows(i)).filter(|on| *on != seen.contains(&i)));
+        // Between a dock and the bar below it the apps go from one to the other.
+        let fold = was == Side::Here && side == Side::Here && self.island(Island::Tasks).is_some();
+        if fold {
+            let _ = self.fold(st, motion);
+        } else if self.shows(Island::Apps) && !seen.contains(&Island::Apps) {
+            let _ = self.unfold(st, motion);
+        }
+        let time = self.carry(st, motion, from, |i| Some(self.shows(i)).filter(|on| *on != seen.contains(&i) && !(fold && matches!(i, Island::Apps | Island::Tasks))));
         if side == was {
             // Only the dock came or went.
         } else if side == Side::Gone {
@@ -822,6 +834,42 @@ impl Overlay {
             self.wake();
         }
         self.mask(st);
+    }
+    fn carrier(&self, i: Island) -> Option<&Carrier> {
+        self.carriers.iter().find(|c| c.0 == i).map(|c| &c.1)
+    }
+    /// The apps of the dock become the small ones on the bar, or the other way round.
+    fn fold(&self, st: &State, motion: Motion) -> Result<()> {
+        let find = |i| Some((self.surface(Slot::Bar(i))?, self.carrier(i)?));
+        let (Some((dock, big)), Some((row, little))) = (find(Island::Apps), find(Island::Tasks)) else { return Ok(()) };
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        let small = row.page.out.sprites.iter().map(|s| (s.key.clone(), (s.r.offset(row.rect.x - dock.rect.x, row.rect.y - dock.rect.y), s.draw.seen()))).collect();
+        if self.docked {
+            dock.glass.veil(true, motion.popover())?;
+            dock.page.fold(&cx, &small, true, false)?;
+            // The small ones take over once the large ones are as small and lie still.
+            little.appear(motion.sunk(), motion.content_out())?;
+            big.leave(Away { x: 0.0, y: 0.0, scale: 1.0 }, None, motion.sunk(), motion.content_out())
+        } else {
+            little.stow()?;
+            let fresh = big.stand()?;
+            if fresh {
+                dock.glass.veil(true, Duration::ZERO)?;
+            }
+            dock.glass.veil(false, motion.content_in())?;
+            dock.page.fold(&cx, &small, false, fresh)
+        }
+    }
+    /// Everything in the dock where it belongs, for when it comes as a whole.
+    fn unfold(&self, st: &State, motion: Motion) -> Result<()> {
+        let Some(dock) = self.surface(Slot::Bar(Island::Apps)) else { return Ok(()) };
+        let cx = Cx { gfx: &self.gfx, st, motion: Motion { reduced: true, ..motion }, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        dock.glass.veil(false, Duration::ZERO)?;
+        dock.page.fold(&cx, &Default::default(), false, false)
+    }
+    /// Whether a point is on the small apps, or below them.
+    pub fn on_tasks(&self, x: f32, y: f32) -> bool {
+        self.shows(Island::Tasks) && self.island(Island::Tasks).is_some_and(|r| x >= r.x && x < r.right() && y >= r.y)
     }
     fn wake(&mut self) {
         self.hide_at = None;

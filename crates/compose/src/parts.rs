@@ -102,6 +102,16 @@ impl Frame {
     fn parts(a: Rect) -> [(&'static HSTRING, f32); 4] {
         [(h!("Offset.X"), a.x), (h!("Offset.Y"), a.y), (h!("Size.X"), a.w), (h!("Size.Y"), a.h)]
     }
+    /// Glow and fade again and again, until told to fade or to hide.
+    pub fn pulse(&self) -> Result<()> {
+        let c = self.visual.Compositor()?;
+        let soft = c.CreateCubicBezierEasingFunction(v2(0.45, 0.0), v2(0.55, 1.0))?;
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        [(0.0, 0.12), (0.5, 1.0), (1.0, 0.12)].iter().try_for_each(|(t, o)| a.InsertKeyFrameWithEasingFunction(*t, *o, &soft))?;
+        a.SetDuration(span(Duration::from_millis(1500)))?;
+        a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+        self.visual.StartAnimation(h!("Opacity"), &a)
+    }
     /// Draw in by `by` under a finger, and out again with 0.
     pub fn squeeze(&self, by: f32, on: Option<Spring>) -> Result<()> {
         let i = self.line / 2.0 + by;

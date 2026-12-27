@@ -18,6 +18,9 @@ const SLOT: f32 = 42.0;
 pub const TOP_H: f32 = 34.0;
 pub const DOCK_H: f32 = 64.0;
 const ICON: f32 = 26.0;
+/// The same for the small apps on a bar whose dock is away.
+const SMALL: f32 = 32.0;
+const SMALL_ICON: f32 = 20.0;
 /// The sprite of the mark, among those of the apps.
 const START: &str = "start:";
 /// The picture of a screenshot in the pill.
@@ -165,7 +168,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
-        Island::Status | Island::Apps | Island::Mark => None,
+        Island::Status | Island::Apps | Island::Mark | Island::Tasks => None,
     }
 }
 
@@ -269,6 +272,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Pill => return pill(f, st),
         Island::Apps => return apps(f, st, ctx),
         Island::Mark => return front(f, st),
+        Island::Tasks => return tasks(f, st),
         Island::Status => {
             f.gap(6.0);
             let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
@@ -498,6 +502,9 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 let tile = icon.inset(-4.0 * z, -3.0 * z);
                 ui.p.fill(tile, 9.0 * z, c.accent.alpha(0.24));
             }
+            if alert {
+                ui.out.sprites.push(pulse(&t.id, icon.inset(-4.0 * z, -3.0 * z)));
+            }
             let key = st.cfg.bar.icons.get(&t.id).unwrap_or(&t.id);
             let draw = match ui.st.icon(key) {
                 Some(b) => Drawn::Icon(b, 1.0),
@@ -514,7 +521,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                     (5.0, 5.0)
                 };
                 let col = if alert {
-                    c.warn
+                    CALL
                 } else if on {
                     c.accent
                 } else {
@@ -529,6 +536,56 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             let alert = st.tasks[n..].iter().any(|t| st.alert(t));
             ui.p.icon(g::MORE, r, 16.0, if alert { c.warn } else { c.dim });
             ui.spot(r.center(36.0 * z, 32.0 * z), tr("More apps"), 11.0 * z, Act::Toggle(What::Widget(Island::Apps)));
+        });
+    }
+    f.gap(5.0);
+}
+
+/// Apps with windows, in the order of the dock.
+fn open(st: &State) -> impl Iterator<Item = &smooth_core::tasks::Task> {
+    st.tasks.iter().filter(|t| !t.windows.is_empty())
+}
+/// How wide the small apps are where there is that much room; nothing if there is nothing to show.
+pub fn row(st: &State, room: f32) -> Option<f32> {
+    let n = open(st).count().min(((room - 10.0) / SMALL).max(0.0) as usize);
+    (n > 0).then_some(n as f32 * SMALL + 10.0)
+}
+/// Of what calls: warmer than a warning, so that it is not taken for the accent.
+const CALL: Color = smooth_core::color::rgb(0xff7a1a);
+fn pulse(id: &str, r: Rect) -> Sprite {
+    Sprite { key: format!("pulse:{id}"), r, draw: Drawn::Pulse(CALL.alpha(0.8)), magnify: false }
+}
+/// The open apps while the dock is away. Their pictures are those of the dock on their way there.
+fn tasks(f: &mut Flow, st: &State) {
+    let c = f.c;
+    let n = f.ui.as_ref().map_or(usize::MAX, |ui| ((ui.p.area().w - 10.0) / SMALL).round() as usize);
+    f.gap(5.0);
+    for t in open(st).take(n) {
+        f.add(SMALL, |ui, r| {
+            let name = st.app_name(&t.id);
+            let on = t.windows.contains(&st.active);
+            let s = ui.spot(r.center(30.0, r.h - 6.0), &name, 8.0, Act::App(t.id.clone()));
+            s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
+            let icon = rect(r.cx() - SMALL_ICON / 2.0, r.cy() - SMALL_ICON / 2.0 - 2.0, SMALL_ICON, SMALL_ICON);
+            let draw = match ui.st.icon(st.cfg.bar.icons.get(&t.id).unwrap_or(&t.id)) {
+                Some(b) => Drawn::Icon(b, 1.0),
+                None => Drawn::Letter(name),
+            };
+            // Only the one in use is in the light, and one that calls.
+            if st.alert(t) {
+                ui.out.sprites.push(pulse(&t.id, icon.inset(-4.0, -4.0)));
+            }
+            let draw = if on || st.alert(t) { draw } else { Drawn::Faint(Box::new(draw)) };
+            ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw, magnify: false });
+            let w = if on { 14.0 } else { 3.0 };
+            let col = if st.alert(t) {
+                CALL
+            } else if on {
+                c.accent
+            } else {
+                c.text.alpha(0.7)
+            };
+            ui.out.sprites.push(Sprite { key: format!("dot:{}", t.id), r: rect(r.cx() - w / 2.0, r.bottom() - 5.0, w, 3.0), draw: Drawn::Dot(col), magnify: false });
         });
     }
     f.gap(5.0);

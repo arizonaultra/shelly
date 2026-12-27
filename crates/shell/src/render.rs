@@ -90,12 +90,15 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
-        "bar-strip" | "bar-full" | "bar-mac" | "bar-mac-low" => {
+        "bar-strip" | "bar-full" | "bar-mac" | "bar-mac-low" | "bar-mac-away" => {
             st.cfg.bar.shape = match name {
                 "bar-full" => Shape::Full,
-                "bar-mac" | "bar-mac-low" => Shape::Mac,
+                "bar-mac" | "bar-mac-low" | "bar-mac-away" => Shape::Mac,
                 _ => Shape::Strip,
             };
+            if name == "bar-mac-away" {
+                st.cfg.bar.hide = smooth_core::config::Hide::Always;
+            }
             if name == "bar-mac" {
                 st.cfg.bar.edge = Edge::Top;
             }
@@ -476,7 +479,8 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
                 if let Some((r, q)) = slab {
                     glass(p, st, r.offset(0.0, h - ctx.h), q);
                 }
-                for (i, r) in all {
+                let away = all.iter().any(|i| i.0 == Island::Tasks);
+                for (i, r) in all.into_iter().filter(|i| !(away && i.0 == Island::Apps)) {
                     let r = r.offset(0.0, h - ctx.h);
                     let what = What::Island(i);
                     if slab.is_none_or(|s| r.h > s.0.h) {

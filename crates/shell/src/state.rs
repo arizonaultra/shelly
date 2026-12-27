@@ -395,6 +395,8 @@ pub struct State {
     pub names: HashMap<String, String>,
     pub active: isize,
     pub attention: HashSet<isize>,
+    /// Apps that have sent a notification since they were last in front.
+    pub calling: HashSet<String>,
     pub tasks: Vec<Task>,
     pub order: Vec<String>,
     pub taskbar_pins: Vec<String>,
@@ -491,6 +493,7 @@ impl State {
             names: Default::default(),
             active: 0,
             attention: Default::default(),
+            calling: Default::default(),
             agents: None,
             tasks: vec![],
             order: vec![],
@@ -671,7 +674,9 @@ impl State {
     }
     /// Does a program want the user?
     pub fn alert(&self, t: &Task) -> bool {
-        t.windows.iter().any(|w| self.attention.contains(w)) || !t.windows.is_empty() && self.t3().is_some_and(|a| a.id == t.id) && self.agents.iter().flatten().any(|a| a.phase.waits())
+        self.calling.contains(&t.id)
+            || t.windows.iter().any(|w| self.attention.contains(w))
+            || !t.windows.is_empty() && self.t3().is_some_and(|a| a.id == t.id) && self.agents.iter().flatten().any(|a| a.phase.waits())
     }
     /// An event starting within the hour.
     fn next_event(&self) -> Option<usize> {

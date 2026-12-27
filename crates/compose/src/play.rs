@@ -50,6 +50,20 @@ impl Carrier {
         scale(&self.visual, start(from.scale), 1.0, on, after)?;
         fade(&self.visual, start(0.0), 1.0, time, after)
     }
+    /// Be here at once, for what moves by itself inside. Says whether nothing of it could be seen.
+    pub fn stand(&self) -> Result<bool> {
+        let hidden = self.gone.take().is_some_and(|t| Instant::now() >= t);
+        self.appear(Duration::ZERO, Duration::ZERO)?;
+        Ok(hidden)
+    }
+    /// Show up in its place after a while.
+    pub fn appear(&self, after: Duration, time: Duration) -> Result<()> {
+        self.gone.set(None);
+        go(&self.visual, h!("Offset.X"), None, 0.0, None, Duration::ZERO)?;
+        go(&self.visual, h!("Offset.Y"), None, 0.0, None, Duration::ZERO)?;
+        scale(&self.visual, None, 1.0, None, Duration::ZERO)?;
+        fade(&self.visual, (!time.is_zero()).then_some(0.0), 1.0, time, after)
+    }
     /// Go there and disappear.
     pub fn leave(&self, to: Away, on: Option<Spring>, after: Duration, time: Duration) -> Result<()> {
         self.gone.set(Some(Instant::now() + after + time));

@@ -185,6 +185,12 @@ fn bar_and_dock(st: &State, sh: &Shared, ctx: &mut Ctx) -> Vec<(Island, Rect)> {
             x += w;
         }
     }
+    // In the middle of what is free before the pill, for as long as the dock is away.
+    if under(st) > 0.0 && st.cfg.bar.hide != Hide::Never {
+        if let Some(w) = bar::row(st, x - l - GAP * 2.0) {
+            out.push((Island::Tasks, rect(((l + x - w) / 2.0).round(), ctx.h - bar::TOP_H, w, bar::TOP_H)));
+        }
+    }
     let slot = bar::slot(st);
     ctx.apps = fit_apps(st.tasks.len(), slot, 10.0 + slot, ctx.w - MARGIN * 2.0);
     let (w, h) = bar::size(st, sh, *ctx, Island::Apps);
@@ -359,6 +365,21 @@ mod tests {
             assert_eq!(reserved(&st), (Some(strip(&st) + super::dock(&st).unwrap()), None));
             st.cfg.bar.hide = Hide::Covered;
             assert_eq!(reserved(&st), (Some(bar::TOP_H), None));
+        }
+        // The small apps are between the widgets and the pill, and only where the dock can be away.
+        for w in [3440.0, 1920.0, 1080.0] {
+            let (mut ctx, mut st) = screen(w, 900.0);
+            (st.cfg.bar.shape, st.cfg.bar.edge, st.cfg.bar.hide) = (Shape::Mac, Edge::Bottom, Hide::Covered);
+            assert!(islands(&st, &sh, &mut ctx, None).iter().all(|i| i.0 != Island::Tasks), "nothing is open");
+            st.tasks = (0..40).map(|n| smooth_core::tasks::Task { id: n.to_string(), windows: vec![n + 1], ..Default::default() }).collect();
+            for n in [40, 5] {
+                st.tasks.truncate(n);
+                let v = islands(&st, &sh, &mut ctx, None);
+                let r = v.iter().find(|i| i.0 == Island::Tasks).unwrap().1;
+                assert!(v.iter().all(|i| matches!(i.0, Island::Tasks | Island::Apps) || i.1.right() <= r.x || i.1.x >= r.right()), "{v:?}");
+            }
+            st.cfg.bar.hide = Hide::Never;
+            assert!(islands(&st, &sh, &mut ctx, None).iter().all(|i| i.0 != Island::Tasks));
         }
         // The mark is no island of the others.
         let (mut ctx, mut st) = screen(1920.0, 900.0);

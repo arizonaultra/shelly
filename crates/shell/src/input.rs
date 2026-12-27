@@ -109,6 +109,10 @@ impl App {
         }
         // With a dock away the bar at the top is still there to be pointed at, and that calls nothing.
         if !self.at_edge(&self.screens[n]) {
+            // On the small apps it does, unless the pointer only passes by.
+            if self.on_tasks(&self.screens[n]) {
+                self.after(Tick::Reveal, 80);
+            }
             return;
         }
         let x = self.screens[n].point(self.last.0 - self.screens[n].m.x, 0).0;
@@ -284,6 +288,8 @@ impl App {
                 }
             }
         }
+        // Pointing at the small apps brings the dock, and nothing else.
+        let spot = spot.filter(|_| !matches!(hit, Some((_, Slot::Bar(Island::Tasks), _))));
         self.previews(hit, spot.map(|s| (s.act, s.tip)));
     }
 
@@ -627,7 +633,7 @@ impl App {
         let next = self.screens[n]
             .bar
             .iter()
-            .filter(|b| b.0 != i && b.1.rect.cx() > x && !(crate::views::bar::mac(&self.st) && matches!(b.0, Island::Apps | Island::Mark)))
+            .filter(|b| b.0 != i && b.1.rect.cx() > x && !(crate::views::bar::mac(&self.st) && matches!(b.0, Island::Apps | Island::Mark | Island::Tasks)))
             .min_by(|a, b| a.1.rect.x.total_cmp(&b.1.rect.x))
             .map(|b| b.0);
         let mut order = self.st.cfg.bar.order.clone();

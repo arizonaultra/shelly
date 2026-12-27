@@ -23,7 +23,7 @@ use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
 use smooth_platform::{audio, keys, knob, media, net, notify, power, taskbar, tray, util, wins};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -591,7 +591,7 @@ impl App {
                 }
             }
             Tick::Reveal => {
-                if let Some(s) = self.screens.iter().find(|s| s.hides() && !self.covered.contains(&s.m.id) && self.at_edge(s)) {
+                if let Some(s) = self.screens.iter().find(|s| s.hides() && !self.covered.contains(&s.m.id) && (self.at_edge(s) || self.on_tasks(s))) {
                     self.revealed = Some(s.m.id);
                     self.look_around();
                 }
@@ -863,6 +863,9 @@ impl App {
             self.dirty |= topic::APPS;
         }
         self.used.0 = self.st.owner.get(&h).cloned().unwrap_or_default();
+        if self.st.calling.remove(&self.used.0) {
+            self.dirty |= topic::APPS;
+        }
     }
 
     pub fn message(&mut self, m: Msg) {
@@ -1485,6 +1488,12 @@ impl App {
     pub fn at_edge(&self, s: &Overlay) -> bool {
         self.depth(s).is_some_and(|d| (d as f32) <= (6.0 * s.scale).max(4.0))
     }
+    /// The pointer is on the small apps, and that calls the large ones.
+    pub fn on_tasks(&self, s: &Overlay) -> bool {
+        let (x, y) = self.pointer();
+        let (a, b) = s.point(x - s.m.x, y - s.m.y);
+        util::monitor_at(x, y) == s.m.id && s.on_tasks(a, b)
+    }
     fn near(&self, s: &Overlay) -> bool {
         self.depth(s).is_some_and(|d| (d as f32) < (crate::layout::depth(&self.st) + 24.0) * s.scale)
     }
@@ -1718,6 +1727,13 @@ impl App {
                 let notes = &self.st.notes;
                 self.st.icons.borrow_mut().retain(|k, _| k.strip_prefix(FACE).is_none_or(|p| notes.iter().any(|n| n.face.as_ref().is_some_and(|f| f.path == p))));
                 let fresh: Vec<_> = self.st.notes.iter().filter(|n| new.contains(&n.id) && !self.st.cfg.alerts.muted.contains(&n.aumid)).cloned().collect();
+                // An app calls until it is in front, or until nothing is left of what it said.
+                let front = self.st.owner.get(&self.st.active).cloned().unwrap_or_default();
+                let of: HashSet<String> = self.st.notes.iter().map(|n| self.st.sender(n)).collect();
+                let new: Vec<String> = fresh.iter().map(|n| self.st.sender(n)).filter(|id| *id != front).collect();
+                let calling: HashSet<String> = self.st.calling.drain().filter(|id| of.contains(id)).chain(new).collect();
+                self.st.calling = calling;
+                self.dirty |= topic::APPS;
                 for n in fresh.into_iter().rev() {
                     self.toast(n);
                 }

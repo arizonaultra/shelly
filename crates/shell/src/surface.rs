@@ -1,7 +1,7 @@
 //! A piece of glass together with what is in it. Painting happens only here; everything that
 //! moves is handed to the compositor.
 use crate::state::{Field, State, What};
-use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
+use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui, PULSE};
 use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
 use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
@@ -438,7 +438,8 @@ impl Page {
             let mut live = was.unwrap_or(Live { sprite: s.clone(), pic: None, dot: None });
             let q = r.h / 2.0;
             match &s.draw {
-                Drawn::Dot(col) => {
+                Drawn::Dot(col) | Drawn::Pulse(col) => {
+                    let pulse = matches!(s.draw, Drawn::Pulse(_));
                     if live.dot.is_none() {
                         let f = Frame::new(cx.gfx, (self.size.w * 4.0, self.size.h * 2.0), 0.0, *col)?;
                         kids.InsertAtBottom(&f.visual)?;
@@ -448,7 +449,10 @@ impl Page {
                     if live.sprite.draw != s.draw {
                         d.color(cx.gfx, *col)?;
                     }
-                    d.go(r, q, cx.motion.follow(), cx.motion.content_in())?;
+                    d.go(r, if pulse { r.h * PULSE } else { q }, cx.motion.follow(), cx.motion.content_in())?;
+                    if pulse && fresh && !cx.motion.reduced {
+                        d.pulse()?;
+                    }
                 }
                 _ => {
                     let changed = live.sprite.draw != s.draw || live.sprite.r.w != s.r.w;
@@ -550,6 +554,36 @@ impl Page {
             let on = cx.motion.emerge((1.0 - far / 400.0).max(0.0));
             go(&p.visual, h!("Offset.Y"), on.map(|_| down), 0.0, on, after)?;
             scale(&p.visual, on.map(|_| 0.3), 1.0, on, after)?;
+        }
+        Ok(())
+    }
+    /// The pictures shrink into those `small` ones, places on this page and how much is to be seen there, or grow out of them. What has none there
+    /// comes and goes where it is. `fresh`: nothing was to be seen before.
+    pub fn fold(&self, cx: &Cx, small: &HashMap<String, (Rect, f32)>, away: bool, fresh: bool) -> Result<()> {
+        let (on, time) = if away { (cx.motion.sink(), cx.motion.popover()) } else { (cx.motion.emerge(0.2), cx.motion.content_in()) };
+        for (key, l) in &self.sprites {
+            // From there to its place, or from wherever it is to there.
+            let way = |there: f32, here: f32| if away { (None, there) } else { (fresh.then_some(there), here) };
+            if let Some(d) = &l.dot {
+                let (from, to) = way(0.0, 1.0);
+                if !away && !cx.motion.reduced && matches!(l.sprite.draw, Drawn::Pulse(_)) {
+                    d.pulse()?;
+                } else {
+                    fade(&d.visual, from, to, time, Duration::ZERO)?;
+                }
+            }
+            let Some((_, p)) = &l.pic else { continue };
+            let big = l.sprite.r;
+            let (x, y, size, seen) = small.get(key).map_or((0.0, 0.0, 0.3, 0.0), |(s, seen)| ((s.cx() - big.cx()) * cx.scale, (s.bottom() - big.bottom()) * cx.scale, s.w / big.w, *seen));
+            for (name, there) in [(h!("Offset.X"), x), (h!("Offset.Y"), y)] {
+                let (from, to) = way(there, 0.0);
+                // A long way: a swing at its end would throw it past its place.
+                go(&p.visual, name, from, to, cx.motion.sink(), Duration::ZERO)?;
+            }
+            let (from, to) = way(size, 1.0);
+            scale(&p.visual, from, to, on, Duration::ZERO)?;
+            let (from, to) = way(seen, 1.0);
+            fade(&p.visual, from, to, time, Duration::ZERO)?;
         }
         Ok(())
     }

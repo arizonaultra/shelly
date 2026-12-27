@@ -494,6 +494,7 @@ Like macOS = Jak macOS
 Hide the dock = Ukrywaj dok
 Of the bar; the dock is always at the bottom = Dotyczy paska; dok jest zawsze na dole
 App in front = Aktywna aplikacja
+Open apps = Otwarte aplikacje
 Strip = Pasek
 Full width = Cała szerokość
 A small player; ` is the key below Esc = Mały odtwarzacz; ` to klawisz pod Esc
