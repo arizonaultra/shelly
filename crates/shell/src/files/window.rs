@@ -1307,6 +1307,11 @@ impl App {
                 let name = disk::free_name(&dir, t("New project", "Новый проект"), "");
                 self.dialog(Some(Dialog::Project { dir, name, pick: 0, bad: false }));
             }
+            Cmd::Versions => {
+                self.m.saved.versions ^= true;
+                self.m.rebuild_all();
+                self.save();
+            }
             Cmd::Films => {
                 self.m.saved.films ^= true;
                 self.save();
@@ -1332,6 +1337,7 @@ impl App {
                     line(Cmd::Biggest),
                     line(Cmd::Sizes),
                     gap(),
+                    tick(Cmd::Versions, self.m.saved.versions),
                     tick(Cmd::Films, self.m.saved.films),
                     tick(Cmd::Verify, self.m.saved.verify),
                     gap(),

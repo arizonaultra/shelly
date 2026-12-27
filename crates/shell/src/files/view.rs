@@ -10,6 +10,7 @@ pub const FAVS: f32 = 34.0;
 pub const GAP: f32 = 8.0;
 /// How strong the colour of a label is on its line.
 const LABEL: f32 = 0.28;
+const SERIES: f32 = 0.17;
 pub const ROW: f32 = 28.0;
 /// The heading of a group.
 pub const GROUP: f32 = 32.0;
@@ -918,6 +919,8 @@ fn pane(i: &mut Ink, n: usize, w: f32, h: f32) {
         // The whole line wears the colour of its label, and what is chosen shines over it.
         if label > 0 {
             i.p.fill(bg, 6.0, panels::label_color(label).alpha(LABEL));
+        } else if let Some(hue) = tab.series.get(&row.e.path).filter(|_| differs.is_none()) {
+            i.p.fill(bg, 6.0, panels::series_color(*hue).alpha(if pal.dark { SERIES } else { SERIES * 1.6 }));
         }
         if into {
             i.p.fill(bg, 6.0, pal.accent.alpha(0.42));

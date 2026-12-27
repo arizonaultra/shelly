@@ -109,6 +109,7 @@ pub enum Cmd {
     Compare,
     Twins,
     Biggest,
+    Versions,
     Films,
     Verify,
     Project,
@@ -304,6 +305,7 @@ impl Cmd {
             Cmd::Unpack => t("Unpack here", "Распаковать здесь"),
             Cmd::Twins => t("Find double files here", "Найти дубликаты здесь"),
             Cmd::Biggest => t("Biggest files here", "Самые большие файлы здесь"),
+            Cmd::Versions => t("Colour versions (v1, v2…)", "Подсвечивать версии (v1, v2…)"),
             Cmd::Films => t("Columns for films", "Колонки для видео"),
             Cmd::Verify => t("Check copies with the original", "Сверять копии с оригиналом"),
             Cmd::Project => t("New project from a template…", "Новый проект по шаблону…"),
@@ -599,6 +601,8 @@ pub struct Tab {
     grid: bool,
     group: Group,
     heads: Vec<Head>,
+    /// Which are versions of the same thing, and the colour they have in common.
+    series: HashMap<String, u8>,
     /// How many files there are of each type, the most frequent first.
     types: Vec<(String, usize)>,
     locked: bool,
@@ -1060,11 +1064,12 @@ impl Model {
         rows.iter().filter(|r| !r.e.folder).for_each(|r| *types.entry(extension(&r.e.name)).or_default() += 1);
         let mut types: Vec<_> = types.into_iter().filter(|t| !t.0.is_empty()).collect();
         types.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let series = if self.saved.versions && !twins { smooth_core::series::hues(rows.iter().map(|r| &*r.e)) } else { Default::default() };
         let known = self.dirs.contains_key(&tab.path);
         let tab = &mut self.panes[n].tabs[k];
         let was = tab.index(&tab.focus);
         tab.films = (rows.iter().any(|r| is_film(&r.e.name)), rows.iter().any(|r| is_media(&r.e.name)));
-        (tab.rows, tab.heads, tab.types) = (rows, heads, types);
+        (tab.rows, tab.heads, tab.types, tab.series) = (rows, heads, types, series);
         let there: HashSet<&str> = tab.rows.iter().map(|r| r.e.path.as_str()).collect();
         let sel: Vec<String> = tab.want.iter().filter_map(|w| tab.rows.iter().find(|r| r.e.path.eq_ignore_ascii_case(w)).map(|r| r.e.path.clone())).collect();
         if known {
@@ -1448,7 +1453,7 @@ pub fn sample(name: &str, pal: Palette, w: f32, h: f32) -> Model {
     m.dirs.insert(
         work.into(),
         Dir {
-            items: vec![
+            items: [
                 e(work, "SOURCE", 0, 1),
                 e(work, "RENDER", 0, 0),
                 e(work, "PROJECT", 0, 0),
@@ -1457,7 +1462,14 @@ pub fn sample(name: &str, pal: Palette, w: f32, h: f32) -> Model {
                 e(work, "cover 10.png", 2_608_000, 2),
                 e(work, "demo cut v3.mp4", 1_932_735_283, 0),
                 e(work, "music.wav", 41_204_000, 6),
-            ],
+            ]
+            .into_iter()
+            .chain(if name.contains("versions") {
+                ["demo cut v1.mp4", "demo cut v2.mp4", "teaser_v1.mov", "teaser_v2.mov", "teaser_v3_FINAL.mov", "poster.psd", "poster_v2.psd"].map(|n| e(work, n, 90_204_000, 2)).to_vec()
+            } else {
+                vec![]
+            })
+            .collect(),
             error: None,
         },
     );

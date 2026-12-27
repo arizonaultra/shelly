@@ -9,6 +9,10 @@ use smooth_platform::bulk::{Answer, Phase, Way};
 pub fn label_color(id: u8) -> Color {
     rgb([0x000000, 0x4ade80, 0x60a5fa, 0xfb923c, 0xef4444, 0xfacc15, 0xa855f7, 0xf472b6, 0x22d3ee, 0x9ca3af][id.min(LABELS) as usize])
 }
+/// For versions of the same thing: hues between those of the labels, and paler.
+pub fn series_color(hue: u8) -> Color {
+    rgb([0x4fd1b5, 0x7b93ff, 0xf5a55a, 0xf085b0, 0xbfd454, 0xb08cf5, 0x62bff0, 0xe88a70][hue as usize % 8])
+}
 fn st(size: f32, weight: u16, color: Color, align: Align) -> TextStyle {
     TextStyle { size, weight, align, color, wrap: false }
 }

@@ -596,6 +596,8 @@ pub struct Saved {
     pub contrast: bool,
     /// Columns for films, in folders that have some.
     pub films: bool,
+    /// Files that are versions of each other in a pale colour of their own.
+    pub versions: bool,
     /// Compare every copy with its original.
     pub verify: bool,
     pub templates: Vec<Template>,
@@ -634,6 +636,7 @@ impl Default for Saved {
             folders: Folders::Usual,
             contrast: true,
             films: true,
+            versions: true,
             verify: false,
             templates: vec![Template { name: "Video".into(), folders: ["SOURCE", "RENDER", "PROJECT"].map(String::from).into() }],
             shapes: vec![],
