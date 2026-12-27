@@ -367,16 +367,18 @@ impl Glass {
         fade(&self.rim, None, to, time, Duration::ZERO)
     }
     /// Everything but what lies above: neither glass nor content.
-    pub fn veil(&self, on: bool, time: Duration) -> Result<()> {
-        if self.veiled.replace(on) == on {
+    /// `fresh`: it starts from nothing, wherever it was. The content sets out `after` a while.
+    pub fn veil(&self, on: bool, fresh: bool, after: Duration, time: Duration) -> Result<()> {
+        if self.veiled.replace(on) == on && !fresh {
             return Ok(());
         }
+        let from = fresh.then_some(0.0);
         let to = if on || self.bare.get() { 0.0 } else { 1.0 };
         for v in [&self.backdrop, &self.tint, &self.shadow] {
-            fade(v, None, to, time, Duration::ZERO)?;
+            fade(v, from, to, time, Duration::ZERO)?;
         }
-        fade(&self.rim, None, to, time, Duration::ZERO)?;
-        fade(&self.content, None, if on { 0.0 } else { 1.0 }, time, Duration::ZERO)
+        fade(&self.rim, from, to, time, Duration::ZERO)?;
+        fade(&self.content, from, if on { 0.0 } else { 1.0 }, time, after)
     }
     /// Rise towards the pointer by `dy` pixels; 0 to lie down again.
     pub fn lift(&self, dy: f32, on: Option<Spring>) -> Result<()> {

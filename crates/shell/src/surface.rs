@@ -557,35 +557,45 @@ impl Page {
         }
         Ok(())
     }
-    /// The pictures shrink into those `small` ones, places on this page and how much is to be seen there, or grow out of them. What has none there
-    /// comes and goes where it is. `fresh`: nothing was to be seen before.
-    pub fn fold(&self, cx: &Cx, small: &HashMap<String, (Rect, f32)>, away: bool, fresh: bool) -> Result<()> {
-        let (on, time) = if away { (cx.motion.sink(), cx.motion.popover()) } else { (cx.motion.emerge(0.2), cx.motion.content_in()) };
+    /// The pictures shrink into those `small` ones, places on this page and how much is to be seen there, or
+    /// grow out of them, one after another. What has none there comes and goes where it is. `fresh`: nothing was
+    /// to be seen before. Returns when the last one is there.
+    pub fn fold(&self, cx: &Cx, small: &HashMap<String, (Rect, f32)>, away: bool, fresh: bool) -> Result<Duration> {
+        let motion = &cx.motion;
+        let time = motion.popover();
+        // The one that is ahead goes first, so that none flies through another.
+        let mut order: Vec<(&str, f32)> = self.sprites.values().filter(|l| l.pic.is_some()).map(|l| (l.sprite.key.as_str(), l.sprite.r.cx())).filter(|l| !away || small.contains_key(l.0)).collect();
+        order.sort_by(|a, b| if away { a.1.total_cmp(&b.1) } else { b.1.total_cmp(&a.1) });
+        let turn = |key: &str| {
+            let n = order.iter().position(|o| o.0 == key).filter(|_| away || fresh);
+            n.map_or(Duration::ZERO, |n| motion.turn(n, order.len()))
+        };
         for (key, l) in &self.sprites {
             // From there to its place, or from wherever it is to there.
             let way = |there: f32, here: f32| if away { (None, there) } else { (fresh.then_some(there), here) };
             if let Some(d) = &l.dot {
                 let (from, to) = way(0.0, 1.0);
-                if !away && !cx.motion.reduced && matches!(l.sprite.draw, Drawn::Pulse(_)) {
+                if !away && !motion.reduced && matches!(l.sprite.draw, Drawn::Pulse(_)) {
                     d.pulse()?;
                 } else {
-                    fade(&d.visual, from, to, time, Duration::ZERO)?;
+                    // Below its picture once that has come.
+                    let after = if away { Duration::ZERO } else { turn(key.split_once(':').map_or(key, |k| k.1)) + motion.popover() };
+                    fade(&d.visual, from, to, time, if fresh { after } else { Duration::ZERO })?;
                 }
             }
             let Some((_, p)) = &l.pic else { continue };
-            let big = l.sprite.r;
+            let (big, after) = (l.sprite.r, turn(key));
             let (x, y, size, seen) = small.get(key).map_or((0.0, 0.0, 0.3, 0.0), |(s, seen)| ((s.cx() - big.cx()) * cx.scale, (s.bottom() - big.bottom()) * cx.scale, s.w / big.w, *seen));
             for (name, there) in [(h!("Offset.X"), x), (h!("Offset.Y"), y)] {
                 let (from, to) = way(there, 0.0);
-                // A long way: a swing at its end would throw it past its place.
-                go(&p.visual, name, from, to, cx.motion.sink(), Duration::ZERO)?;
+                go(&p.visual, name, from, to, motion.dart(), after)?;
             }
             let (from, to) = way(size, 1.0);
-            scale(&p.visual, from, to, on, Duration::ZERO)?;
+            scale(&p.visual, from, to, if away { motion.dart() } else { motion.emerge(0.2) }, after)?;
             let (from, to) = way(seen, 1.0);
-            fade(&p.visual, from, to, time, Duration::ZERO)?;
+            fade(&p.visual, from, to, time, after)?;
         }
-        Ok(())
+        Ok(motion.turn(order.len().saturating_sub(1), order.len()) + motion.landed())
     }
     /// The mark lies on its side while Start is open.
     pub fn turn(&mut self, cx: &Cx, on: bool) -> Result<()> {

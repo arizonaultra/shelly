@@ -208,9 +208,17 @@ impl Motion {
     pub fn sink(&self) -> Option<Spring> {
         self.spring(24.0, 1.0)
     }
-    /// How long what goes over the edge needs until it lies still.
-    pub fn sunk(&self) -> Duration {
-        self.time(360.0)
+    /// Straight to its place, and fast.
+    pub fn dart(&self) -> Option<Spring> {
+        self.spring(31.0, 1.0)
+    }
+    /// When number `n` of `all` things sets out that dart off one after another.
+    pub fn turn(&self, n: usize, all: usize) -> Duration {
+        self.time((n as f32 * 24.0).min(n as f32 * 190.0 / all.saturating_sub(1).max(1) as f32))
+    }
+    /// How long the last one of them needs to lie still once it has set out.
+    pub fn landed(&self) -> Duration {
+        self.time(310.0)
     }
     /// When the wave that starts at the pointer gets `far` away from it.
     pub fn wave(&self, far: f32) -> Duration {

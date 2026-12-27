@@ -246,6 +246,13 @@ fn rows(l: &mut List, p: Page) {
                 tr("Touch the edge of the screen to bring it back"),
                 picks!(cfg.bar.hide, bar.hide; tr("Never") => Hide::Never, tr("When in the way") => Hide::Covered, tr("Always") => Hide::Always),
             );
+            if cfg.bar.shape == Shape::Mac && cfg.bar.edge == Edge::Bottom && cfg.bar.hide != Hide::Never {
+                l.pick(
+                    tr("How the dock comes"),
+                    tr("What the small icons on the bar do"),
+                    picks!(cfg.bar.arrive, bar.arrive; tr("Icons fly one by one") => Arrive::Fly, tr("From below") => Arrive::Drop),
+                );
+            }
             if cfg.bar.hide == Hide::Never || cfg.bar.shape == Shape::Mac {
                 l.toggle(tr("Keep space for the bar"), tr("Maximised windows do not go under it"), cfg.bar.reserve_space, |c| c.bar.reserve_space ^= true);
             }

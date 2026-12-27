@@ -26,6 +26,11 @@ choice!(
     Hide { Never, Covered, Always }
 );
 choice!(
+    /// How the dock takes over from the small apps on the bar: they fly into it one after another, or
+    /// they drop away and it comes from below.
+    Arrive { Fly, Drop }
+);
+choice!(
     /// Which limit of an account stands for all of them.
     Number { Fullest, Session, Week }
 );
@@ -197,6 +202,7 @@ pub struct Bar {
     /// Only while the bar never hides.
     pub reserve_space: bool,
     pub magnify: bool,
+    pub arrive: Arrive,
     pub labels: bool,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
@@ -328,6 +334,7 @@ impl Default for Bar {
             hide: Hide::Never,
             reserve_space: true,
             magnify: true,
+            arrive: Arrive::Fly,
             labels: true,
             pins: None,
             hidden_apps: vec![],

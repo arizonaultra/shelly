@@ -9,7 +9,7 @@ use crate::win;
 use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, Glass, GlassStyle, Layer, Shape, Thumbs};
-use smooth_core::config::{Edge, Island};
+use smooth_core::config::{Arrive, Edge, Island};
 use smooth_core::{rect, Rect};
 use smooth_motion::Motion;
 use smooth_platform::taskbar::Strip;
@@ -777,6 +777,12 @@ impl Overlay {
         let (first, last) = list.iter().map(|l| far(l.1.rect)).fold((f32::MAX, 0.0f32), |a, f| (a.0.min(f), a.1.max(f)));
         let mut longest = Duration::ZERO;
         for (i, s, c, on) in list {
+            if i == Island::Tasks {
+                // Out of the way at once, straight down.
+                let below = Away { x: 0.0, y: (s.rect.h + 8.0) * self.scale, scale: 1.0 };
+                let _ = if on { c.enter(below, motion.dart(), motion.wave(200.0), motion.content_out()) } else { c.leave(below, motion.dart(), Duration::ZERO, motion.popover()) };
+                continue;
+            }
             let f = far(s.rect);
             // Gathered under the pointer, from where they spread out.
             let pull = if self.alone { 0.0 } else { ((x - s.rect.cx()) * 0.24).clamp(-150.0, 150.0) * self.scale };
@@ -815,7 +821,7 @@ impl Overlay {
         }
         let _ = self.bare(st, motion, None);
         // Between a dock and the bar below it the apps go from one to the other.
-        let fold = was == Side::Here && side == Side::Here && self.island(Island::Tasks).is_some();
+        let fold = was == Side::Here && side == Side::Here && st.cfg.bar.arrive == Arrive::Fly && self.island(Island::Tasks).is_some();
         if fold {
             let _ = self.fold(st, motion);
         } else if self.shows(Island::Apps) && !seen.contains(&Island::Apps) {
@@ -844,28 +850,36 @@ impl Overlay {
         let (Some((dock, big)), Some((row, little))) = (find(Island::Apps), find(Island::Tasks)) else { return Ok(()) };
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         let small = row.page.out.sprites.iter().map(|s| (s.key.clone(), (s.r.offset(row.rect.x - dock.rect.x, row.rect.y - dock.rect.y), s.draw.seen()))).collect();
+        let open = Shape { rect: px(dock.rect, self.scale), radius: views::radius(&dock.what, dock.rect.h) * self.scale };
+        let r = open.rect;
+        let (w, h) = (r.h, (r.h * 0.4).round());
+        let closed = Shape { rect: rect(r.cx() - w / 2.0, r.bottom() - h, w, h), radius: open.radius };
         if self.docked {
-            dock.glass.veil(true, motion.popover())?;
-            dock.page.fold(&cx, &small, true, false)?;
+            let landed = dock.page.fold(&cx, &small, true, false)?;
+            dock.glass.veil(true, false, Duration::ZERO, motion.popover() + motion.content_out())?;
+            dock.glass.move_to(closed, motion.retreat())?;
             // The small ones take over once the large ones are as small and lie still.
-            little.appear(motion.sunk(), motion.content_out())?;
-            big.leave(Away { x: 0.0, y: 0.0, scale: 1.0 }, None, motion.sunk(), motion.content_out())
+            little.appear(landed, motion.content_out())?;
+            big.leave(Away { x: 0.0, y: 0.0, scale: 1.0 }, None, landed, motion.content_out())
         } else {
             little.stow()?;
             let fresh = big.stand()?;
+            // The tray opens to both sides while they fly in.
             if fresh {
-                dock.glass.veil(true, Duration::ZERO)?;
+                dock.glass.move_to(closed, None)?;
             }
-            dock.glass.veil(false, motion.content_in())?;
-            dock.page.fold(&cx, &small, false, fresh)
+            dock.glass.move_to(open, motion.emerge(0.0))?;
+            dock.glass.veil(false, fresh, motion.content_in(), motion.content_in())?;
+            dock.page.fold(&cx, &small, false, fresh).map(|_| ())
         }
     }
     /// Everything in the dock where it belongs, for when it comes as a whole.
     fn unfold(&self, st: &State, motion: Motion) -> Result<()> {
         let Some(dock) = self.surface(Slot::Bar(Island::Apps)) else { return Ok(()) };
         let cx = Cx { gfx: &self.gfx, st, motion: Motion { reduced: true, ..motion }, ctx: self.ctx, scale: self.scale, lens: &self.lens };
-        dock.glass.veil(false, Duration::ZERO)?;
-        dock.page.fold(&cx, &Default::default(), false, false)
+        dock.glass.move_to(Shape { rect: px(dock.rect, self.scale), radius: views::radius(&dock.what, dock.rect.h) * self.scale }, None)?;
+        dock.glass.veil(false, false, Duration::ZERO, Duration::ZERO)?;
+        dock.page.fold(&cx, &Default::default(), false, false).map(|_| ())
     }
     /// Whether a point is on the small apps, or below them.
     pub fn on_tasks(&self, x: f32, y: f32) -> bool {
