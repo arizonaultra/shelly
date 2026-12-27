@@ -11,7 +11,24 @@ pub fn read_labels() -> Labels {
 }
 
 impl App {
+    pub(super) fn only_reading(&mut self) {
+        self.say(t("Archives can only be read here. Unpack it to change something", "Архив здесь только для чтения. Чтобы менять, распакуй его"));
+    }
     pub(super) fn op(&mut self, op: Op) {
+        let v: Vec<&String> = match &op {
+            Op::Delete(v, _) | Op::Zip(v, _) => v.iter().collect(),
+            Op::Rename(v) => v.iter().map(|x| &x.0).collect(),
+            Op::NewFolder(d, _) | Op::NewFile(d, _) | Op::Tree(d, ..) => {
+                if smooth_platform::zip::inside(d).is_some() {
+                    return self.only_reading();
+                }
+                vec![]
+            }
+            _ => vec![],
+        };
+        if v.into_iter().any(|p| packed(p)) {
+            return self.only_reading();
+        }
         self.m.redo.clear();
         self.start(op, Again::New);
     }
@@ -19,7 +36,7 @@ impl App {
         self.m.busy += 1;
         self.m.note = None;
         // A file that plays cannot be moved.
-        if !matches!(op, Op::Copy(..) | Op::Zip(..) | Op::Put { cut: false, .. } | Op::Tree(..)) {
+        if !matches!(op, Op::Copy(..) | Op::Zip(..) | Op::Unpack(..) | Op::Images(..) | Op::Put { cut: false, .. } | Op::Tree(..)) {
             self.stop_film();
         }
         let gauge = Arc::new(Gauge::new(self.m.saved.verify));
@@ -183,6 +200,47 @@ impl App {
         let lines = lines.collect();
         self.menu(lines, vec![]);
     }
+    /// How files are put in groups.
+    pub(super) fn group_menu(&mut self) {
+        let now = self.m.tab().group;
+        let mut v: Vec<_> = [Group::None, Group::Date, Group::Kind, Group::Label].map(|g| (Line { on: now == g, ..Line::new(Cmd::Group(g).name()) }, Act::Do(Cmd::Group(g)))).into();
+        v.push((Line::new(""), Act::None));
+        v.push((Line::new(Cmd::Usual.name()), Act::Do(Cmd::Usual)));
+        self.menu(v, vec![]);
+    }
+    /// The list looks another way now, and this folder keeps it.
+    pub(super) fn reshaped(&mut self) {
+        self.m.rebuild_all();
+        self.m.keep_shape();
+        self.save();
+        let tab = self.m.tab();
+        if let Some(i) = tab.index(&tab.focus) {
+            self.m.reveal(i);
+        }
+        self.all();
+    }
+    /// Choose some rows; with Ctrl they are added.
+    pub(super) fn choose(&mut self, v: Vec<String>, add: bool) {
+        let tab = self.m.tab_mut();
+        if !add {
+            tab.sel.clear();
+        }
+        tab.focus = v.first().cloned();
+        tab.anchor = tab.focus.clone();
+        tab.sel.extend(v);
+        self.lists();
+    }
+    /// The next one above or below in a list of pictures, where the lines of a group may be of any length.
+    pub(super) fn beside(&self, down: bool) -> Option<usize> {
+        let b = self.m.body(self.m.active)?;
+        let tab = self.m.tab();
+        let i = tab.index(&tab.focus)?;
+        let r = |k| view::place(&self.m, tab, k, b.w);
+        let (x, y) = (r(i).x, r(i).y);
+        let far = |k: usize| (r(k).x - x).abs();
+        let row = if down { (i + 1..tab.rows.len()).find(|k| r(*k).y > y + 1.0) } else { (0..i).rev().find(|k| r(*k).y < y - 1.0) }.map(|k| r(k).y)?;
+        (0..tab.rows.len()).filter(|k| (r(*k).y - row).abs() < 1.0).min_by(|a, b| far(*a).total_cmp(&far(*b)))
+    }
     pub(super) fn label_menu(&mut self) {
         let now = self.m.tab().label;
         let mut v = vec![(Line { on: now == 0, ..Line::new(t("All files", "Все файлы")) }, Act::Labelled(0))];
@@ -198,9 +256,25 @@ impl App {
         if self.m.comparing.is_some() || self.m.diff.is_some() {
             return self.uncompare();
         }
+        self.sync_next = false;
+        self.compare_now();
+    }
+    pub(super) fn sync(&mut self) {
+        if self.m.diff.is_some() {
+            return self.dialog(Some(Dialog::Sync { way: Default::default(), exact: false }));
+        }
+        self.sync_next = true;
+        if self.m.comparing.is_none() {
+            self.compare_now();
+        }
+    }
+    fn compare_now(&mut self) {
         let v: Vec<String> = self.m.panes.iter().map(|p| p.tab()).filter(|t| t.found.is_none()).map(|t| t.path.clone()).collect();
         match v.as_slice() {
             [a, b] if self.m.saved.dual && !a.is_empty() && !b.is_empty() => {
+                if v.iter().any(|p| smooth_platform::zip::inside(p).is_some()) {
+                    return self.only_reading();
+                }
                 if within(a, b) || within(b, a) {
                     return self.say(t("One of these folders is inside the other", "Одна из этих папок лежит внутри другой"));
                 }
@@ -220,7 +294,12 @@ impl App {
         }
         self.m.comparing = None;
         match r {
-            Ok(d) => self.m.diff = Some(d),
+            Ok(d) => {
+                self.m.diff = Some(d);
+                if std::mem::take(&mut self.sync_next) && self.m.dialog.is_none() && self.m.edit.is_none() {
+                    self.sync();
+                }
+            }
             Err(e) => {
                 self.m.diff = None;
                 self.say(e);
@@ -249,6 +328,105 @@ impl App {
         p.tabs[k].found = Some(Found { kind, ..Found::new(token) });
         self.m.rebuild(n, k);
         self.all();
+    }
+    /// All files below this folder, or the folder again.
+    pub(super) fn flat(&mut self) {
+        let n = self.m.active;
+        let path = self.m.tab().path.clone();
+        if path.is_empty() {
+            return self.say(t("Open a disk or a folder first", "Сначала открой диск или папку"));
+        }
+        let on = self.m.tab().found.as_ref().is_some_and(|f| f.kind == Kind::Flat);
+        self.go(n, &path, false);
+        if on {
+            return;
+        }
+        let token = self.works.search(path, String::new(), self.m.saved.hidden);
+        self.m.tab_mut().found = Some(Found { kind: Kind::Flat, ..Found::new(token) });
+        self.m.rebuild_all();
+        self.all();
+    }
+    /// Files may have come or gone since they were put in one list.
+    pub(super) fn flat_again(&mut self) {
+        if self.m.busy > 0 || self.m.tab().found.as_ref().is_none_or(|f| f.kind != Kind::Flat) {
+            return;
+        }
+        let token = self.works.search(self.m.tab().path.clone(), String::new(), self.m.saved.hidden);
+        if let Some(f) = &mut self.m.tab_mut().found {
+            (f.token, f.next, f.running) = (token, Some(vec![]), true);
+        }
+    }
+    /// Which of the pairs the two lists show.
+    pub(super) fn paired(&self) -> Option<usize> {
+        let [a, b] = [0, 1].map(|n| &self.m.panes[n].tab().path);
+        self.m.saved.pairs.iter().position(|p| p.beside(a).is_some_and(|x| x.eq_ignore_ascii_case(b)))
+    }
+    pub(super) fn pair(&mut self) {
+        let [a, b] = [0, 1].map(|n| self.m.panes[n].tab().path.clone());
+        if !self.m.saved.dual || a.is_empty() || b.is_empty() || a.eq_ignore_ascii_case(&b) {
+            return self.say(t("Open two folders side by side first (F6)", "Сначала открой две папки рядом (F6)"));
+        }
+        if let Some(k) = self.paired() {
+            self.m.saved.pairs.remove(k);
+            self.say(t("They open on their own again", "Папки снова открываются отдельно"));
+        } else {
+            let p = Pair::of(&a, &b);
+            // One folder has one neighbour.
+            self.m.saved.pairs.retain(|x| !x.0.eq_ignore_ascii_case(&p.0));
+            self.say(format!("{} → {}", p.0, p.1));
+            self.m.saved.pairs.push(p);
+        }
+        self.save();
+    }
+    /// Something was pressed in a dialog.
+    pub(super) fn set(&mut self, c: Choice) {
+        let ru = self.m.ru;
+        match (&mut self.m.dialog, c) {
+            (Some(Dialog::Sync { way, .. }), Choice::Way(w)) => *way = w,
+            (Some(Dialog::Sync { exact, .. }), Choice::Exact) => *exact ^= true,
+            (Some(Dialog::Convert { make, .. }), Choice::Kind(k)) => make.kind = k,
+            (Some(Dialog::Convert { make, .. }), Choice::Longest(n)) => make.max = n,
+            (Some(Dialog::Convert { make, .. }), Choice::Quality(n)) => make.quality = n,
+            (Some(Dialog::Search { q }), Choice::Class(k)) => q.kind = k,
+            (Some(Dialog::Search { q }), Choice::Least(n)) => (q.min, q.max) = (n, 0),
+            (Some(Dialog::Search { q }), Choice::Days(d)) => q.days = d,
+            (Some(Dialog::Search { q }), Choice::Keep) => {
+                let s = q.text(ru);
+                if !s.is_empty() && !self.m.saved.searches.contains(&s) {
+                    self.m.saved.searches.push(s);
+                    self.save();
+                }
+            }
+            (Some(Dialog::Search { q }), Choice::Kept(k)) => {
+                let Some(s) = self.m.saved.searches.get(k) else { return };
+                *q = Query::parse(s);
+                let s = q.words.clone();
+                self.begin(Field::Words, &s);
+            }
+            (Some(Dialog::Search { .. }), Choice::Forget(k)) if k < self.m.saved.searches.len() => {
+                self.m.saved.searches.remove(k);
+                self.save();
+            }
+            (Some(Dialog::Rename { rule, .. }), Choice::Keep) => {
+                if *rule != Rule::default() && !self.m.saved.rules.contains(rule) {
+                    self.m.saved.rules.push(rule.clone());
+                    self.save();
+                }
+            }
+            (Some(Dialog::Rename { rule, .. }), Choice::Kept(k)) => {
+                let Some(r) = self.m.saved.rules.get(k) else { return };
+                *rule = r.clone();
+                let s = rule.find.clone();
+                self.begin(Field::Rule(0), &s);
+                self.m.renamed();
+            }
+            (Some(Dialog::Rename { .. }), Choice::Forget(k)) if k < self.m.saved.rules.len() => {
+                self.m.saved.rules.remove(k);
+                self.save();
+            }
+            _ => {}
+        }
+        self.touch(Part::Over);
     }
     /// All copies but the oldest of each.
     pub(super) fn extras(&mut self) {
@@ -390,7 +568,7 @@ impl App {
             let tab = self.m.panes[*n].tab();
             let e = &tab.rows.get(*i).filter(|r| tab.grid && is_film(&r.e.name))?.e;
             let b = self.m.body(*n)?;
-            let r = view::place(&self.m, true, *i, b.w).offset(b.x, 0.0).inset(6.0, 0.0);
+            let r = view::place(&self.m, tab, *i, b.w).offset(b.x, 0.0).inset(6.0, 0.0);
             Some((*n, e.path.clone(), (((x - r.x) / r.w).clamp(0.0, 0.999) * FRAMES as f32) as usize))
         });
         let Some((n, path, k)) = over else {

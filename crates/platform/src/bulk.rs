@@ -342,6 +342,71 @@ pub struct Diff {
     pub only: [Vec<Item>; 2],
     pub bytes: [u64; 2],
     pub changed: usize,
+    /// Files that are not the same: on the left, on the right.
+    pub pairs: Vec<(Entry, Entry)>,
+}
+/// Which way two folders are made alike.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Way {
+    #[default]
+    Right,
+    Left,
+    Both,
+}
+/// What there is to do for that.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sync {
+    pub fresh: usize,
+    /// Files in the place of others.
+    pub over: usize,
+    pub bytes: u64,
+    pub items: Vec<Item>,
+    /// What the other side does not have, for an exact copy.
+    pub gone: Vec<String>,
+    /// Differ, but nobody can say which one is right.
+    pub left: usize,
+}
+impl Diff {
+    /// The newer file wins. `exact`: the side it goes to becomes the same as the other one, whatever it takes.
+    pub fn sync(&self, way: Way, exact: bool) -> Sync {
+        let exact = exact && way != Way::Both;
+        let sides: &[usize] = match way {
+            Way::Right => &[0],
+            Way::Left => &[1],
+            Way::Both => &[0, 1],
+        };
+        let mut s = Sync::default();
+        for n in sides {
+            s.items.extend(self.only[*n].iter().cloned());
+            s.bytes += self.bytes[*n];
+        }
+        s.fresh = s.items.len();
+        for (a, b) in &self.pairs {
+            // Some disks keep only every second second.
+            let newer = match a.modified - b.modified {
+                d if d > 2 => Some(0),
+                d if d < -2 => Some(1),
+                _ => None,
+            };
+            let from = match newer {
+                _ if exact => Some(sides[0]),
+                Some(n) if sides.contains(&n) => Some(n),
+                _ => None,
+            };
+            match from.map(|n| if n == 0 { (a, b) } else { (b, a) }) {
+                Some((x, y)) => {
+                    s.items.push(Item { from: x.path.clone(), dir: parent(&y.path), name: None });
+                    s.bytes += x.size;
+                    s.over += 1;
+                }
+                None => s.left += 1,
+            }
+        }
+        if exact {
+            s.gone = self.only[1 - sides[0]].iter().map(|i| i.from.clone()).collect();
+        }
+        s
+    }
 }
 /// What Windows keeps for itself in every folder.
 fn chaff(n: &str) -> bool {
@@ -383,6 +448,9 @@ fn pair(a: &str, b: &str, hidden: bool, stop: &dyn Fn() -> bool, d: &mut Diff) -
             equal = false;
             if mark == Mark::Differs && n == 0 {
                 d.changed += 1;
+                if let Some(o) = there.get(&e.name.to_lowercase()).filter(|o| !o.folder && !e.folder) {
+                    d.pairs.push((e.clone(), (*o).clone()));
+                }
             }
             d.marks.insert(e.path.clone(), mark);
             if let Some(o) = there.get(&e.name.to_lowercase()) {
@@ -709,6 +777,19 @@ mod tests {
         assert_eq!((x.only[0].len(), x.only[1].len(), x.changed, x.bytes), (2, 1, 1, [7, 5]));
         assert!(x.only[0].contains(&Item { from: join(&a, "in\\left.txt"), dir: join(&b, "in"), name: None }));
         assert!(compare(&a, &join(&d, "nowhere"), false, &|| false).is_err());
+        // The same moment, another size: only an exact copy may decide.
+        let s = x.sync(Way::Both, false);
+        assert_eq!((s.fresh, s.over, s.left, s.bytes, s.gone.len()), (3, 0, 1, 12, 0));
+        let mut y = x.clone();
+        y.pairs[0].1.modified += 60;
+        assert_eq!((y.sync(Way::Right, false).over, y.sync(Way::Left, false).over, y.sync(Way::Both, false).over), (0, 1, 1));
+        let s = x.sync(Way::Right, true);
+        assert_eq!((s.items.len(), s.over, s.left, s.gone.clone()), (3, 1, 0, vec![join(&b, "in\\right.txt")]));
+        unsafe { OleInitialize(None).unwrap() };
+        let g = std::sync::Arc::new(Gauge::default());
+        assert_eq!(run(&Op::Put { cut: false, items: s.items, over: true, swept: vec![] }, 0, &g).error, None);
+        assert_eq!(run(&Op::Delete(s.gone, false), 0, &g).error, None);
+        assert_eq!(compare(&a, &b, false, &|| false).unwrap().marks.len(), 0);
         std::fs::remove_dir_all(&d).unwrap();
     }
     #[test]

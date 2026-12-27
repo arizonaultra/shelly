@@ -22,6 +22,8 @@ pub enum Key {
     Clips,
     /// Win and the key below Esc (VK_OEM_3, ` or Ё): the small player. Windows leaves it free.
     Player,
+    /// Win+E: the file manager.
+    Files,
     /// Win+Alt+1…9, counted from 0: windows go where they were; with Ctrl instead of Alt that is written down.
     Layout(usize, bool),
     /// Alt+Tab pressed; true goes backwards.
@@ -40,6 +42,7 @@ pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
 pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
 pub static PLAYER: AtomicBool = AtomicBool::new(false);
+pub static FILES: AtomicBool = AtomicBool::new(false);
 pub static LAYOUTS: AtomicBool = AtomicBool::new(false);
 /// Set by the shell while the window switcher is open.
 pub static SWITCHING: AtomicBool = AtomicBool::new(false);
@@ -86,6 +89,7 @@ struct On {
     volume: bool,
     clips: bool,
     player: bool,
+    files: bool,
     layouts: bool,
     switching: bool,
 }
@@ -207,6 +211,7 @@ impl Machine {
                 let k = match vk {
                     0x56 if on.clips && !self.shift => Some(Key::Clips),
                     0xC0 if on.player && !self.shift => Some(Key::Player),
+                    0x45 if on.files && !self.shift => Some(Key::Files),
                     _ if !on.win => None,
                     0x31..=0x39 => Some(Key::App(vk as usize - 0x31, self.shift)),
                     0x41 if !self.shift => Some(Key::Quick),
@@ -267,6 +272,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     volume: VOLUME.load(Relaxed),
                     clips: CLIPS.load(Relaxed),
                     player: PLAYER.load(Relaxed),
+                    files: FILES.load(Relaxed),
                     layouts: LAYOUTS.load(Relaxed),
                     switching: SWITCHING.load(Relaxed),
                 };
@@ -347,7 +353,7 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, player: true, layouts: true, switching: false };
+    const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, player: true, files: false, layouts: true, switching: false };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on)).collect()
     }
@@ -410,6 +416,16 @@ mod tests {
         assert_eq!(v[3], Verdict::default());
     }
     #[test]
+    fn the_file_manager() {
+        let press = [(LWIN, true), (0x45, true), (0x45, false), (LWIN, false)];
+        for on in [On { files: true, ..ALL }, On { files: true, win: false, ..ALL }] {
+            let v = run(&mut Machine::default(), &on, &press);
+            assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::Files) });
+            assert_eq!((v[2].swallow, v[3].key), (true, None));
+        }
+        assert!(run(&mut Machine::default(), &On { files: true, ..ALL }, &press[1..3]).iter().all(|v| *v == Verdict::default()));
+    }
+    #[test]
     fn the_small_player() {
         const TICK: u16 = 0xC0;
         let press = [(LWIN, true), (TICK, true), (TICK, true), (TICK, false), (LWIN, false)];
@@ -460,7 +476,7 @@ mod tests {
     }
     #[test]
     fn everything_off_changes_nothing() {
-        let off = On { win: false, alt_tab: false, volume: false, clips: false, player: false, layouts: false, switching: false };
+        let off = On { win: false, alt_tab: false, volume: false, clips: false, player: false, files: false, layouts: false, switching: false };
         let v = run(&mut Machine::default(), &off, &[(LWIN, true), (0x31, true), (0x56, true), (LWIN, false), (ALT, true), (TAB, true), (ALT, false), (VK_VOLUME_UP.0, true)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
     }

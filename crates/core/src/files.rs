@@ -1,5 +1,7 @@
 //! The file manager without Windows: paths, order, the rows of a list, names given to many files
 //! at once, and what is kept between two starts.
+use crate::groups::Group;
+use crate::query::Query;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -230,6 +232,8 @@ pub struct Want<'a> {
     pub facts: &'a Facts,
     /// What else a file has to be to stay in the list.
     pub only: Option<&'a dyn Fn(&Entry) -> bool>,
+    /// Local seconds since 1970, for conditions about dates.
+    pub now: i64,
 }
 /// What was found out about files beyond what their folder says.
 #[derive(Clone, Debug, Default)]
@@ -343,10 +347,10 @@ pub fn order(v: &mut [Rc<Entry>], sort: Sort, facts: &Facts) {
 /// The list of a folder, with the folders that were opened inside it.
 pub fn rows(root: &str, w: &Want) -> Vec<Row> {
     let mut out = vec![];
-    add(root, 0, w, &mut out);
+    add(root, 0, w, &Query::parse(w.filter), &mut out);
     out
 }
-fn add(dir: &str, depth: usize, w: &Want, out: &mut Vec<Row>) {
+fn add(dir: &str, depth: usize, w: &Want, q: &Query, out: &mut Vec<Row>) {
     let Some(d) = w.dirs.get(dir) else { return };
     let mut v: Vec<_> = d.items.iter().filter(|e| w.hidden || !e.hidden).cloned().collect();
     if !dir.is_empty() {
@@ -355,11 +359,11 @@ fn add(dir: &str, depth: usize, w: &Want, out: &mut Vec<Row>) {
     for e in v {
         let open = e.folder && w.open.contains(&e.path);
         let at = out.len();
-        let fits = (w.filter.is_empty() || matches(&e.name, w.filter)) && w.only.is_none_or(|f| f(&e));
+        let fits = q.fits(&e, w.now) && w.only.is_none_or(|f| f(&e));
         let path = e.path.clone();
         out.push(Row { e, depth, open });
         if open && depth < 40 {
-            add(&path, depth + 1, w, out);
+            add(&path, depth + 1, w, q, out);
         }
         // A folder that does not fit stays for the sake of what is in it.
         if !fits && out.len() == at + 1 {
@@ -368,7 +372,7 @@ fn add(dir: &str, depth: usize, w: &Want, out: &mut Vec<Row>) {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum Case {
     #[default]
     Keep,
@@ -376,7 +380,8 @@ pub enum Case {
     Upper,
 }
 /// New names for many files.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Rule {
     pub find: String,
     pub with: String,
@@ -456,13 +461,8 @@ pub fn size_text(n: u64, ru: bool) -> String {
     let s = if i == 0 || v >= 99.95 { format!("{v:.0}") } else { format!("{v:.1}") };
     format!("{} {}", if ru { s.replace('.', ",") } else { s }, if ru { RU[i] } else { EN[i] })
 }
-/// `26.12.2026 14:05`.
-pub fn date_text(secs: i64) -> String {
-    if secs <= 0 {
-        return String::new();
-    }
-    let (days, rest) = (secs.div_euclid(86400), secs.rem_euclid(86400));
-    // Days to a date, after Howard Hinnant.
+/// Days since 1970 to year, month and day, after Howard Hinnant.
+pub fn civil(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -470,7 +470,15 @@ pub fn date_text(secs: i64) -> String {
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
     let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
-    let y = yoe + era * 400 + (m <= 2) as i64;
+    (yoe + era * 400 + (m <= 2) as i64, m, d)
+}
+/// `26.12.2026 14:05`.
+pub fn date_text(secs: i64) -> String {
+    if secs <= 0 {
+        return String::new();
+    }
+    let (days, rest) = (secs.div_euclid(86400), secs.rem_euclid(86400));
+    let (y, m, d) = civil(days);
     format!("{d:02}.{m:02}.{y} {:02}:{:02}", rest / 3600, rest / 60 % 60)
 }
 
@@ -519,6 +527,42 @@ pub struct SavedTab {
     pub path: String,
     pub sort: Sort,
     pub grid: bool,
+    #[serde(skip_serializing_if = "is_none")]
+    pub group: Group,
+    /// Cannot be closed by accident.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+}
+fn is_none(g: &Group) -> bool {
+    *g == Group::None
+}
+/// How a list is shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Shape {
+    pub sort: Sort,
+    pub grid: bool,
+    pub group: Group,
+}
+/// Two folders that open side by side. With a slash in them they are these two; otherwise any two
+/// of these names in the same folder.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Pair(pub String, pub String);
+impl Pair {
+    pub fn of(a: &str, b: &str) -> Pair {
+        if parent(a).eq_ignore_ascii_case(&parent(b)) && !parent(a).is_empty() {
+            Pair(name_of(a).into(), name_of(b).into())
+        } else {
+            Pair(a.into(), b.into())
+        }
+    }
+    /// What belongs beside this folder.
+    pub fn beside(&self, p: &str) -> Option<String> {
+        if self.0.contains('\\') {
+            return self.0.eq_ignore_ascii_case(p).then(|| self.1.clone());
+        }
+        (!parent(p).is_empty() && name_of(p).to_lowercase() == self.0.to_lowercase()).then(|| join(&parent(p), &self.1))
+    }
 }
 /// What folders and drives look like.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -555,6 +599,17 @@ pub struct Saved {
     /// Compare every copy with its original.
     pub verify: bool,
     pub templates: Vec<Template>,
+    /// How folders are shown, by their paths in small letters, the last changed one at the end.
+    pub shapes: Vec<(String, Shape)>,
+    /// How all the others are.
+    pub usual: Shape,
+    pub pairs: Vec<Pair>,
+    /// Searches with their conditions, as they are typed.
+    pub searches: Vec<String>,
+    /// Rules for renaming that were kept.
+    pub rules: Vec<Rule>,
+    /// Folders that stand on top of the tree.
+    pub pins: Vec<String>,
     /// Folders seen lately, the last one first.
     pub recent: Vec<String>,
     pub tabs: [Vec<SavedTab>; 2],
@@ -581,6 +636,12 @@ impl Default for Saved {
             films: true,
             verify: false,
             templates: vec![Template { name: "Video".into(), folders: ["SOURCE", "RENDER", "PROJECT"].map(String::from).into() }],
+            shapes: vec![],
+            usual: Shape::default(),
+            pairs: vec![],
+            searches: vec![],
+            rules: vec![],
+            pins: vec![],
             recent: vec![],
             tabs: Default::default(),
             active: [0; 2],
@@ -632,13 +693,21 @@ mod tests {
         d.insert(r"C:\b".into(), Dir { items: vec![e(r"C:\b\in.txt", false, 1)], error: None });
         let (mut open, facts) = (HashSet::new(), Facts::default());
         let names = |open: &HashSet<String>, filter: &str, sort| {
-            rows("C:\\", &Want { dirs: &d, open, sort, filter, hidden: false, facts: &facts, only: None }).iter().map(|r| format!("{}{}", "-".repeat(r.depth), r.e.name)).collect::<Vec<_>>()
+            rows("C:\\", &Want { dirs: &d, open, sort, filter, hidden: false, facts: &facts, only: None, now: 0 }).iter().map(|r| format!("{}{}", "-".repeat(r.depth), r.e.name)).collect::<Vec<_>>()
         };
         assert_eq!(names(&open, "", Sort::default()), ["b", "a.txt", "z.txt"]);
         assert_eq!(names(&open, "", Sort { col: Col::Size, down: true }), ["b", "a.txt", "z.txt"]);
         open.insert(r"C:\b".into());
         assert_eq!(names(&open, "", Sort { col: Col::Name, down: true }), ["b", "-in.txt", "z.txt", "a.txt"]);
         assert_eq!(names(&open, "in", Sort::default()), ["b", "-in.txt"]);
+    }
+    #[test]
+    fn pairs() {
+        let p = Pair::of(r"F:\W\A\SOURCE", r"F:\W\A\RENDER");
+        assert_eq!(p.beside(r"D:\B\source").as_deref(), Some(r"D:\B\RENDER"));
+        assert_eq!(p.beside(r"D:\B\RENDER"), None);
+        let p = Pair::of(r"F:\W", r"D:\Backup\W");
+        assert_eq!((p.beside(r"f:\w").as_deref(), p.beside(r"C:\W")), (Some(r"D:\Backup\W"), None));
     }
     #[test]
     fn many_names() {

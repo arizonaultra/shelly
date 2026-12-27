@@ -11,6 +11,8 @@ pub const GAP: f32 = 8.0;
 /// How strong the colour of a label is on its line.
 const LABEL: f32 = 0.28;
 pub const ROW: f32 = 28.0;
+/// The heading of a group.
+pub const GROUP: f32 = 32.0;
 const TABS: f32 = 36.0;
 const PATH: f32 = 34.0;
 /// So many new folders are seen at once.
@@ -29,6 +31,23 @@ pub enum Part {
 }
 pub const PARTS: [Part; 6] = [Part::Top, Part::Tree, Part::Pane(0), Part::Pane(1), Part::View, Part::Over];
 
+fn tree_width(m: &Model) -> f32 {
+    m.saved.tree_width.clamp(140.0, m.w * 0.4)
+}
+fn view_width(m: &Model) -> f32 {
+    m.saved.view_width.clamp(200.0, m.w * 0.5)
+}
+/// What is drawn of a part that is still sliding: all of it, of which only a piece is seen.
+pub fn whole(m: &Model, part: Part, r: Rect) -> Rect {
+    let least = match part {
+        _ if !m.ease.sliding() => 0.0,
+        Part::Tree => tree_width(m),
+        Part::View => view_width(m),
+        Part::Pane(_) => 240.0,
+        _ => 0.0,
+    };
+    rect(r.x, r.y, r.w.max(least), r.h)
+}
 pub fn part_rect(m: &Model, part: Part) -> Option<Rect> {
     let all = rect(0.0, 0.0, m.w, m.h);
     let mut r = all;
@@ -36,19 +55,24 @@ pub fn part_rect(m: &Model, part: Part) -> Option<Rect> {
     r = rect(r.x + GAP, r.y, (r.w - 2.0 * GAP).max(0.0), (r.h - GAP).max(0.0));
     // On a narrow window the lists come first.
     let s = &m.saved;
-    let tree = (s.tree && m.w > 620.0).then(|| {
-        let t = r.cut_left(s.tree_width.clamp(140.0, m.w * 0.4));
-        r.cut_left(GAP);
+    let there = |n, on| m.ease.share(n, on);
+    let share = there(0, s.tree);
+    let tree = (share > 0.0 && m.w > 620.0).then(|| {
+        let t = r.cut_left(tree_width(m) * share);
+        r.cut_left(GAP * share);
         t
     });
-    let view = (s.view && m.w > 900.0).then(|| {
-        let t = r.cut_right(s.view_width.clamp(200.0, m.w * 0.5));
-        r.cut_right(GAP);
+    let share = there(2, s.view);
+    let view = (share > 0.0 && m.w > 900.0).then(|| {
+        let t = r.cut_right(view_width(m) * share);
+        r.cut_right(GAP * share);
         t
     });
-    let two = s.dual.then(|| {
-        let a = r.cut_left(((r.w - GAP) * s.split.clamp(0.15, 0.85)).round());
-        r.cut_left(GAP);
+    let share = there(1, s.dual);
+    let two = (share > 0.0).then(|| {
+        let half = (r.w - GAP) * s.split.clamp(0.15, 0.85);
+        let a = r.cut_left((r.w + (half - r.w) * share).round());
+        r.cut_left(GAP * share);
         (a, r)
     });
     match part {
@@ -83,25 +107,76 @@ pub fn cells(m: &Model, w: f32) -> (usize, f32, f32) {
     let n = ((w - 16.0) / (c + 8.0)).floor().max(1.0);
     ((n as usize), (w - 16.0) / n, c * 0.72 + 34.0)
 }
-/// Where a row is, from the top of the list.
 /// The part of `r` below `y`.
 fn below(r: Rect, y: f32) -> Rect {
     let top = r.y.max(y);
     rect(r.x, top, r.w, (r.bottom() - top).max(0.0))
 }
-pub fn place(m: &Model, grid: bool, i: usize, w: f32) -> Rect {
-    if !grid {
-        return rect(6.0, i as f32 * ROW, w - 12.0, ROW);
+/// How many are in one line of a list, and how high that is.
+fn lines(m: &Model, tab: &Tab, w: f32) -> (usize, f32) {
+    if tab.grid {
+        let (n, _, ch) = cells(m, w);
+        (n, ch)
+    } else {
+        (1, ROW)
     }
-    let (n, cw, ch) = cells(m, w);
-    rect(8.0 + (i % n) as f32 * cw, (i / n) as f32 * ch, cw, ch).inset(3.0, 3.0)
 }
-pub fn total(m: &Model, grid: bool, count: usize, w: f32) -> f32 {
-    if !grid {
-        return count as f32 * ROW + 6.0;
+/// The runs of rows without a heading between them: from, to, and where the first one of them is.
+fn runs(m: &Model, tab: &Tab, w: f32) -> Vec<(usize, usize, f32)> {
+    let (per, high) = lines(m, tab, w);
+    if tab.heads.is_empty() {
+        return vec![(0, tab.rows.len(), 0.0)];
     }
-    let (n, _, ch) = cells(m, w);
-    count.div_ceil(n) as f32 * ch + 6.0
+    let mut y = 0.0;
+    let ends = tab.heads.iter().skip(1).map(|h| h.row).chain([tab.rows.len()]);
+    tab.heads
+        .iter()
+        .zip(ends)
+        .map(|(h, end)| {
+            let at = y + GROUP;
+            y = at + (end - h.row).div_ceil(per) as f32 * high;
+            (h.row, end, at)
+        })
+        .collect()
+}
+/// Where a row is, from the top of the list.
+pub fn place(m: &Model, tab: &Tab, i: usize, w: f32) -> Rect {
+    let (per, high) = lines(m, tab, w);
+    let (mut from, mut y) = (0, 0.0);
+    for h in tab.heads.iter().take_while(|h| h.row <= i) {
+        y += (h.row - from).div_ceil(per) as f32 * high + GROUP;
+        from = h.row;
+    }
+    let i = i - from;
+    if !tab.grid {
+        return rect(6.0, y + i as f32 * ROW, w - 12.0, ROW);
+    }
+    let cw = cells(m, w).1;
+    rect(8.0 + (i % per) as f32 * cw, y + (i / per) as f32 * high, cw, high).inset(3.0, 3.0)
+}
+pub fn total(m: &Model, tab: &Tab, w: f32) -> f32 {
+    let (per, high) = lines(m, tab, w);
+    runs(m, tab, w).last().map_or(0.0, |r| r.2 + (r.1 - r.0).div_ceil(per) as f32 * high) + 6.0
+}
+/// The rows that touch what lies between two heights.
+pub fn between(m: &Model, tab: &Tab, w: f32, top: f32, end: f32) -> (usize, usize) {
+    let (per, high) = lines(m, tab, w);
+    let mut out: Option<(usize, usize)> = None;
+    for (from, to, y) in runs(m, tab, w) {
+        let a = from + ((top - y) / high).floor().max(0.0) as usize * per;
+        let b = (from + ((end - y) / high).ceil().max(0.0) as usize * per).min(to);
+        if a < b {
+            out = Some((out.map_or(a, |o| o.0), b));
+        }
+    }
+    out.unwrap_or((0, 0))
+}
+/// The row at this height, or the nearest one.
+pub fn row_at(m: &Model, tab: &Tab, w: f32, y: f32) -> usize {
+    let (per, high) = lines(m, tab, w);
+    let v = runs(m, tab, w);
+    let Some(r) = v.iter().rev().find(|r| y >= r.2 - GROUP).or(v.first()) else { return 0 };
+    (r.0 + ((y - r.2) / high).max(0.0) as usize * per).min(r.1.saturating_sub(1))
 }
 /// Size, kind and date, from the right; the narrower the list, the fewer of them.
 pub fn columns(m: &Model, tab: &Tab, w: f32) -> Vec<(Col, f32)> {
@@ -163,9 +238,19 @@ impl Ink<'_, '_> {
         self.spots.push((r, h));
         over
     }
-    fn card(&self, w: f32, h: f32) {
+    /// The same, for what lights up softly: how bright it is.
+    pub fn lit(&mut self, r: Rect, h: Hit) -> f32 {
+        let over = self.m.hover.as_ref() == Some(&h);
+        let k = self.m.ease.glow(&h, over);
+        self.spots.push((r, h));
+        k
+    }
+    fn ground(&self) -> Color {
         let pal = &self.m.pal;
-        self.p.fill(rect(0.0, 0.0, w, h), 10.0, pal.card.alpha(pal.card.a * 0.75));
+        pal.card.alpha(pal.card.a * if pal.dark { 0.5 } else { 0.75 })
+    }
+    fn card(&self, w: f32, h: f32) {
+        self.p.fill(rect(0.0, 0.0, w, h), 10.0, self.ground());
     }
     /// A round-cornered button with a sign and maybe a word. Returns its width.
     #[allow(clippy::too_many_arguments)]
@@ -173,9 +258,9 @@ impl Ink<'_, '_> {
         let pal = self.m.pal;
         let tw = if word.is_empty() { 0.0 } else { self.p.measure(word, 12.5, 400) + 6.0 };
         let r = rect(x, y, 32.0 + tw + if tw > 0.0 { 6.0 } else { 0.0 }, h);
-        let over = self.spot(r, Hit::Do(cmd)) && able;
-        if over {
-            self.p.fill(r, 7.0, pal.track);
+        let lit = self.lit(r, Hit::Do(cmd));
+        if able {
+            self.p.fill(r, 7.0, pal.track.alpha(pal.track.a * lit));
         }
         let col = if able { pal.text } else { pal.faint.alpha(pal.faint.a * 0.6) };
         self.p.icon(glyph, rect(r.x, r.y, 32.0, h), 15.0, col);
@@ -186,9 +271,8 @@ impl Ink<'_, '_> {
     fn pane_switch(&mut self, x: f32, y: f32, h: f32, cmd: Cmd, on: bool) {
         let pal = self.m.pal;
         let r = rect(x, y, 32.0, h);
-        if self.spot(r, Hit::Do(cmd)) {
-            self.p.fill(r, 7.0, pal.track);
-        }
+        let lit = self.lit(r, Hit::Do(cmd));
+        self.p.fill(r, 7.0, pal.track.alpha(pal.track.a * lit));
         let col = if on { pal.text } else { pal.faint };
         let f = r.center(17.0, 13.0);
         self.p.stroke(f, 3.0, 1.2, col);
@@ -344,6 +428,19 @@ pub fn text_slide(sh: &smooth_compose::painter::Shared, t: &TextBox, w: f32) -> 
 pub fn text_at(sh: &smooth_compose::painter::Shared, t: &TextBox, x: f32) -> usize {
     sh.char_at(&t.text, FONT, 400, x)
 }
+/// Where in the whole list the files are that have what is being typed.
+fn ticks(i: &Ink, b: Rect, tab: &Tab, w: f32) {
+    let all = total(i.m, tab, w).max(b.h);
+    let mut last = -9.0;
+    for k in i.m.fitting() {
+        let y = b.y + place(i.m, tab, k, w).cy() / all * b.h;
+        // Hundreds of them in one place are one.
+        if y - last >= 1.5 {
+            i.p.fill(rect(b.right() - 9.0, y - 1.0, 8.0, 2.0), 1.0, i.mark());
+            last = y;
+        }
+    }
+}
 /// What is being typed to find a file, and how many have it.
 fn finder(i: &Ink, b: Rect) {
     let (m, pal) = (i.m, &i.m.pal);
@@ -387,6 +484,10 @@ pub fn draw(part: Part, m: &Model, p: &mut Painter, r: Rect) -> Vec<(Rect, Hit)>
         Part::Over => over(&mut i, r.w, r.h),
     }
     i.spots.into_iter().map(|(s, h)| (s.offset(r.x, r.y), h)).collect()
+}
+
+pub fn far(m: &Model, p: &mut Painter, w: f32, h: f32) {
+    panels::far(&mut Ink { p, m, spots: vec![] }, w, h);
 }
 
 fn top(i: &mut Ink, w: f32) {
@@ -438,10 +539,10 @@ fn top(i: &mut Ink, w: f32) {
     for (n, (g, c)) in [('\u{E921}', Hit::Minimize), (if m.maximized { '\u{E923}' } else { '\u{E922}' }, Hit::Maximize), ('\u{E8BB}', Hit::Close)].into_iter().enumerate() {
         let r = rect(w - 46.0 * (3 - n) as f32, 0.0, 46.0, 32.0);
         let close = c == Hit::Close;
-        let over = i.spot(r, c);
-        if over {
-            i.p.fill(r, 0.0, if close { smooth_core::color::rgb(0xc42b1c) } else { pal.track });
-        }
+        let over = m.hover.as_ref() == Some(&c);
+        let lit = i.lit(r, c);
+        let col = if close { rgb(0xc42b1c) } else { pal.track };
+        i.p.fill(r, 0.0, col.alpha(col.a * lit));
         i.p.icon(
             g,
             r,
@@ -464,9 +565,8 @@ fn top(i: &mut Ink, w: f32) {
         let fw = (i.p.measure(name, 12.5, 400) + 34.0).min(220.0);
         if x + fw > row.right() - 36.0 {
             let r = rect(row.right() - 32.0, row.y, 32.0, row.h);
-            if i.spot(r, Hit::MoreFavs(n)) {
-                i.p.fill(r, 7.0, pal.track);
-            }
+            let lit = i.lit(r, Hit::MoreFavs(n));
+            i.p.fill(r, 7.0, pal.track.alpha(pal.track.a * lit));
             i.p.icon('\u{E712}', r, 13.0, pal.dim);
             break;
         }
@@ -478,18 +578,8 @@ fn top(i: &mut Ink, w: f32) {
             continue;
         }
         let here = f.set.is_none() && f.path.eq_ignore_ascii_case(&tab.path);
-        let over = i.spot(r, Hit::Fav(n));
-        i.p.fill(
-            r,
-            7.0,
-            if m.drop == Some(Hit::Fav(n)) {
-                pal.accent.alpha(0.4)
-            } else if over || here {
-                pal.track
-            } else {
-                pal.card
-            },
-        );
+        let lit = i.lit(r, Hit::Fav(n));
+        i.p.fill(r, 7.0, if m.drop == Some(Hit::Fav(n)) { pal.accent.alpha(0.4) } else { pal.card.mix(pal.track, if here { 1.0 } else { lit }) });
         let ic = rect(r.x + 7.0, r.y, 16.0, r.h).center(16.0, 15.0);
         if f.path.is_empty() {
             i.computer(ic, 0.9);
@@ -530,10 +620,10 @@ fn tree(i: &mut Ink, w: f32, h: f32) {
             continue;
         }
         let a = rect(4.0, y, w - 8.0, ROW);
-        let over = i.spot(below(a, hide), Hit::Tree(n));
+        let lit = i.lit(below(a, hide), Hit::Tree(n));
         let on = r.path.eq_ignore_ascii_case(here);
         let to = m.drop == Some(Hit::Tree(n));
-        if on || over || to {
+        if on || lit > 0.0 || to {
             i.p.fill(
                 a.inset(0.0, 1.0),
                 6.0,
@@ -542,7 +632,7 @@ fn tree(i: &mut Ink, w: f32, h: f32) {
                 } else if on {
                     pal.accent.alpha(0.24)
                 } else {
-                    pal.glow
+                    pal.glow.alpha(pal.glow.a * lit)
                 },
             );
         }
@@ -560,7 +650,11 @@ fn tree(i: &mut Ink, w: f32, h: f32) {
         } else {
             i.folder(ic, 1.0, if r.hidden { 0.5 } else { 1.0 });
         }
-        i.text(&r.name, rect(x + 43.0, y, a.right() - x - 47.0, ROW), if r.hidden { pal.faint } else { pal.text });
+        let pin = r.depth == 0 && !r.path.is_empty();
+        i.text(&r.name, rect(x + 43.0, y, a.right() - x - if pin { 101.0 } else { 47.0 }, ROW), if r.hidden { pal.faint } else { pal.text });
+        if pin {
+            i.p.icon('\u{E718}', rect(a.right() - 58.0, y, 18.0, ROW), 10.0, pal.faint);
+        }
     }
     if under.is_some() {
         i.p.unclip();
@@ -620,14 +714,23 @@ fn pane(i: &mut Ink, n: usize, w: f32, h: f32) {
             }
         };
         let on = k == pane.active;
-        let over = i.spot(r, Hit::Tab(n, k));
-        if on || over {
-            i.p.fill(r, 7.0, faded(if on { pal.raised } else { pal.glow }, q.part));
+        let over = m.hover == Some(Hit::Tab(n, k));
+        let lit = i.lit(r, Hit::Tab(n, k));
+        // Those behind have an edge of their own, so that each one can be told from the next.
+        i.p.fill(r, 7.0, faded(if on { pal.raised } else { pal.well }, q.part));
+        if !on {
+            i.p.fill(r, 7.0, faded(pal.glow, q.part * lit));
+            i.p.stroke(r.inset(0.5, 0.5), 7.0, 1.0, faded(pal.line, q.part));
         }
         let cross = rect(r.right() - 23.0, r.y, 21.0, r.h);
         let over_x = m.hover == Some(Hit::CloseTab(n, k));
-        let shut = r.w > 67.0 && (on || over || over_x) && pane.tabs.len() > 1;
-        label(i, &m.title(&pane.tabs[k]), on, if shut { 34.0 } else { 14.0 });
+        let shut = r.w > 67.0 && (on || over || over_x) && pane.tabs.len() > 1 && !pane.tabs[k].locked;
+        let locked = r.w > 50.0 && pane.tabs[k].locked;
+        label(i, &m.title(&pane.tabs[k]), on, if shut || locked { 34.0 } else { 14.0 });
+        if locked {
+            let over = i.spot(cross, Hit::Unlock(n, k));
+            i.p.icon('\u{E72E}', cross, 10.0, faded(if over { pal.text } else { pal.dim }, q.part));
+        }
         if shut {
             i.spots.push((cross, Hit::CloseTab(n, k)));
             if over_x {
@@ -637,9 +740,8 @@ fn pane(i: &mut Ink, n: usize, w: f32, h: f32) {
         }
     }
     let plus = rect((6.0 + end).min(w - 34.0), 5.0, 28.0, TABS - 9.0);
-    if i.spot(plus, Hit::NewTab(n)) {
-        i.p.fill(plus, 7.0, pal.glow);
-    }
+    let lit = i.lit(plus, Hit::NewTab(n));
+    i.p.fill(plus, 7.0, pal.glow.alpha(pal.glow.a * lit));
     i.p.icon('\u{E710}', plus, 11.0, pal.dim);
 
     // The path, and the field that narrows the list down.
@@ -690,10 +792,9 @@ fn pane(i: &mut Ink, n: usize, w: f32, h: f32) {
             let r = rect(x, bar.y + 3.0, cw, bar.h - 6.0);
             let hit = Hit::Crumb(n, path.clone());
             let to = m.drop.as_ref() == Some(&hit);
-            let over = i.spot(r, hit);
-            if over || to {
-                i.p.fill(r, 5.0, if to { pal.accent.alpha(0.4) } else { pal.track });
-            }
+            let over = m.hover.as_ref() == Some(&hit);
+            let lit = i.lit(r, hit);
+            i.p.fill(r, 5.0, if to { pal.accent.alpha(0.4) } else { pal.track.alpha(pal.track.a * lit) });
             let col = match k {
                 _ if k == here => pal.text,
                 _ if k > here && !over => pal.dim.alpha(pal.dim.a * 0.5),
@@ -705,9 +806,8 @@ fn pane(i: &mut Ink, n: usize, w: f32, h: f32) {
             if k + 1 < end || (k == here && more(path)) {
                 let c = i.arrow(false);
                 let a = rect(x, bar.y + 3.0, 12.0, bar.h - 6.0);
-                if i.spot(a, Hit::Inside(n, path.clone())) {
-                    i.p.fill(a, 4.0, pal.track);
-                }
+                let lit = i.lit(a, Hit::Inside(n, path.clone()));
+                i.p.fill(a, 4.0, pal.track.alpha(pal.track.a * lit));
                 i.p.icon('\u{E76C}', rect(x, bar.y, 12.0, bar.h), 7.0, if k < here { c } else { c.alpha(c.a * 0.5) });
                 x += 12.0;
             }
@@ -774,7 +874,22 @@ fn pane(i: &mut Ink, n: usize, w: f32, h: f32) {
     let shifts = if tab.grid || tab.found.is_some() { Default::default() } else { m.folds[n].shifts(&m.lines(n)) };
     let (from, to) = shifts.seen(from, to, tab.rows.len());
     let mut under = None;
-    let spot = |k: usize| place(m, tab.grid, k, w).offset(0.0, b.y - tab.scroll.at + shifts.of(k));
+    let spot = |k: usize| place(m, tab, k, w).offset(0.0, b.y - tab.scroll.at + shifts.of(k) + 9.0 * m.ease.fresh(n));
+    for (g, h) in tab.heads.iter().enumerate() {
+        let r = spot(h.row);
+        let r = rect(6.0, r.y - GROUP - if tab.grid { 3.0 } else { 0.0 }, w - 12.0, GROUP);
+        if r.bottom() <= b.y || r.y >= b.bottom() {
+            continue;
+        }
+        let over = i.spot(below(r, b.y), Hit::Group(n, g));
+        let tw = i.p.measure(&h.name, 12.5, 600);
+        i.p.text(&h.name, rect(r.x + 8.0, r.y + 3.0, tw + 4.0, r.h - 3.0), st(12.5, 600, if over { pal.text } else { i.mark() }, Align::Left));
+        let count = h.count.to_string();
+        let cw = i.p.measure(&count, 12.0, 400);
+        i.small(&count, rect(r.x + tw + 16.0, r.y + 3.0, cw + 4.0, r.h - 3.0), pal.faint, Align::Left);
+        let x = r.x + tw + cw + 28.0;
+        i.p.fill(rect(x, r.cy() + 1.5, (r.right() - 8.0 - x).max(0.0), 1.0), 0.0, pal.line);
+    }
     for k in from..to {
         let row = &tab.rows[k];
         let a = spot(k);
@@ -783,7 +898,7 @@ fn pane(i: &mut Ink, n: usize, w: f32, h: f32) {
             continue;
         }
         let on = tab.sel.contains(&row.e.path);
-        let over = i.spot(below(a, hide), Hit::Row(n, k));
+        let lit = i.lit(below(a, hide), Hit::Row(n, k));
         let into = m.drop == Some(Hit::Row(n, k));
         let bg = a.inset(0.0, if tab.grid { 0.0 } else { 1.0 });
         let label = m.labels.of(&row.e.path);
@@ -803,8 +918,8 @@ fn pane(i: &mut Ink, n: usize, w: f32, h: f32) {
             i.p.fill(bg, 6.0, pal.accent.alpha(0.42));
         } else if on {
             i.p.fill(bg, 6.0, if active && m.focused { pal.accent.alpha(0.26) } else { pal.raised });
-        } else if over {
-            i.p.fill(bg, 6.0, pal.glow);
+        } else {
+            i.p.fill(bg, 6.0, pal.glow.alpha(pal.glow.a * lit));
         }
         if on && label > 0 {
             i.p.stroke(bg.inset(0.5, 0.5), 6.0, 1.0, pal.accent.alpha(0.9));
@@ -817,7 +932,17 @@ fn pane(i: &mut Ink, n: usize, w: f32, h: f32) {
         let field = Field::Name(row.e.path.clone());
         let editing = active && m.edit.as_ref().is_some_and(|e| e.0 == field);
         if tab.grid {
-            let pic = rect(a.x + 6.0, a.y + 6.0, a.w - 12.0, a.h - 34.0);
+            let mut pic = rect(a.x + 6.0, a.y + 6.0, a.w - 12.0, a.h - 34.0);
+            let mut name = rect(a.x + 4.0, a.bottom() - 27.0, a.w - 8.0, 24.0);
+            // How full a drive is, below its name.
+            if let Some(d) = m.drives.iter().find(|d| d.path == row.e.path && d.total > 0) {
+                let foot = pic.cut_bottom(24.0);
+                name = rect(name.x, foot.y, name.w, 20.0);
+                let bar = rect(a.x + 14.0, foot.y + 23.0, a.w - 28.0, 5.0);
+                full(i, d, bar);
+                let s = format!("{} {}", size_text(d.free, m.ru), t("free", "свободно"));
+                i.p.text(&s, rect(a.x + 2.0, bar.bottom() + 2.0, a.w - 4.0, 18.0), st(11.0, 400, pal.dim, Align::Center));
+            }
             let shot = (!row.e.folder).then(|| m.picture(format!("t:{}:{}", row.e.modified, row.e.path), &row.e.path)).flatten();
             let scrub = m.scrub.as_ref().filter(|s| s.path == row.e.path);
             match scrub.and_then(|s| s.shot().cloned()).or(shot) {
@@ -834,7 +959,7 @@ fn pane(i: &mut Ink, n: usize, w: f32, h: f32) {
             if let Some(d) = differs {
                 differ(i, rect(a.x + 4.0, a.y + 4.0, 16.0, 16.0), d);
             }
-            let nr = rect(a.x + 4.0, a.bottom() - 27.0, a.w - 8.0, 24.0);
+            let nr = name;
             if editing {
                 i.field(nr, &field, "", "");
             } else {
@@ -870,10 +995,8 @@ fn pane(i: &mut Ink, n: usize, w: f32, h: f32) {
         if let Some(d) = m.drives.iter().find(|d| d.path == row.e.path && d.total > 0) {
             let first = cols.first().map_or(0.0, |c| c.1);
             let rest: f32 = cols.iter().skip(1).map(|c| c.1).sum();
-            let full = 1.0 - d.free as f32 / d.total as f32;
             let bar = rect(name_right + 8.0, a.cy() - 3.0, (first - 14.0).max(0.0), 6.0);
-            i.p.fill(bar, 3.0, pal.track);
-            i.p.fill(rect(bar.x, bar.y, bar.w * full, bar.h), 3.0, if full > 0.92 { pal.bad } else { i.mark() });
+            full(i, d, bar);
             let s = format!("{} {} {}", size_text(d.free, m.ru), t("free of", "свободно из"), size_text(d.total, m.ru));
             i.small(&s, rect(name_right + first + 8.0, a.y, (rest - 10.0).max(0.0), ROW), pal.dim, Align::Left);
             continue;
@@ -918,10 +1041,19 @@ fn pane(i: &mut Ink, n: usize, w: f32, h: f32) {
         }
     }
     i.p.unclip();
+    // A folder that was just opened comes out of the ground.
+    let veil = m.ease.fresh(n);
+    if veil > 0.0 {
+        let g = i.ground();
+        i.p.fill(b.inset(2.0, 0.0), 0.0, pal.solid.mix(g.alpha(1.0), g.a).alpha(veil));
+    }
     if active && !m.find.is_empty() {
         finder(i, b);
     }
-    i.scrollbar(b, total(m, tab.grid, tab.rows.len(), w), tab.scroll.at, Hit::Bar(n));
+    i.scrollbar(b, total(m, tab, w), tab.scroll.at, Hit::Bar(n));
+    if active && !m.find.is_empty() {
+        ticks(i, b, tab, w);
+    }
 
     let f = rect(l.foot.x + 14.0, l.foot.y, l.foot.w - 28.0, l.foot.h);
     let mut s = m.count(tab);
@@ -938,6 +1070,22 @@ fn pane(i: &mut Ink, n: usize, w: f32, h: f32) {
     i.small(&s, rect(f.x, f.y, f.w - fw - 12.0, f.h), if active && m.note.is_some() { pal.warn } else { pal.dim }, Align::Left);
     if w > 360.0 {
         i.small(&free, f, pal.faint, Align::Right);
+    }
+    // What kinds of files there are, as far as there is room for them.
+    if tab.types.len() > 1 && !(active && m.note.is_some()) {
+        let end = f.right() - if w > 360.0 { fw + 14.0 } else { 0.0 };
+        let mut x = f.x + i.p.measure(&s, 12.0, 400) + 16.0;
+        for (ext, count) in &tab.types {
+            let word = format!("{count} {}", ext.to_uppercase());
+            let r = rect(x, f.y + 3.0, i.p.measure(&word, 11.5, 400) + 14.0, f.h - 6.0);
+            if r.right() > end {
+                break;
+            }
+            let lit = i.lit(r, Hit::Type(n, ext.clone()));
+            i.p.fill(r, 6.0, pal.well.mix(pal.raised, lit));
+            i.p.text(&word, r, st(11.5, 400, pal.dim.mix(pal.text, lit), Align::Center));
+            x = r.right() + 4.0;
+        }
     }
 }
 
@@ -1026,6 +1174,13 @@ fn preview(i: &mut Ink, w: f32, h: f32) {
     }
 }
 
+/// How much of a drive is taken.
+fn full(i: &Ink, d: &Drive, bar: Rect) {
+    let part = (1.0 - d.free as f32 / d.total as f32).clamp(0.0, 1.0);
+    let round = bar.h / 2.0;
+    i.p.fill(bar, round, i.m.pal.track);
+    i.p.fill(rect(bar.x, bar.y, (bar.w * part).max(bar.h), bar.h), round, if part > 0.92 { i.m.pal.bad } else { i.mark() });
+}
 /// What the other side says about a file.
 fn differ(i: &Ink, r: Rect, d: Mark) {
     let pal = &i.m.pal;
@@ -1060,7 +1215,10 @@ fn over(i: &mut Ink, w: f32, h: f32) {
     i.p.fill(rect(0.0, 0.0, w, h), 8.0, Color::BLACK.alpha(0.45));
     i.spots.push((rect(0.0, 0.0, w, h), Hit::Outside));
     let size: (f32, f32) = match d {
-        Dialog::Rename { .. } => (720.0, 540.0),
+        Dialog::Rename { .. } => (720.0, 574.0),
+        Dialog::Sync { .. } => (540.0, 344.0),
+        Dialog::Search { .. } => (640.0, 310.0),
+        Dialog::Convert { .. } => (520.0, 270.0),
         Dialog::Pattern | Dialog::SetName => (420.0, 150.0),
         Dialog::Clash { plan, .. } => panels::clash_size(plan.clashes.len()),
         Dialog::Jump { found, .. } => (620.0, 116.0 + found.len().clamp(1, panels::PLACES) as f32 * 32.0),
@@ -1076,6 +1234,9 @@ fn over(i: &mut Ink, w: f32, h: f32) {
     let head = match d {
         Dialog::Rename { items, .. } => format!("{}: {}", t("Rename", "Переименовать"), items.len()),
         Dialog::Pattern => t("Select by pattern", "Выделить по шаблону").into(),
+        Dialog::Sync { .. } => t("Make both folders alike", "Синхронизация папок").into(),
+        Dialog::Search { .. } => t("Search in this folder and below", "Поиск в этой папке и глубже").into(),
+        Dialog::Convert { items, .. } => format!("{}: {}", t("Convert pictures", "Конвертировать картинки"), items.len()),
         Dialog::Folders { .. } => t("New folders", "Новые папки").into(),
         Dialog::Help => t("Keys", "Горячие клавиши").into(),
         Dialog::SetName => t("Save the tabs as a set", "Сохранить вкладки как набор").into(),
@@ -1097,6 +1258,9 @@ fn over(i: &mut Ink, w: f32, h: f32) {
             }
             return;
         }
+        Dialog::Sync { way, exact } => able = panels::sync(i, &mut r, *way, *exact),
+        Dialog::Search { q } => able = panels::query(i, &mut r, q),
+        Dialog::Convert { items, make } => panels::convert(i, &mut r, items, make),
         Dialog::SetName => {
             let f = r.cut_top(32.0);
             i.field(f, &Field::SetName, "", t("Name", "Имя"));
@@ -1131,6 +1295,8 @@ fn over(i: &mut Ink, w: f32, h: f32) {
             able = m.new_folders().is_some();
         }
         Dialog::Rename { items, rule, new, bad } => {
+            let names: Vec<String> = m.saved.rules.iter().map(rule_name).collect();
+            panels::kept(i, &mut r, &names, m.saved.rules.iter().position(|x| x == rule), *rule != Rule::default());
             let row = r.cut_top(52.0).columns(2, 12.0);
             let next = r.cut_top(52.0).columns(2, 12.0);
             let boxes = [
@@ -1148,19 +1314,9 @@ fn over(i: &mut Ink, w: f32, h: f32) {
                 let b = c.cut_left(i.p.measure(s, 12.5, 400) + 22.0);
                 c.cut_left(4.0);
                 let b = b.center(b.w, 26.0);
-                let over = i.spot(b, Hit::Case(k));
+                let lit = i.lit(b, Hit::Case(k));
                 let on = rule.case == k;
-                i.p.fill(
-                    b,
-                    6.0,
-                    if on {
-                        pal.accent
-                    } else if over {
-                        pal.track
-                    } else {
-                        pal.well
-                    },
-                );
+                i.p.fill(b, 6.0, if on { pal.accent } else { pal.well.mix(pal.track, lit) });
                 i.p.text(s, b, st(12.5, 400, if on { pal.on_accent } else { pal.text }, Align::Center));
             }
             let mut list = rect(r.x, r.y + 4.0, r.w, r.h - 50.0);
@@ -1191,20 +1347,8 @@ fn over(i: &mut Ink, w: f32, h: f32) {
     for (s, h, main) in [(t("OK", "Готово"), Hit::Ok, true), (t("Cancel", "Отмена"), Hit::Cancel, false)] {
         let b = foot.cut_right(100.0);
         foot.cut_right(8.0);
-        let over = i.spot(b, h);
-        let bg = if main {
-            pal.accent.alpha(if !able {
-                0.3
-            } else if over {
-                0.85
-            } else {
-                1.0
-            })
-        } else if over {
-            pal.raised
-        } else {
-            pal.track
-        };
+        let lit = i.lit(b, h);
+        let bg = if main { pal.accent.alpha(if able { 1.0 - 0.15 * lit } else { 0.3 }) } else { pal.track.mix(pal.raised, lit) };
         i.p.fill(b, 8.0, bg);
         i.p.text(s, b, st(13.0, 600, if main { pal.on_accent } else { pal.text }, Align::Center));
     }

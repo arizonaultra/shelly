@@ -528,3 +528,4 @@ Win+Ctrl+1–9 remembers where windows are, Win+Alt+1–9 brings them back = Win
 Layout = Układ
 Remember where windows are = Zapamiętaj położenie okien
 Bring windows back = Przywróć okna
+Shelly Files, also for folders that other programs open = Shelly Files, także dla folderów otwieranych przez inne programy

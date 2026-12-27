@@ -21,6 +21,9 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub fn list(dir: &str) -> std::result::Result<Vec<Entry>, String> {
+    if let Some((zip, inner)) = crate::zip::inside(dir) {
+        return crate::zip::list(&zip, &inner).map_err(|e| e.to_string());
+    }
     // Windows hands out the details together with the names; nothing is asked twice.
     let it = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
     Ok(it
@@ -111,6 +114,10 @@ pub enum Op {
     Tree(String, String, Vec<String>),
     /// Pack into this archive.
     Zip(Vec<String>, String),
+    /// Take everything out of this archive into a new folder.
+    Unpack(String, String),
+    /// Pictures of another kind or size, each beside the one it is made of.
+    Images(Vec<String>, crate::image::Make),
     Undo(Vec<Back>),
 }
 /// How to undo one step.
@@ -246,7 +253,9 @@ pub fn run(op: &Op, owner: isize, g: &Arc<Gauge>) -> Outcome {
     }
     g.enter(Phase::Going);
     let out = match op {
-        Op::Zip(from, to) => zip(from, to),
+        Op::Zip(from, to) => zip(from, to, g),
+        Op::Unpack(from, to) => unpack(from, to, owner, g),
+        Op::Images(v, m) => images(v, m, g),
         Op::Undo(v) => undo(v, owner, g),
         Op::Rename(v) => rename(v, owner, g),
         Op::Tree(dir, name, v) => tree(dir, name, v),
@@ -260,6 +269,43 @@ pub fn run(op: &Op, owner: isize, g: &Arc<Gauge>) -> Outcome {
         });
     }
     g.enter(Phase::Over);
+    out
+}
+fn unpack(from: &str, to: &str, owner: isize, g: &Arc<Gauge>) -> Outcome {
+    let fail = |e: String| Outcome { error: Some(e), ..Default::default() };
+    let v = match list(from) {
+        Ok(v) => v.into_iter().map(|e| e.path).collect(),
+        Err(e) => return fail(e),
+    };
+    if let Err(e) = std::fs::create_dir(to) {
+        return fail(e.to_string());
+    }
+    let error = shell(&Op::Copy(v, to.into()), owner, g).error;
+    Outcome { made: vec![to.into()], back: vec![Back::Remove(to.into())], error, ..Default::default() }
+}
+fn images(v: &[String], m: &crate::image::Make, g: &Gauge) -> Outcome {
+    let (mut out, mut bad) = (Outcome::default(), vec![]);
+    g.all.store(v.len() as u64, Relaxed);
+    for p in v {
+        if !g.go_on() {
+            break;
+        }
+        *g.name.lock().unwrap() = name_of(p).into();
+        let dir = parent(p);
+        let to = join(&dir, &free_name(&dir, smooth_core::files::split(name_of(p)).0, m.kind.ext()));
+        match crate::image::convert(p, &to, m) {
+            Ok(()) => {
+                out.back.push(Back::Remove(to.clone()));
+                out.made.push(to);
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&to);
+                bad.push(format!("{}: {}", name_of(p), e.message()));
+            }
+        }
+        g.now.fetch_add(1, Relaxed);
+    }
+    out.error = (!bad.is_empty()).then(|| bad.join("; "));
     out
 }
 fn tree(dir: &str, name: &str, v: &[String]) -> Outcome {
@@ -416,21 +462,47 @@ fn undo(v: &[Back], owner: isize, g: &Arc<Gauge>) -> Outcome {
     out
 }
 /// Windows has a program for archives.
-fn zip(from: &[String], to: &str) -> Outcome {
+fn zip(from: &[String], to: &str, g: &Gauge) -> Outcome {
+    use std::io::{Read, Write};
     use std::os::windows::process::CommandExt;
-    let tar = Path::new(&std::env::var("SystemRoot").unwrap_or_default()).join("System32").join("tar.exe");
-    let mut c = std::process::Command::new(tar);
-    c.args(["-a", "-c", "-f", to, "-C", &parent(&from[0]), "--"]).args(from.iter().map(|p| format!("./{}", name_of(p))));
-    let r = c.creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0).output();
-    let error = match r {
-        Ok(o) if o.status.success() => None,
-        Ok(o) => Some(String::from_utf8_lossy(&o.stderr).trim().to_string()),
-        Err(e) => Some(e.to_string()),
-    };
-    if error.is_some() {
-        return Outcome { error, ..Default::default() };
+    use std::process::Stdio;
+    let fail = |e: String| Outcome { error: Some(e), ..Default::default() };
+    if Path::new(to).exists() {
+        return fail(ERROR_FILE_EXISTS.to_hresult().message());
     }
-    Outcome { made: vec![to.into()], back: vec![Back::Remove(to.into())], error, ..Default::default() }
+    // The tar of Windows falls over names in other letters than those of the system's language.
+    let shell = Path::new(&std::env::var("SystemRoot").unwrap_or_default()).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let mut c = std::process::Command::new(shell);
+    let line = "& ([scriptblock]::Create($env:SHELLY_ZIP))";
+    c.args(["-NoProfile", "-NonInteractive", "-Command", line]).env("SHELLY_ZIP", include_str!("zip.ps1"));
+    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0);
+    let mut p = match c.spawn() {
+        Ok(p) => p,
+        Err(e) => return fail(e.to_string()),
+    };
+    let names = [to].into_iter().chain(from.iter().map(String::as_str)).collect::<Vec<_>>().join("\0");
+    // Closing it is the sign that there is no more.
+    let told = p.stdin.take().map(|mut i| i.write_all(names.as_bytes()));
+    let ok = loop {
+        match p.try_wait() {
+            Ok(Some(s)) => break s.success() && matches!(told, Some(Ok(()))),
+            Ok(None) if g.go_on() => std::thread::sleep(std::time::Duration::from_millis(50)),
+            _ => {
+                let _ = p.kill();
+                let _ = p.wait();
+                let _ = std::fs::remove_file(to);
+                return Outcome::default();
+            }
+        }
+    };
+    if !ok {
+        let mut b = vec![];
+        let _ = p.stdout.take().map(|mut o| o.read_to_end(&mut b));
+        let _ = std::fs::remove_file(to);
+        let e = String::from_utf8_lossy(&b).trim().to_string();
+        return fail(if e.is_empty() { E_FAIL.message() } else { e });
+    }
+    Outcome { made: vec![to.into()], back: vec![Back::Remove(to.into())], ..Default::default() }
 }
 /// A name nobody has in this folder yet: `Archive (2).zip`.
 pub fn free_name(dir: &str, stem: &str, ext: &str) -> String {

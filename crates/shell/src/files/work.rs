@@ -1,5 +1,6 @@
 //! Everything the file manager waits for happens on other threads and comes back as a message.
-use smooth_core::files::{is_root, matches, Entry, Film};
+use smooth_core::files::{is_root, join, name_of, Entry, Film};
+use smooth_core::query::Query;
 use smooth_platform::bulk::{self, Diff, Gauge, Plan, Reel};
 use smooth_platform::disk::{self, Drive, Op, Outcome, Watch};
 use smooth_platform::image::Pixels;
@@ -52,7 +53,13 @@ pub enum Msg {
     Progress(u64, u64, u64),
     Template(String, Vec<String>),
     Media(String, std::result::Result<MediaSource, String>),
+    /// The folder on the left, and the one that belongs beside it.
+    Paired(String, String),
+    /// Files taken out of an archive, and whether they are to be opened.
+    Taken(std::result::Result<Vec<String>, String>, bool),
 }
+/// More files than this are not shown in one list.
+pub const MOST: usize = 50_000;
 
 #[derive(Clone)]
 pub struct Link {
@@ -127,7 +134,7 @@ impl Works {
         let work = move || {
             let _ = unsafe { OleInitialize(None) };
             for (op, g) in rx {
-                let alone = !matches!(op, Op::Copy(..) | Op::Put { cut: false, over: false, .. } | Op::Zip(..) | Op::NewFile(..) | Op::NewFolder(..) | Op::Tree(..));
+                let alone = !matches!(op, Op::Copy(..) | Op::Put { cut: false, over: false, .. } | Op::Zip(..) | Op::Unpack(..) | Op::Images(..) | Op::NewFile(..) | Op::NewFolder(..) | Op::Tree(..));
                 if alone {
                     w.hold(true);
                 }
@@ -329,12 +336,40 @@ impl Works {
     pub fn stop_weighing(&self) {
         self.weigh.fetch_add(1, Relaxed);
     }
-    /// Everything below a folder whose name fits. The number says which answers belong to it.
+    pub fn pair(&self, here: String, there: String) {
+        let link = self.link.clone();
+        thread("pair", move || {
+            if std::path::Path::new(&there).is_dir() {
+                link.send(Msg::Paired(here, there));
+            }
+        });
+    }
+    /// Files in an archive have to come out of it before a program can have them.
+    pub fn take(&self, from: Vec<String>, open: bool) {
+        let link = self.link.clone();
+        thread("take", move || {
+            let _ = unsafe { OleInitialize(None) };
+            static N: AtomicU64 = AtomicU64::new(0);
+            let dir = std::env::temp_dir().join("Shelly Files").join(format!("{}-{}", std::process::id(), N.fetch_add(1, Relaxed)));
+            let r = std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|_| {
+                let dir = dir.to_string_lossy().into_owned();
+                let to = from.iter().map(|p| join(&dir, name_of(p))).collect();
+                match disk::run(&Op::Copy(from, dir), link.win, &Default::default()).error {
+                    None => Ok(to),
+                    Some(e) => Err(e),
+                }
+            });
+            link.send(Msg::Taken(r, open));
+        });
+    }
+    /// Everything below a folder that fits; with nothing to look for all files, but no folders.
+    /// The number says which answers belong to it.
     pub fn search(&self, root: String, what: String, hidden: bool) -> u64 {
         let me = self.search.fetch_add(1, Relaxed) + 1;
         let (link, now) = (self.link.clone(), self.search.clone());
         thread("search", move || {
-            let (mut left, mut found, mut told) = (vec![root], vec![], Instant::now());
+            let (q, day) = (Query::parse(&what), smooth_platform::util::local_now());
+            let (mut left, mut found, mut told, mut n) = (vec![root], vec![], Instant::now(), 0);
             // Depth first keeps the list of what is left short.
             while let Some(d) = left.pop() {
                 for e in disk::list(&d).unwrap_or_default() {
@@ -344,12 +379,16 @@ impl Works {
                     if e.folder {
                         left.push(e.path.clone());
                     }
-                    if matches(&e.name, &what) {
+                    if if q.is_empty() { !e.folder } else { q.fits(&e, day) } {
                         found.push(e);
+                        n += 1;
                     }
                 }
                 if now.load(Relaxed) != me {
                     return;
+                }
+                if n >= MOST {
+                    break;
                 }
                 if !found.is_empty() && told.elapsed() > Duration::from_millis(150) {
                     link.send(Msg::Found(me, std::mem::take(&mut found), false));
@@ -366,7 +405,7 @@ impl Works {
     pub fn resolve(&self, pane: usize, path: String) {
         let link = self.link.clone();
         thread("resolve", move || {
-            let m = std::fs::metadata(&path).ok().map(|m| m.is_dir());
+            let m = std::fs::metadata(&path).ok().map(|m| m.is_dir()).or_else(|| super::packed(&path).then(|| disk::list(&path).is_ok()).filter(|x| *x));
             let m = if path.is_empty() || is_root(&path) { Some(m.unwrap_or(path.is_empty())).filter(|x| *x) } else { m };
             link.send(Msg::Resolved(pane, path, m));
         });
@@ -406,8 +445,9 @@ impl Player {
         mp.Play()?;
         Ok(Player { path: path.into(), mp, visual, _surface: surface })
     }
-    pub fn size(&self, w: f32, h: f32) {
-        let _ = self.mp.SetSurfaceSize(windows::Foundation::Size { Width: w.max(2.0), Height: h.max(2.0) });
+    pub fn size(&self, w: f32, h: f32, far: Option<(f32, f32)>) {
+        let (sw, sh) = far.unwrap_or((w, h));
+        let _ = self.mp.SetSurfaceSize(windows::Foundation::Size { Width: sw.max(2.0), Height: sh.max(2.0) });
         let _ = self.visual.SetSize(windows_numerics::Vector2 { X: w, Y: h });
     }
     pub fn playing(&self) -> bool {

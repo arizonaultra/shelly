@@ -1248,9 +1248,13 @@ impl App {
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
         keys::PLAYER.store(on && g.player_key, Relaxed);
+        keys::FILES.store(on && g.files_key, Relaxed);
+        if on {
+            crate::install::folders(g.files_key);
+        }
         keys::LAYOUTS.store(on && g.layout_keys, Relaxed);
         self.to.renders.set(&self.st.cfg.alerts.renders);
-        if on && !self.game && (g.win_key || g.alt_tab || g.media_keys || g.player_key || g.layout_keys || clips) {
+        if on && !self.game && (g.win_key || g.alt_tab || g.media_keys || g.player_key || g.files_key || g.layout_keys || clips) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();

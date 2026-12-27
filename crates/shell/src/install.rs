@@ -157,6 +157,50 @@ pub fn refresh() {
     let _ = util::reg_set_u32(HKEY_CURRENT_USER, REMOVE, "EstimatedSize", size);
 }
 
+/// What Windows does with a folder somebody opens, in the part of the registry that is the user's own.
+/// Recycle Bin, Control Panel and the like stay with Explorer: they are no folders on a disk.
+const OPENS: [&str; 2] = [r"Software\Classes\Directory\shell", r"Software\Classes\Drive\shell"];
+/// What was there before us.
+const BEFORE: &str = "BeforeShelly";
+/// Folders that other programs open go to the file manager, or to Explorer again.
+pub fn folders(on: bool) {
+    let to = home().join("shelly.exe");
+    // Not for a copy that is only being tried.
+    if exe() == to && std::env::var_os("SMOOTH_HOME").is_none() {
+        opens(&OPENS, &format!("\"{}\" --files \"%1\"", to.display()), on);
+    }
+}
+fn opens(keys: &[&str], line: &str, on: bool) {
+    let get = |k: &str, n: &str| util::reg_text(HKEY_CURRENT_USER, k, n);
+    for k in keys {
+        let command = format!(r"{k}\open\command");
+        let ours = get(&command, "").is_some_and(|c| c.contains("shelly.exe"));
+        if on {
+            // Somebody else's stays as it is.
+            if ours && get(&command, "").as_deref() == Some(line) || !ours && get(&command, "").is_some() {
+                continue;
+            }
+            if !ours {
+                if let Some(was) = get(k, "") {
+                    let _ = util::reg_set_text(HKEY_CURRENT_USER, k, BEFORE, &was);
+                }
+            }
+            if util::reg_set_text(HKEY_CURRENT_USER, &command, "", line).is_ok() {
+                let _ = util::reg_set_text(HKEY_CURRENT_USER, k, "", "open");
+            }
+        } else if ours {
+            match get(k, BEFORE) {
+                Some(was) => {
+                    let _ = util::reg_set_text(HKEY_CURRENT_USER, k, "", &was);
+                    util::reg_delete(HKEY_CURRENT_USER, k, BEFORE);
+                }
+                None => util::reg_delete(HKEY_CURRENT_USER, k, ""),
+            }
+            util::reg_delete_tree(HKEY_CURRENT_USER, &format!(r"{k}\open"));
+        }
+    }
+}
+
 /// Undo all of it. Settings and lists are deleted only when the user says so.
 pub fn uninstall() -> Done {
     let ask = |text: &str, kind| unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(APP), kind | MB_SETFOREGROUND) };
@@ -168,6 +212,7 @@ pub fn uninstall() -> Done {
     std::thread::sleep(Duration::from_millis(1500));
     taskbar::restore();
     let _ = claude_undo();
+    folders(false);
     set_autostart(false)?;
     let _ = std::fs::remove_file(shortcut());
     crate::files::close_all();
@@ -320,4 +365,34 @@ pub fn claude_line() {
         out += &format!(" · {} {:.0}%{left}", if w.length < 86400 { "5h" } else { "7d" }, ai.shown(w.used / 100.0) * 100.0);
     }
     println!("{out}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn folders_open_here_and_go_back() {
+        const K: &str = r"Software\ShellyTest\Directory\shell";
+        const LINE: &str = r#""C:\x\shelly.exe" --files "%1""#;
+        let get = |k: &str, n: &str| util::reg_text(HKEY_CURRENT_USER, k, n);
+        let command = format!(r"{K}\open\command");
+        util::reg_delete_tree(HKEY_CURRENT_USER, r"Software\ShellyTest");
+        for was in [None, Some("none")] {
+            if let Some(w) = was {
+                util::reg_set_text(HKEY_CURRENT_USER, K, "", w).unwrap();
+            }
+            for _ in 0..2 {
+                opens(&[K], LINE, true);
+                assert_eq!((get(K, "").as_deref(), get(&command, "").as_deref()), (Some("open"), Some(LINE)));
+            }
+            opens(&[K], LINE, false);
+            assert_eq!((get(K, "").as_deref(), get(&command, ""), get(K, BEFORE)), (was, None, None));
+        }
+        // Another program's way of opening folders is not ours to change.
+        util::reg_set_text(HKEY_CURRENT_USER, &command, "", "other.exe").unwrap();
+        opens(&[K], LINE, true);
+        opens(&[K], LINE, false);
+        assert_eq!(get(&command, "").as_deref(), Some("other.exe"));
+        util::reg_delete_tree(HKEY_CURRENT_USER, r"Software\ShellyTest");
+    }
 }

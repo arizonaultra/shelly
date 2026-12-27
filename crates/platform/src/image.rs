@@ -3,7 +3,9 @@ use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Premultiplied BGRA.
@@ -148,6 +150,114 @@ pub fn save_png(path: &std::path::Path, p: &Pixels) -> Result<()> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    #[default]
+    Jpg,
+    Png,
+    Tiff,
+}
+impl Kind {
+    pub fn ext(self) -> &'static str {
+        match self {
+            Kind::Jpg => ".jpg",
+            Kind::Png => ".png",
+            Kind::Tiff => ".tif",
+        }
+    }
+}
+/// What a picture is to become.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Make {
+    pub kind: Kind,
+    /// The longer side is at most so long; nought is as it was. Nothing is blown up.
+    pub max: u32,
+    /// Of a JPG, in hundredths.
+    pub quality: u8,
+}
+/// How a camera was held, as it notes it down.
+fn turned(f: &IWICBitmapFrameDecode) -> WICBitmapTransformOptions {
+    let ask = || unsafe {
+        let r = f.GetMetadataQueryReader().ok()?;
+        ["/app1/ifd/{ushort=274}", "/ifd/{ushort=274}"].iter().find_map(|q| {
+            let mut v = PROPVARIANT::default();
+            r.GetMetadataByName(&HSTRING::from(*q), &mut v).ok()?;
+            u16::try_from(&v).ok()
+        })
+    };
+    let (r90, r180, r270) = (WICBitmapTransformRotate90.0, WICBitmapTransformRotate180.0, WICBitmapTransformRotate270.0);
+    let flip = WICBitmapTransformFlipHorizontal.0;
+    WICBitmapTransformOptions(match ask() {
+        Some(2) => flip,
+        Some(3) => r180,
+        Some(4) => WICBitmapTransformFlipVertical.0,
+        Some(5) => r270 | flip,
+        Some(6) => r90,
+        Some(7) => r90 | flip,
+        Some(8) => r270,
+        _ => 0,
+    })
+}
+/// Write a picture as another kind or in another size. Colours keep their meaning: the profile goes along.
+pub fn convert(from: &str, to: &str, m: &Make) -> Result<()> {
+    unsafe {
+        let f = wic()?;
+        let d = f.CreateDecoderFromFilename(&HSTRING::from(from), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        let fr = d.GetFrame(0)?;
+        let mut p = copy_out(&f, &fr.cast()?, m.max)?;
+        let mut n = 0;
+        let mut profile = [Some(f.CreateColorContext()?)];
+        let has = fr.GetColorContexts(&mut profile, &mut n).is_ok() && n > 0;
+        // Paper is white, and a JPG knows nothing of glass.
+        let format = if m.kind == Kind::Jpg {
+            for c in p.bgra.as_chunks_mut::<4>().0 {
+                let rest = 255 - c[3];
+                (c[0], c[1], c[2], c[3]) = (c[0].saturating_add(rest), c[1].saturating_add(rest), c[2].saturating_add(rest), 255);
+            }
+            GUID_WICPixelFormat24bppBGR
+        } else {
+            GUID_WICPixelFormat32bppBGRA
+        };
+        let bmp = f.CreateBitmapFromMemory(p.w, p.h, &GUID_WICPixelFormat32bppPBGRA, p.w * 4, &p.bgra)?;
+        let c = f.CreateFormatConverter()?;
+        c.Initialize(&bmp, &format, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+        let r = f.CreateBitmapFlipRotator()?;
+        r.Initialize(&c, turned(&fr))?;
+        let (mut w, mut h) = (0, 0);
+        r.GetSize(&mut w, &mut h)?;
+        // Turned line by line out of a file it would take forever; out of memory it does not.
+        let whole = f.CreateBitmapFromSource(&r, WICBitmapCacheOnLoad)?;
+        let s = f.CreateStream()?;
+        s.InitializeFromFilename(&HSTRING::from(to), GENERIC_WRITE.0)?;
+        let box_ = match m.kind {
+            Kind::Jpg => GUID_ContainerFormatJpeg,
+            Kind::Png => GUID_ContainerFormatPng,
+            Kind::Tiff => GUID_ContainerFormatTiff,
+        };
+        let e = f.CreateEncoder(&box_, std::ptr::null())?;
+        e.Initialize(&s, WICBitmapEncoderNoCache)?;
+        let (mut out, mut bag) = (None, None);
+        e.CreateNewFrame(&mut out, &mut bag)?;
+        let out = out.ok_or(Error::from(E_FAIL))?;
+        if let (Kind::Jpg, Some(b)) = (m.kind, &bag) {
+            let name = HSTRING::from("ImageQuality");
+            let one = StructuredStorage::PROPBAG2 { pstrName: PWSTR(name.as_ptr() as _), ..Default::default() };
+            b.Write(1, &one, &VARIANT::from(m.quality.clamp(1, 100) as f32 / 100.0))?;
+        }
+        out.Initialize(bag.as_ref())?;
+        out.SetSize(w, h)?;
+        let mut fmt = format;
+        out.SetPixelFormat(&mut fmt)?;
+        if has {
+            // Not every kind has room for it; then it is the usual one.
+            let _ = out.SetColorContexts(&profile);
+        }
+        out.WriteSource(&whole, std::ptr::null())?;
+        out.Commit()?;
+        e.Commit()
+    }
+}
+
 /// Pixels of a GDI bitmap. Frees nothing.
 pub fn from_hbitmap(b: HBITMAP) -> Option<Pixels> {
     unsafe {
@@ -270,6 +380,31 @@ pub fn trim(p: Pixels) -> Pixels {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn other_kinds_and_sizes() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let d = std::env::temp_dir().join(format!("shelly-pic-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        // Red on the left, nothing at all on the right.
+        let bgra = (0..40 * 20).flat_map(|i| if i % 40 < 20 { [0, 0, 255, 255] } else { [0; 4] }).collect();
+        save_png(&d.join("a.png"), &Pixels { w: 40, h: 20, bgra }).unwrap();
+        let at = |n: &str| d.join(n).to_string_lossy().into_owned();
+        let go = |kind: Kind, max, quality| {
+            let to = at(&format!("b{}", kind.ext()));
+            convert(&at("a.png"), &to, &Make { kind, max, quality }).unwrap();
+            let p = load(&to, 0).unwrap();
+            let px = |x: u32, y: u32| p.bgra[((y * p.w + x) * 4) as usize..][..4].to_vec();
+            (p.w, p.h, px(2, 2), px(p.w - 3, 2))
+        };
+        let (w, h, a, b) = go(Kind::Jpg, 0, 95);
+        assert!((w, h) == (40, 20) && a[2] > 245 && a[0] < 12 && b.iter().all(|c| *c > 245), "{a:?} {b:?}");
+        let (w, h, a, b) = go(Kind::Png, 20, 0);
+        assert_eq!((w, h, a, b), (20, 10, vec![0, 0, 255, 255], vec![0; 4]));
+        // Nothing is blown up.
+        assert_eq!(go(Kind::Tiff, 500, 0).0, 40);
+        assert!(convert(&at("no.png"), &at("c.png"), &Make::default()).is_err());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
     #[test]
     fn trimming_keeps_the_drawing() {
         let mut p = Pixels { w: 32, h: 32, bgra: vec![0; 32 * 32 * 4] };

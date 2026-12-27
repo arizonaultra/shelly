@@ -336,6 +336,7 @@ fn rows(l: &mut List, p: Page) {
                 |c| c.general.clips_key ^= true,
             );
             l.toggle("Win+`", tr("A small player; ` is the key below Esc"), cfg.general.player_key, |c| c.general.player_key ^= true);
+            l.toggle("Win+E", tr("Shelly Files, also for folders that other programs open"), cfg.general.files_key, |c| c.general.files_key ^= true);
             l.toggle(tr("Window layouts"), tr("Win+Ctrl+1–9 remembers where windows are, Win+Alt+1–9 brings them back"), cfg.general.layout_keys, |c| c.general.layout_keys ^= true);
             for (n, v) in &st.layouts {
                 let mut names: Vec<&str> = v.iter().map(|k| k.name.as_str()).collect();
@@ -351,6 +352,7 @@ fn rows(l: &mut List, p: Page) {
                 ("Win + B", tr("Apps in the background")),
                 ("Win + V", tr("What you copied")),
                 ("Win + `", tr("Player")),
+                ("Win + E", "Shelly Files"),
                 ("Win + Ctrl + 1…9", tr("Remember where windows are")),
                 ("Win + Alt + 1…9", tr("Bring windows back")),
                 ("Alt + Tab", tr("Switch windows")),

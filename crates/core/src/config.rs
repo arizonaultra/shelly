@@ -144,6 +144,8 @@ pub struct General {
     pub clips_key: bool,
     /// Win+` opens the small player.
     pub player_key: bool,
+    /// Win+E and folders that other programs open go to Shelly Files.
+    pub files_key: bool,
     /// Win+Ctrl+1…9 keeps where the windows are, Win+Alt+1…9 brings them back.
     pub layout_keys: bool,
     pub clock: Clock,
@@ -276,6 +278,7 @@ impl Default for General {
             media_keys: true,
             clips_key: true,
             player_key: true,
+            files_key: true,
             layout_keys: true,
             clock: Clock::Auto,
             week_starts_monday: true,

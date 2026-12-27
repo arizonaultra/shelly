@@ -2,22 +2,27 @@
 //! favourites, one or two lists with tabs, and a preview. This file is what it knows and does;
 //! `view` paints it, `work` waits for slow things, `window` talks to Windows.
 mod card;
+mod ease;
 mod fold;
 mod panels;
+mod second;
 mod tabs;
 mod view;
 mod window;
 mod work;
 
-pub use window::{close_all, restyle_all, run};
+pub use window::{close_all, restyle_all, run, summon};
 
 use smooth_compose::Bitmap;
-use smooth_core::color::Palette;
+use smooth_core::color::{Color, Palette};
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::files::{self, *};
+use smooth_core::groups::{self, Group, Head};
+use smooth_core::query::{Class, Query};
 use smooth_core::{rect, Rect};
-use smooth_platform::bulk::{Answer, Diff, Gauge, Phase, Plan};
+use smooth_platform::bulk::{Answer, Diff, Gauge, Phase, Plan, Way};
 use smooth_platform::disk::{self, Back, Drive, Op};
+use smooth_platform::image;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -92,6 +97,7 @@ pub enum Cmd {
     Smaller,
     /// One file, as big as the window.
     Look,
+    Second,
     Help,
     Terminal,
     /// The menu with the four below.
@@ -108,11 +114,26 @@ pub enum Cmd {
     Project,
     Jump,
     SaveSet,
+    /// Make the two lists alike.
+    Sync,
+    /// All files below this folder, in one list.
+    Flat,
+    /// The folder on the right comes along with the one on the left.
+    Pair,
+    Search,
+    Convert,
+    Unpack,
     Label(u8),
     /// The menu with all labels.
     Mark,
     /// Only files with one label.
     Labelled,
+    /// The menu with the four ways to put files in groups.
+    Grouping,
+    Group(Group),
+    /// Every folder without a look of its own looks like this one.
+    Usual,
+    Lock,
 }
 fn label_name(id: u8) -> &'static str {
     match id {
@@ -193,9 +214,15 @@ const KEYS: &[(u8, VIRTUAL_KEY, Cmd)] = &[
     (C, VK_OEM_MINUS, Cmd::Smaller),
     (C, VK_H, Cmd::Hidden),
     (0, VK_SPACE, Cmd::Look),
+    (0, VK_F11, Cmd::Second),
     (C, VK_P, Cmd::Jump),
     (C | S, VK_P, Cmd::Project),
+    (C, VK_J, Cmd::Convert),
     (0, VK_F9, Cmd::Compare),
+    (S, VK_F9, Cmd::Sync),
+    (C, VK_B, Cmd::Flat),
+    (C | S, VK_F, Cmd::Search),
+    (C, VK_G, Cmd::Grouping),
     (C | S, VK_1, Cmd::Label(1)),
     (C | S, VK_2, Cmd::Label(2)),
     (C | S, VK_3, Cmd::Label(3)),
@@ -268,6 +295,13 @@ impl Cmd {
             Cmd::Redo => t("Redo", "Вернуть отменённое"),
             Cmd::Tools => t("More", "Ещё"),
             Cmd::Compare => t("Compare the two lists", "Сравнить два списка"),
+            Cmd::Sync => t("Make both folders alike…", "Синхронизировать папки…"),
+            Cmd::Flat => t("All files in one list", "Всё одним списком"),
+            Cmd::Second => t("Show on the second screen", "Показывать на втором мониторе"),
+            Cmd::Pair => t("Open these two together", "Открывать эти две папки вместе"),
+            Cmd::Search => t("Search with conditions…", "Поиск с условиями…"),
+            Cmd::Convert => t("Convert pictures…", "Конвертировать картинки…"),
+            Cmd::Unpack => t("Unpack here", "Распаковать здесь"),
             Cmd::Twins => t("Find double files here", "Найти дубликаты здесь"),
             Cmd::Biggest => t("Biggest files here", "Самые большие файлы здесь"),
             Cmd::Films => t("Columns for films", "Колонки для видео"),
@@ -278,6 +312,13 @@ impl Cmd {
             Cmd::Label(id) => label_name(id),
             Cmd::Mark => t("Label…", "Метка…"),
             Cmd::Labelled => t("Only files with a label", "Показать только с меткой"),
+            Cmd::Grouping => t("Groups…", "Группировать…"),
+            Cmd::Group(Group::None) => t("No groups", "Без групп"),
+            Cmd::Group(Group::Date) => t("By date", "По дате"),
+            Cmd::Group(Group::Kind) => t("By type", "По типу"),
+            Cmd::Group(Group::Label) => t("By label", "По метке"),
+            Cmd::Usual => t("Show all folders like this one", "Показывать так все папки"),
+            Cmd::Lock => t("Lock the tab", "Замок на вкладку"),
             Cmd::Help => t("Keys", "Горячие клавиши"),
             Cmd::Terminal => t("Terminal here", "Терминал здесь"),
             Cmd::Looks => t("Colours", "Цвета"),
@@ -332,6 +373,7 @@ pub enum Field {
     Jump,
     Project,
     SetName,
+    Words,
 }
 
 /// What the pointer can be over.
@@ -352,7 +394,12 @@ pub enum Hit {
     Pane(usize),
     Tab(usize, usize),
     CloseTab(usize, usize),
+    Unlock(usize, usize),
     NewTab(usize),
+    /// The heading of a group.
+    Group(usize, usize),
+    /// In the foot: how many files of a type there are.
+    Type(usize, String),
     Path(usize),
     Crumb(usize, String),
     /// The arrow behind a part of the path: what else is in that folder.
@@ -385,6 +432,23 @@ pub enum Hit {
     Pick(usize),
     Unpick(usize),
     Labels(usize),
+    Set(Choice),
+}
+/// Something to press in a dialog.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Choice {
+    Way(Way),
+    Exact,
+    Kind(image::Kind),
+    Longest(u32),
+    Quality(u8),
+    Class(Option<Class>),
+    Least(u64),
+    Days(Option<u32>),
+    /// Keep what is set for another time, take one that was kept, or forget it.
+    Keep,
+    Kept(usize),
+    Forget(usize),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JobKey {
@@ -452,6 +516,8 @@ fn job_title(op: &Op) -> String {
         }
         Op::Delete(v, _) => format!("{} {}", t("Deleting", "Удаляю"), many(v)),
         Op::Zip(v, _) => format!("{} {}", t("Packing", "Упаковываю"), many(v)),
+        Op::Unpack(p, _) => format!("{} {}", t("Unpacking", "Распаковываю"), name_of(p)),
+        Op::Images(v, _) => format!("{} {}", t("Converting", "Конвертирую"), many(v)),
         Op::Undo(_) => t("Undoing", "Отменяю").into(),
         Op::Rename(_) => t("Renaming", "Переименовываю").into(),
         Op::NewFolder(..) | Op::NewFile(..) | Op::Tree(..) => t("Creating", "Создаю").into(),
@@ -488,6 +554,7 @@ pub enum Kind {
     Search,
     Twins,
     Biggest,
+    Flat,
 }
 pub struct Found {
     token: u64,
@@ -499,10 +566,12 @@ pub struct Found {
     /// Which files are the same.
     groups: HashMap<String, usize>,
     progress: (u64, u64),
+    /// What is found while the old list is still shown.
+    next: Option<Vec<Rc<Entry>>>,
 }
 impl Found {
     fn new(token: u64) -> Found {
-        Found { token, items: vec![], running: true, kind: Kind::Search, sorted: false, groups: HashMap::new(), progress: (0, 0) }
+        Found { token, items: vec![], running: true, kind: Kind::Search, sorted: false, groups: HashMap::new(), progress: (0, 0), next: None }
     }
 }
 #[derive(Default)]
@@ -528,6 +597,11 @@ pub struct Tab {
     /// Whether there are films in it, and whether anything that has a length.
     films: (bool, bool),
     grid: bool,
+    group: Group,
+    heads: Vec<Head>,
+    /// How many files there are of each type, the most frequent first.
+    types: Vec<(String, usize)>,
+    locked: bool,
     found: Option<Found>,
     rows: Vec<Row>,
     /// Paths to select as soon as they are there.
@@ -538,7 +612,13 @@ impl Tab {
         Tab { path: path.into(), trail: path.into(), ..Default::default() }
     }
     fn saved(s: &SavedTab) -> Tab {
-        Tab { sort: s.sort, grid: s.grid, ..Tab::at(&s.path) }
+        Tab { sort: s.sort, grid: s.grid, group: s.group, locked: s.locked, ..Tab::at(&s.path) }
+    }
+    fn shape(&self) -> Shape {
+        Shape { sort: self.sort, grid: self.grid, group: self.group }
+    }
+    fn wear(&mut self, s: Shape) {
+        (self.sort, self.grid, self.group) = (s.sort, s.grid, s.group);
     }
     fn walk(&mut self, to: &str) {
         self.path = to.into();
@@ -606,6 +686,44 @@ pub enum Dialog {
         bad: bool,
     },
     SetName,
+    Sync {
+        way: Way,
+        exact: bool,
+    },
+    Search {
+        q: Query,
+    },
+    Convert {
+        items: Vec<String>,
+        make: image::Make,
+    },
+}
+/// What a rule for names does, in a few signs.
+fn rule_name(r: &Rule) -> String {
+    let mut v = vec![];
+    if !r.find.is_empty() {
+        v.push(format!("{} → {}", r.find.replace(' ', "␣"), if r.with.is_empty() { "∅".into() } else { r.with.replace(' ', "␣") }));
+    }
+    if !r.pattern.is_empty() {
+        v.push(r.pattern.clone());
+    }
+    match r.case {
+        Case::Keep => {}
+        Case::Lower => v.push("aa".into()),
+        Case::Upper => v.push("AA".into()),
+    }
+    v.join(" · ")
+}
+/// Pictures that can be made into others.
+pub fn is_picture(name: &str) -> bool {
+    ["jpg", "jpeg", "png", "bmp", "tif", "tiff", "webp", "heic", "heif", "avif", "gif", "dng", "cr2", "cr3", "nef", "arw", "jxr"].contains(&extension(name).as_str())
+}
+/// Whether a path leads into an archive, which is only for reading.
+fn packed(p: &str) -> bool {
+    smooth_platform::zip::inside(p).is_some_and(|x| !x.1.is_empty())
+}
+fn is_zip(p: &str) -> bool {
+    extension(name_of(p)) == "zip"
 }
 
 /// Everything that is shown.
@@ -621,6 +739,7 @@ pub struct Model {
     drives: Vec<Drive>,
     /// What is being typed to find a file in the list.
     find: String,
+    ease: ease::Ease,
     facts: Facts,
     /// Films that were asked about, and those that still have to be.
     asked: RefCell<HashSet<String>>,
@@ -696,6 +815,7 @@ impl Model {
             dirs: Dirs::new(),
             drives: vec![],
             find: String::new(),
+            ease: Default::default(),
             facts: Facts::default(),
             asked: Default::default(),
             films_wanted: Default::default(),
@@ -757,6 +877,7 @@ impl Model {
             return match f.kind {
                 Kind::Search => format!("{}: {}", t("Search", "Поиск"), tab.filter),
                 Kind::Twins => format!("{}: {}", t("Doubles", "Дубликаты"), name_of(&tab.path)),
+                Kind::Flat => format!("{}: {}", t("All of", "Всё из"), name_of(&tab.path)),
                 Kind::Biggest => format!("{}: {}", t("Biggest", "Большие"), name_of(&tab.path)),
             };
         }
@@ -769,6 +890,30 @@ impl Model {
         let d = self.drives.iter().find(|d| d.path == p)?;
         Some(if d.label.is_empty() { name_of(p).into() } else { format!("{} ({})", d.label, name_of(p)) })
     }
+    /// How this folder was shown the last time.
+    fn shape_of(&self, path: &str) -> Shape {
+        let p = path.to_lowercase();
+        self.saved.shapes.iter().rev().find(|s| s.0 == p).map_or(self.saved.usual, |s| s.1)
+    }
+    fn keep_shape(&mut self) {
+        let tab = self.tab();
+        if tab.found.is_some() {
+            return;
+        }
+        let (p, s) = (tab.path.to_lowercase(), tab.shape());
+        let v = &mut self.saved.shapes;
+        v.retain(|x| x.0 != p);
+        if s != self.saved.usual {
+            v.push((p, s));
+        }
+        let extra = v.len().saturating_sub(1000);
+        v.drain(..extra);
+    }
+    /// How long the chosen films and sounds are together, and whether all of them have told.
+    fn length(&self, v: &[&Row]) -> Option<(u64, bool)> {
+        let films: Vec<_> = v.iter().filter(|r| !r.e.folder && is_media(&r.e.name)).map(|r| self.film(&r.e)).collect();
+        (films.len() > 1).then(|| (films.iter().flatten().map(|f| f.ms).sum(), films.iter().all(|f| f.is_some())))
+    }
     fn count(&self, tab: &Tab) -> String {
         let size = |r: &Row| if r.e.folder { self.facts.sizes.get(&r.e.path).copied().unwrap_or(0) } else { r.e.size };
         let n = tab.rows.len();
@@ -779,7 +924,11 @@ impl Model {
             return if sum > 0 { format!("{s} · {}", size_text(sum, self.ru)) } else { s };
         }
         let sum: u64 = sel.iter().map(|r| size(r)).sum();
-        format!("{}: {} {} {n} · {}", t("Selected", "Выбрано"), sel.len(), t("of", "из"), size_text(sum, self.ru))
+        let s = format!("{}: {} {} {n} · {}", t("Selected", "Выбрано"), sel.len(), t("of", "из"), size_text(sum, self.ru));
+        match self.length(&sel) {
+            Some((ms, all)) if ms > 0 => format!("{s} · {} {}{}", t("length", "хронометраж"), clock(ms), if all { "" } else { "…" }),
+            _ => s,
+        }
     }
     /// A picture, or `None` while it is being fetched.
     fn picture(&self, key: String, path: &str) -> Option<Rc<Bitmap>> {
@@ -832,21 +981,13 @@ impl Model {
     /// Which rows can be seen.
     fn seen(&self, n: usize, w: f32, h: f32) -> (usize, usize) {
         let tab = self.panes[n].tab();
-        let (per, high) = if tab.grid {
-            let (n, _, ch) = view::cells(self, w);
-            (n, ch)
-        } else {
-            (1, view::ROW)
-        };
-        let a = (tab.scroll.at / high).floor().max(0.0) as usize * per;
-        let b = ((tab.scroll.at + h) / high).ceil().max(0.0) as usize * per;
-        (a.min(tab.rows.len()), b.min(tab.rows.len()))
+        view::between(self, tab, w, tab.scroll.at, tab.scroll.at + h)
     }
     fn clamp(&mut self) {
         for n in 0..2 {
             let Some(b) = self.body(n) else { continue };
             let tab = self.panes[n].tab();
-            let most = (view::total(self, tab.grid, tab.rows.len(), b.w) - b.h).max(0.0);
+            let most = (view::total(self, tab, b.w) - b.h).max(0.0);
             let p = &mut self.panes[n];
             let s = &mut p.tabs[p.active].scroll;
             (s.at, s.to) = (s.at.clamp(0.0, most), s.to.clamp(0.0, most));
@@ -860,10 +1001,12 @@ impl Model {
     fn reveal(&mut self, i: usize) {
         let n = self.active;
         let Some(b) = self.body(n) else { return };
-        let r = view::place(self, self.tab().grid, i, b.w);
+        let r = view::place(self, self.tab(), i, b.w);
+        // The heading comes along with the first one of its group.
+        let head = if self.tab().heads.iter().any(|h| h.row == i) { view::GROUP } else { 0.0 };
         let s = &mut self.tab_mut().scroll;
-        if r.y < s.to {
-            s.to = r.y;
+        if r.y - head < s.to {
+            s.to = r.y - head;
         } else if r.bottom() + 4.0 > s.to + b.h {
             s.to = r.bottom() + 4.0 - b.h;
         }
@@ -876,21 +1019,52 @@ impl Model {
             Some(f) => {
                 let mut v = f.items.clone();
                 v.retain(|e| tab.label == 0 || self.labels.of(&e.path) == tab.label);
-                if f.kind == Kind::Search || f.sorted {
+                if f.kind == Kind::Flat {
+                    let (q, now) = (Query::parse(&tab.filter), smooth_platform::util::local_now());
+                    v.retain(|e| q.fits(e, now));
+                }
+                if matches!(f.kind, Kind::Search | Kind::Flat) || f.sorted {
                     files::order(&mut v, tab.sort, &self.facts);
                 }
                 v.into_iter().map(|e| Row { e, depth: 0, open: false }).collect()
             }
             None => files::rows(
                 &tab.path,
-                &Want { dirs: &self.dirs, open: &tab.open, sort: tab.sort, filter: &tab.filter, hidden: self.saved.hidden, facts: &self.facts, only: if tab.label > 0 { Some(&only) } else { None } },
+                &Want {
+                    dirs: &self.dirs,
+                    open: &tab.open,
+                    sort: tab.sort,
+                    filter: &tab.filter,
+                    hidden: self.saved.hidden,
+                    facts: &self.facts,
+                    only: if tab.label > 0 { Some(&only) } else { None },
+                    now: smooth_platform::util::local_now(),
+                },
             ),
         };
+        let twins = tab.found.as_ref().is_some_and(|f| f.kind == Kind::Twins);
+        let (rows, heads) = match tab.group {
+            _ if tab.path.is_empty() || twins => (rows, vec![]),
+            Group::None => (rows, vec![]),
+            Group::Date => {
+                let now = smooth_platform::util::local_now();
+                groups::gather(rows, |e| groups::by_date(e.modified, now, self.ru))
+            }
+            Group::Kind => groups::gather(rows, |e| groups::by_kind(e, self.ru)),
+            Group::Label => groups::gather(rows, |e| match self.labels.of(&e.path) {
+                0 => (99, label_name(0).into()),
+                n => (n as i64, label_name(n).into()),
+            }),
+        };
+        let mut types: HashMap<String, usize> = HashMap::new();
+        rows.iter().filter(|r| !r.e.folder).for_each(|r| *types.entry(extension(&r.e.name)).or_default() += 1);
+        let mut types: Vec<_> = types.into_iter().filter(|t| !t.0.is_empty()).collect();
+        types.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         let known = self.dirs.contains_key(&tab.path);
         let tab = &mut self.panes[n].tabs[k];
         let was = tab.index(&tab.focus);
         tab.films = (rows.iter().any(|r| is_film(&r.e.name)), rows.iter().any(|r| is_media(&r.e.name)));
-        tab.rows = rows;
+        (tab.rows, tab.heads, tab.types) = (rows, heads, types);
         let there: HashSet<&str> = tab.rows.iter().map(|r| r.e.path.as_str()).collect();
         let sel: Vec<String> = tab.want.iter().filter_map(|w| tab.rows.iter().find(|r| r.e.path.eq_ignore_ascii_case(w)).map(|r| r.e.path.clone())).collect();
         if known {
@@ -935,14 +1109,22 @@ impl Model {
             if !e.path.is_empty() {
                 v.sort_by(|a, b| natural(&a.name, &b.name));
             }
+            // A pinned one stands on top already.
+            v.retain(|x| !m.pinned(&x.path));
             for x in v {
                 add(m, x, x.name.clone(), depth + 1, out);
             }
         }
         let mut out = vec![];
+        for p in &self.saved.pins {
+            add(self, &Entry { folder: true, path: p.clone(), ..Default::default() }, name_of(p).into(), 0, &mut out);
+        }
         add(self, &Entry { folder: true, ..Default::default() }, t("This PC", "Компьютер").into(), 0, &mut out);
         self.tree = out;
         self.settle(TREE);
+    }
+    fn pinned(&self, p: &str) -> bool {
+        self.saved.pins.iter().any(|x| x.eq_ignore_ascii_case(p))
     }
     /// The rows of a list or of the tree, for what moves in them.
     fn lines(&self, place: usize) -> Vec<(&str, usize)> {
@@ -972,9 +1154,21 @@ impl Model {
     }
     /// Leaves only the drives.
     fn shut_tree(&mut self) {
-        let open = || self.tree.iter().filter(|r| r.open && !r.path.is_empty());
-        let top = open().map(|r| r.depth).min();
-        let paths: Vec<String> = open().filter(|r| Some(r.depth) == top).map(|r| r.path.clone()).collect();
+        // Those that are not within another open one.
+        let (mut paths, mut at) = (vec![], None);
+        for r in &self.tree {
+            if r.path.is_empty() {
+                at = None;
+                continue;
+            }
+            if at.is_some_and(|d| r.depth > d) {
+                continue;
+            }
+            at = r.open.then_some(r.depth);
+            if r.open {
+                paths.push(r.path.clone());
+            }
+        }
         self.fold(TREE, &paths, false, true);
         self.tree_open.retain(|p| p.is_empty());
         self.tree_scroll.to = 0.0;
@@ -1164,7 +1358,7 @@ impl Model {
         if n == self.active && !self.find.is_empty() {
             return files::hits(name, &self.find);
         }
-        let f = &self.panes[n].tab().filter;
+        let f = Query::parse(&self.panes[n].tab().filter).words;
         if f.contains(['*', '?']) {
             return vec![];
         }
@@ -1190,6 +1384,8 @@ impl Model {
                 f => f.path.clone(),
             },
             Hit::Labels(_) => Cmd::Labelled.name().into(),
+            Hit::Unlock(..) => t("Locked. A click opens the lock", "Вкладка на замке. Клик снимет замок").into(),
+            Hit::Type(..) => t("Select all of this type", "Выделить все этого типа").into(),
             Hit::Job(_, JobKey::Pause) => t("Pause or go on", "Пауза или дальше").into(),
             Hit::Job(_, JobKey::Stop) => t("Stop", "Остановить").into(),
             Hit::Tab(n, i) => self.panes[*n].tabs.get(*i)?.path.clone(),
@@ -1201,14 +1397,25 @@ impl Model {
     fn save(&mut self) {
         for n in 0..2 {
             let p = &self.panes[n];
-            self.saved.tabs[n] = p.tabs.iter().map(|t| SavedTab { path: t.path.clone(), sort: t.sort, grid: t.grid }).collect();
+            self.saved.tabs[n] = p.tabs.iter().map(|t| SavedTab { path: t.path.clone(), sort: t.sort, grid: t.grid, group: t.group, locked: t.locked }).collect();
             self.saved.active[n] = p.active;
         }
     }
 }
 
+/// The colours of the bar on a darker ground: this window is not glass, and full of small text.
+fn deep(pal: Palette) -> Palette {
+    if !pal.dark {
+        return pal;
+    }
+    let (h, s, l) = pal.solid.hsl();
+    let white = |a: f32| Color::WHITE.alpha(a);
+    Palette { solid: Color::from_hsl(h, s, l * 0.5), dim: white(0.74), faint: white(0.52), raised: white(0.2), line: white(0.11), ..pal }
+}
+
 /// A window full of made-up files, for pictures.
 pub fn sample(name: &str, pal: Palette, w: f32, h: f32) -> Model {
+    let pal = deep(pal);
     let e = |dir: &str, n: &str, size: u64, day: i64| {
         Rc::new(Entry { name: n.into(), path: join(dir, n), folder: size == 0, size, modified: 1_798_000_000 - day * 86_400 - size as i64 % 40_000, hidden: n.starts_with('.') })
     };
@@ -1267,8 +1474,18 @@ pub fn sample(name: &str, pal: Palette, w: f32, h: f32) -> Model {
     if name.contains("rename") {
         let items = m.dirs[&join(work, "SOURCE")].items.clone();
         m.dialog = Some(Dialog::Rename { items, rule: Rule { find: "CAM A".into(), with: "demo".into(), pattern: "*_###".into(), ..Default::default() }, new: vec![], bad: vec![] });
+        m.saved.rules = vec![Rule { find: " ".into(), with: "_".into(), ..Default::default() }, Rule { pattern: "SHOT_###".into(), ..Default::default() }];
         m.renamed();
         m.edit = Some((Field::Rule(2), TextBox::new("*_###")));
+    }
+    if name.contains("drives") {
+        m.tab_mut().path.clear();
+        m.rebuild_all();
+    }
+    if name.contains("group") {
+        m.tab_mut().group = if name.contains("type") { Group::Kind } else { Group::Date };
+        m.tab_mut().locked = true;
+        m.rebuild_all();
     }
     if name.contains("find") {
         m.find = "co".into();
@@ -1329,6 +1546,22 @@ pub fn sample(name: &str, pal: Palette, w: f32, h: f32) -> Model {
         m.dialog = Some(Dialog::Jump { found: places(&m.all_places(), "re"), at: 0 });
         m.edit = Some((Field::Jump, TextBox::new("re")));
     }
+    if name.contains("sync") {
+        m.dialog = Some(Dialog::Sync { way: Way::Right, exact: name.contains("exact") });
+    }
+    if name.contains("query") {
+        m.saved.searches = ["тип:видео размер:>1гб", "render дата:неделя"].map(String::from).into();
+        m.dialog = Some(Dialog::Search { q: Query::parse("CAM type:video size:>1gb date:week") });
+        m.edit = Some((Field::Words, TextBox::new("CAM")));
+    }
+    if name.contains("convert") {
+        let items = ["cover 9.png", "cover 10.png"].map(|n| join(work, n)).into();
+        m.dialog = Some(Dialog::Convert { items, make: image::Make { quality: 90, ..Default::default() } });
+    }
+    if name.contains("pins") {
+        m.saved.pins = vec![r"F:\WORK\DEMO".into()];
+        m.rebuild_all();
+    }
     if name.contains("project") {
         m.dialog = Some(Dialog::Project { dir: work.into(), name: "NEW TEASER".into(), pick: 0, bad: false });
     }
@@ -1369,6 +1602,70 @@ mod tests {
         m.rebuild_all();
         assert_eq!(m.tab().rows.iter().map(|r| r.e.name.as_str()).collect::<Vec<_>>(), ["music.wav"]);
         assert_eq!(m.tab().films, (false, true));
+    }
+    #[test]
+    fn groups_have_room_for_their_headings() {
+        let mut m = model();
+        m.tab_mut().group = Group::Kind;
+        for grid in [false, true] {
+            m.tab_mut().grid = grid;
+            m.rebuild_all();
+            let tab = m.tab();
+            assert!(tab.heads.len() > 3 && tab.heads[0].row == 0);
+            let (w, len) = (700.0, tab.rows.len());
+            let r = |i| view::place(&m, tab, i, w);
+            for h in &tab.heads {
+                assert!(h.row == 0 || r(h.row).y >= r(h.row - 1).bottom() + view::GROUP - 1.0, "{grid} {h:?}");
+            }
+            assert!(view::total(&m, tab, w) >= r(len - 1).bottom());
+            assert_eq!(view::between(&m, tab, w, 0.0, 1e5), (0, len));
+            for i in 0..len {
+                let (a, b) = view::between(&m, tab, w, r(i).y + 1.0, r(i).bottom() - 1.0);
+                assert!(a <= i && i < b, "{grid} {i} {a} {b}");
+            }
+            if !grid {
+                assert!((0..len).all(|i| view::row_at(&m, tab, w, r(i).cy()) == i));
+            }
+        }
+        assert_eq!(tab_types(&m), "mov");
+    }
+    fn tab_types(m: &Model) -> &str {
+        &m.tab().types[0].0
+    }
+    #[test]
+    fn a_pinned_folder_stands_on_top_once() {
+        let mut m = model();
+        m.saved.pins = vec![r"F:\WORK\DEMO".into()];
+        m.rebuild_all();
+        let v: Vec<_> = m.tree.iter().map(|r| r.path.as_str()).collect();
+        assert_eq!(v[0], r"F:\WORK\DEMO");
+        let mut seen = HashSet::new();
+        assert!(v.iter().all(|p| seen.insert(*p)), "{v:?}");
+        assert!(v.contains(&r"F:\WORK\TEASERS") && m.branches());
+        m.shut_tree();
+        assert!(!m.branches() && m.tree.len() == 5);
+    }
+    #[test]
+    fn one_list_can_be_narrowed_down() {
+        let mut m = model();
+        let items = m.dirs[r"F:\WORK\DEMO\SOURCE"].items.clone();
+        m.tab_mut().found = Some(Found { kind: Kind::Flat, items, ..Found::new(1) });
+        m.rebuild_all();
+        assert_eq!(m.tab().rows.len(), 14);
+        m.tab_mut().filter = "type:mov 1".into();
+        m.rebuild_all();
+        assert_eq!(m.tab().rows.len(), 6);
+    }
+    #[test]
+    fn folders_keep_their_look() {
+        let mut m = model();
+        let here = m.tab().path.clone();
+        m.tab_mut().grid = true;
+        m.keep_shape();
+        assert!(m.shape_of(&here.to_lowercase()).grid && !m.shape_of("C:\\").grid);
+        m.tab_mut().grid = false;
+        m.keep_shape();
+        assert!(m.saved.shapes.is_empty());
     }
     #[test]
     fn no_key_does_two_things() {

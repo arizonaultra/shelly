@@ -1145,6 +1145,7 @@ impl App {
             Key::Search => toggle(self, What::Start),
             Key::Clips => toggle(self, What::Clips),
             Key::Player => toggle(self, What::Player),
+            Key::Files => crate::files::summon(),
             Key::Layout(n, true) => self.keep_layout(n),
             Key::Layout(n, false) => self.bring_layout(n),
             Key::Quick => toggle(self, What::Quick(Quick::Main)),

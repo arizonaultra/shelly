@@ -8,7 +8,6 @@ use super::work::{Link, Msg, Player, Works};
 use super::*;
 use smooth_compose::glass::{fade, ui_color};
 use smooth_compose::{Gfx, Layer};
-use smooth_core::color::Color;
 use smooth_core::config::{Config, Theme};
 use smooth_platform::disk::{Line, Picked};
 use smooth_platform::util::{self, hwnd, id};
@@ -70,6 +69,7 @@ enum Act {
     CopyPath(String),
     Favour(String),
     Properties(String),
+    Pin(String),
 }
 enum Grab {
     /// The button went down on a row; nothing has moved yet.
@@ -143,6 +143,17 @@ struct App {
     tabbed: Option<(String, usize, String)>,
     /// Copies that wait for an answer.
     plans: Vec<smooth_platform::bulk::Plan>,
+    /// The settings as they are in the file, as far as this window knows.
+    known: Saved,
+    /// The comparison is only made to make the folders alike.
+    sync_next: bool,
+    /// Whether the tree, the second list and the preview were there the last time.
+    parts: [bool; 3],
+    /// What each of the lists showed: the tab, its folder, and whether that is a search.
+    lay: [(usize, String, bool); 2],
+    /// Something lies over the window.
+    above: bool,
+    second: Option<super::second::Second>,
 }
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -220,7 +231,7 @@ fn look() -> Palette {
         Theme::Auto => sys.dark,
     };
     let accent = Color::parse(&cfg.look.accent).unwrap_or(smooth_core::color::rgb(0xa78bfa));
-    Palette::new(dark, accent, cfg.look.tint)
+    deep(Palette::new(dark, accent, cfg.look.tint))
 }
 
 impl App {
@@ -271,15 +282,46 @@ impl App {
             // Not for every file that is passed with the arrow keys.
             self.timer(LOOK, Some(90));
         }
+        self.stir();
         if self.dirty.contains(&true) || self.moving() {
             unsafe {
                 let _ = InvalidateRect(Some(hwnd(self.win)), None, false);
             }
         }
     }
+    /// Set in motion what is not where it was.
+    fn stir(&mut self) {
+        let s = &self.m.saved;
+        let parts = [s.tree, s.dual, s.view];
+        for (n, on) in parts.into_iter().enumerate() {
+            if on != std::mem::replace(&mut self.parts[n], on) && !self.m.still {
+                self.m.ease.slide(n);
+            }
+        }
+        for n in 0..2 {
+            let (at, tab) = (self.m.panes[n].active, self.m.panes[n].tab());
+            if tab.found.is_none() && !self.m.dirs.contains_key(&tab.path) {
+                continue;
+            }
+            let now = (at, tab.path.clone(), tab.found.is_some());
+            if now != self.lay[n] {
+                self.lay[n] = now;
+                // What was said was about something else.
+                self.hush();
+                if !self.m.still {
+                    self.m.ease.settle(n);
+                }
+            }
+        }
+    }
     fn moving(&self) -> bool {
+        self.m.ease.moving() || self.scrolling()
+    }
+    /// Something moves within the lists.
+    fn scrolling(&self) -> bool {
         let far = |s: &Scroll| (s.at - s.to).abs() > 0.4;
-        self.m.folds.iter().any(|f| f.moving())
+        self.m.ease.moving()
+            || self.m.folds.iter().any(|f| f.moving())
             || self.m.panes.iter().any(|p| p.moving())
             || far(&self.m.tree_scroll)
             || far(&self.m.panes[0].tab().scroll)
@@ -314,10 +356,19 @@ impl App {
                 step(&mut p.tabs[p.active].scroll);
                 p.step(dt);
             }
-            [Part::Tree, Part::Pane(0), Part::Pane(1)].into_iter().for_each(|p| self.touch(p));
+            if self.m.ease.sliding() {
+                self.all();
+            } else if self.scrolling() || !self.m.ease.glowing() {
+                [Part::Tree, Part::Pane(0), Part::Pane(1)].into_iter().for_each(|p| self.touch(p));
+            }
+            for (i, v) in self.spots.iter().enumerate() {
+                self.dirty[i] |= v.iter().any(|s| self.m.ease.has(&s.1));
+            }
+            self.m.ease.step(dt, self.m.hover.as_ref());
         }
         self.stepped = Instant::now();
         self.rolling = busy;
+        let far = self.dirty[4];
         for i in 0..PARTS.len() {
             if std::mem::take(&mut self.dirty[i]) {
                 if let Err(e) = self.paint_part(i) {
@@ -329,6 +380,9 @@ impl App {
                     eprintln!("{e}");
                 }
             }
+        }
+        if let Some(Err(e)) = self.second.as_ref().filter(|_| far).map(|s| s.paint(&self.m, self.player.as_ref())) {
+            eprintln!("{e}");
         }
         let films = self.m.films_wanted.take();
         if !films.is_empty() {
@@ -350,16 +404,25 @@ impl App {
         let shown = part != Part::Over || self.m.over();
         let Some(r) = view::part_rect(&self.m, part).filter(|r| shown && r.w >= 1.0 && r.h >= 1.0) else {
             self.spots[i].clear();
-            return l.visual.SetIsVisible(false);
+            if part == Part::Over && std::mem::take(&mut self.above) && !self.m.still {
+                return smooth_compose::glass::fade(&l.visual, None, 0.0, Duration::from_millis(90), Duration::ZERO);
+            }
+            // Of what is going out, the end is still to be seen.
+            return if part == Part::Over { Ok(()) } else { l.visual.SetIsVisible(false) };
         };
         let k = self.scale;
         let mut spots = vec![];
-        l.paint(r.w, r.h, k, |p| spots = view::draw(part, &self.m, p, r))?;
+        let all = view::whole(&self.m, part, r);
+        l.paint(r.w, r.h, k, |p| spots = view::draw(part, &self.m, p, all))?;
         l.visual.SetOffset(Vector3 { X: (r.x * k).round(), Y: (r.y * k).round(), Z: 0.0 })?;
         l.visual.SetIsVisible(true)?;
+        if part == Part::Over && !std::mem::replace(&mut self.above, true) {
+            let time = if self.m.still { Duration::ZERO } else { Duration::from_millis(110) };
+            smooth_compose::glass::fade(&l.visual, Some(0.0), 1.0, time, Duration::ZERO)?;
+        }
         self.spots[i] = spots;
         if part == Part::View || (part == Part::Over && self.m.big) {
-            self.place_film(r)?;
+            self.place_film(all)?;
         }
         Ok(())
     }
@@ -377,9 +440,10 @@ impl App {
         }
         let s = if self.m.big { super::panels::look_stage(self.m.w, self.m.h) } else { view::stage(r.w, r.h).inset(4.0, 4.0) };
         p.visual.SetOffset(Vector3 { X: s.x * k, Y: s.y * k, Z: 0.0 })?;
-        p.size(s.w * k, s.h * k);
+        // As sharp as the larger of the two screens needs it.
+        p.size(s.w * k, s.h * k, self.second.as_ref().map(|s| s.size()));
         // Where a sound has no picture, its icon stays in sight.
-        let sound = self.m.shown().is_some_and(|e| ["mp3", "wav", "aac", "m4a", "flac", "ogg", "opus", "wma", "aif", "aiff"].contains(&extension(&e.name).as_str()));
+        let sound = self.m.shown().is_some_and(|e| !is_film(&e.name));
         p.visual.SetIsVisible(!sound)
     }
     fn resized(&mut self, w: i32, h: i32) {
@@ -409,6 +473,7 @@ impl App {
         }
     }
     fn restyle(&mut self) {
+        self.m.still = !util::system_look().animations;
         let pal = look();
         let key = format!("{pal:?}");
         if key == self.look {
@@ -434,8 +499,12 @@ impl App {
 
     fn go(&mut self, n: usize, path: &str, note: bool) {
         let was = self.m.panes[n].tab().path.clone();
+        let shape = self.m.shape_of(path);
         let p = &mut self.m.panes[n];
         let tab = &mut p.tabs[p.active];
+        if was != path {
+            tab.wear(shape);
+        }
         if tab.found.take().is_some() {
             self.works.stop_search();
         }
@@ -481,10 +550,15 @@ impl App {
         }
         self.list(path);
         // The tree opens on the way there.
-        let mut at = parent(path);
+        let mut at = if self.m.pinned(path) { String::new() } else { parent(path) };
         while !at.is_empty() {
             self.m.tree_open.insert(at.clone());
-            at = parent(&at);
+            at = if self.m.pinned(&at) { String::new() } else { parent(&at) };
+        }
+        if n == 0 && !same && self.m.saved.dual {
+            if let Some(p) = self.m.saved.pairs.iter().find_map(|x| x.beside(path)) {
+                self.works.pair(path.into(), p);
+            }
         }
         self.m.rebuild_all();
         if let Some(y) = left {
@@ -521,9 +595,11 @@ impl App {
         }
     }
     fn new_tab(&mut self, n: usize, path: &str) {
+        let old = self.m.panes[n].tab();
+        let shape = if old.path == path { old.shape() } else { self.m.shape_of(path) };
+        let mut tab = Tab::at(path);
+        tab.wear(shape);
         let p = &mut self.m.panes[n];
-        let old = p.tab();
-        let tab = Tab { sort: old.sort, grid: old.grid, ..Tab::at(path) };
         p.insert(p.active + 1, tab, !util::system_look().animations);
         p.active += 1;
         self.m.active = n;
@@ -540,6 +616,9 @@ impl App {
         self.retitle();
     }
     fn close_tab(&mut self, n: usize, k: usize) {
+        if self.m.panes[n].tabs[k].locked {
+            return self.say(t("This tab is locked", "Эта вкладка на замке"));
+        }
         if self.m.panes[n].tabs.len() < 2 {
             // The last one of the window closes the window.
             if n == 0 && !self.m.saved.dual {
@@ -562,8 +641,10 @@ impl App {
     }
     fn open(&mut self, i: usize) {
         let Some(e) = self.m.tab().rows.get(i).map(|r| r.e.clone()) else { return };
-        if e.folder {
+        if e.folder || is_zip(&e.path) && !packed(&e.path) {
             self.go(self.m.active, &e.path, true);
+        } else if packed(&e.path) {
+            self.works.take(vec![e.path.clone()], true);
         } else {
             self.later.push(Later::Open(e.path.clone()));
         }
@@ -609,7 +690,11 @@ impl App {
             scroll.put(scroll.at + past * 0.5);
             self.m.clamp();
             let at = s.pane.map_or(self.m.tree_scroll.at, |n| self.m.panes[n].tab().scroll.at);
-            let to = ((y.clamp(r.y, r.bottom() - 1.0) - r.y + at) / view::ROW).max(0.0) as usize;
+            let y = y.clamp(r.y, r.bottom() - 1.0) - r.y + at;
+            let to = match s.pane {
+                Some(n) => view::row_at(&self.m, self.m.panes[n].tab(), r.w, y),
+                None => (y / view::ROW).max(0.0) as usize,
+            };
             let rows: Vec<(&str, Option<bool>)> = match s.pane {
                 Some(n) => self.m.panes[n].tab().rows.iter().map(|r| (r.e.path.as_str(), r.e.folder.then_some(r.open))).collect(),
                 // Everything is in the first one; it only closes when it is meant.
@@ -637,7 +722,25 @@ impl App {
                 }
             }
             self.m.saved.recent.truncate(150);
+            let base = &self.known;
+            let mine = &mut self.m.saved;
+            macro_rules! theirs {
+                ($($f:ident)*) => { $(if mine.$f == base.$f { mine.$f = s.$f; })* };
+            }
+            // Each folder on its own.
+            let mut v = s.shapes;
+            let of = |v: &[(String, Shape)], p: &str| v.iter().find(|x| x.0 == p).map(|x| x.1);
+            for p in mine.shapes.iter().chain(&base.shapes).map(|x| &x.0) {
+                let now = of(&mine.shapes, p);
+                if now != of(&base.shapes, p) {
+                    v.retain(|x| x.0 != *p);
+                    v.extend(now.map(|x| (p.clone(), x)));
+                }
+            }
+            mine.shapes = v;
+            theirs!(favourites usual pairs searches rules pins templates);
         }
+        self.known = self.m.saved.clone();
         if let Ok(s) = serde_json::to_string_pretty(&self.m.saved) {
             let _ = std::fs::create_dir_all(util::data_dir());
             let _ = smooth_core::store::write_atomic(&store(), s.as_bytes());
@@ -708,12 +811,19 @@ impl App {
                 let p = &mut self.m.panes[n];
                 let k = p.active;
                 let tab = &mut p.tabs[k];
-                if tab.found.take().is_some() {
+                // All files in one list are narrowed down where they are.
+                if tab.found.as_ref().is_some_and(|f| f.kind != Kind::Flat) {
+                    tab.found = None;
                     self.works.stop_search();
                 }
                 tab.filter = s;
                 tab.scroll.put(0.0);
                 self.m.rebuild(n, k);
+            }
+            Field::Words => {
+                if let Some(Dialog::Search { q }) = &mut self.m.dialog {
+                    q.words = s.trim().into();
+                }
             }
             Field::Rule(i) => {
                 if let Some(Dialog::Rename { rule, .. }) = &mut self.m.dialog {
@@ -743,7 +853,7 @@ impl App {
             let tab = self.m.panes[n].tab();
             (tab.path.clone(), tab.filter.trim().to_string())
         };
-        if what.is_empty() {
+        if what.is_empty() || self.m.panes[n].tab().found.as_ref().is_some_and(|f| f.kind == Kind::Flat) {
             return;
         }
         if path.is_empty() {
@@ -769,6 +879,10 @@ impl App {
                 self.begin(Field::Rule(0), "");
             }
             Some(Dialog::Pattern) => self.begin(Field::Pattern, ""),
+            Some(Dialog::Search { q }) => {
+                let s = q.words.clone();
+                self.begin(Field::Words, &s);
+            }
             Some(Dialog::SetName) => {
                 let s = self.m.title(self.m.tab());
                 self.begin(Field::SetName, &s);
@@ -824,6 +938,36 @@ impl App {
                 tab.sel = tab.rows.iter().filter(|r| !s.trim().is_empty() && matches(&r.e.name, &s)).map(|r| r.e.path.clone()).collect();
                 tab.focus = tab.rows.iter().find(|r| tab.sel.contains(&r.e.path)).map(|r| r.e.path.clone());
             }
+            Some(Dialog::Sync { way, exact }) => {
+                let Some(s) = self.m.diff.as_ref().map(|d| d.sync(*way, *exact)) else { return self.dialog(None) };
+                if s.items.is_empty() && s.gone.is_empty() {
+                    return;
+                }
+                self.dialog(None);
+                if !s.gone.is_empty() {
+                    self.op(Op::Delete(s.gone, false));
+                }
+                if !s.items.is_empty() {
+                    self.op(Op::Put { cut: false, items: s.items, over: true, swept: vec![] });
+                }
+            }
+            Some(Dialog::Search { q }) => {
+                // A name typed as a condition counts as one.
+                let s = Query::parse(&q.text(self.m.ru)).text(self.m.ru);
+                if s.is_empty() {
+                    return;
+                }
+                let n = self.m.active;
+                self.dialog(None);
+                self.m.tab_mut().found = None;
+                self.m.tab_mut().filter = s;
+                self.search(n);
+            }
+            Some(Dialog::Convert { items, make }) => {
+                let op = Op::Images(items.clone(), *make);
+                self.dialog(None);
+                self.op(op);
+            }
             Some(Dialog::Clash { plan, answers, .. }) => {
                 let op = plan.clone().settle(answers);
                 self.dialog(None);
@@ -870,12 +1014,13 @@ impl App {
             }),
             Act::CloseOthers(n, k) => {
                 let moves = util::system_look().animations;
-                for j in (0..self.m.panes[n].tabs.len()).rev().filter(|j| *j != k) {
+                let stays = self.m.panes[n].tabs[k].path.clone();
+                for j in (0..self.m.panes[n].tabs.len()).rev().filter(|j| *j != k && !self.m.panes[n].tabs[*j].locked).collect::<Vec<_>>() {
                     let name = moves.then(|| self.m.title(&self.m.panes[n].tabs[j]));
                     self.m.panes[n].remove(j, name);
                 }
-                self.m.panes[n].active = 0;
-                self.show_tab(n, 0);
+                let left = self.m.panes[n].tabs.iter().position(|t| t.path == stays).unwrap_or(0);
+                self.show_tab(n, left);
             }
             Act::FavTabs(i) => {
                 let set = Some(Box::new(self.tab_set()));
@@ -897,6 +1042,17 @@ impl App {
                 }
             }
             Act::Favour(p) => self.favour(vec![p]),
+            Act::Pin(p) => {
+                let v = &mut self.m.saved.pins;
+                let n = v.len();
+                v.retain(|x| !x.eq_ignore_ascii_case(&p));
+                if v.len() == n {
+                    v.push(p);
+                }
+                self.save();
+                self.m.rebuild_all();
+                self.all();
+            }
             Act::Properties(p) => self.later.push(Later::Properties(vec![p])),
             Act::Expand(p) => {
                 if let Some(i) = self.m.tree.iter().position(|r| r.path == p) {
@@ -911,6 +1067,8 @@ impl App {
     }
     fn run(&mut self, c: Cmd) {
         let n = self.m.active;
+        // What was typed may be what is meant.
+        let fits: Vec<String> = if c == Cmd::Pattern { self.m.fitting().into_iter().map(|i| self.m.tab().rows[i].e.path.clone()).collect() } else { vec![] };
         self.m.find.clear();
         self.m.note = None;
         self.all();
@@ -920,7 +1078,8 @@ impl App {
             Cmd::Open => {
                 let v = self.m.chosen();
                 match v.as_slice() {
-                    [one] if one.folder => self.go(n, &one.path.clone(), true),
+                    [one] if one.folder || is_zip(&one.path) && !packed(&one.path) => self.go(n, &one.path.clone(), true),
+                    v if v.len() <= 20 && v.iter().any(|e| packed(&e.path)) => self.works.take(v.iter().filter(|e| !e.folder).map(|e| e.path.clone()).collect(), true),
                     // Opening a hundred files at once is surely a slip.
                     v if v.len() <= 20 => {
                         let v: Vec<_> = v.iter().filter(|e| !e.folder).map(|e| Later::Open(e.path.clone())).collect();
@@ -1044,6 +1203,12 @@ impl App {
                 if v.is_empty() {
                     return;
                 }
+                if v.iter().any(|p| packed(p)) {
+                    if c == Cmd::Cut {
+                        return self.only_reading();
+                    }
+                    return self.works.take(v, false);
+                }
                 match disk::copy(&v, c == Cmd::Cut) {
                     Ok(()) => {
                         let s = if c == Cmd::Cut { t("Cut", "Вырезано") } else { t("Copied", "Скопировано") };
@@ -1090,6 +1255,27 @@ impl App {
             }
             Cmd::Redo => self.redo(),
             Cmd::Compare => self.compare(),
+            Cmd::Sync => self.sync(),
+            Cmd::Flat => self.flat(),
+            Cmd::Pair => self.pair(),
+            Cmd::Search => {
+                let q = Query::parse(&self.m.tab().filter);
+                self.dialog(Some(Dialog::Search { q }));
+            }
+            Cmd::Convert => {
+                let items: Vec<String> = self.m.chosen().iter().filter(|e| !e.folder && is_picture(&e.name) && !packed(&e.path)).map(|e| e.path.clone()).collect();
+                if items.is_empty() {
+                    return self.say(t("Choose some pictures first", "Сначала выбери картинки"));
+                }
+                self.dialog(Some(Dialog::Convert { items, make: image::Make { quality: 90, ..Default::default() } }));
+            }
+            Cmd::Unpack => {
+                for p in self.paths().into_iter().filter(|p| is_zip(p) && !packed(p)) {
+                    let d = parent(&p);
+                    let to = join(&d, &disk::free_name(&d, files::split(name_of(&p)).0, ""));
+                    self.op(Op::Unpack(p, to));
+                }
+            }
             Cmd::Twins => self.gather(Kind::Twins),
             Cmd::Biggest => self.gather(Kind::Biggest),
             Cmd::Verify => self.verify(),
@@ -1110,12 +1296,19 @@ impl App {
                 let line = |c: Cmd| (Line::new(c.line()), Act::Do(c));
                 let tick = |c: Cmd, on: bool| (Line { on, ..Line::new(c.line()) }, Act::Do(c));
                 let gap = || (Line::new(""), Act::None);
+                let flat = self.m.tab().found.as_ref().is_some_and(|f| f.kind == Kind::Flat);
                 let mut v = vec![
                     line(Cmd::Project),
                     line(Cmd::Jump),
                     line(Cmd::SaveSet),
                     gap(),
+                    line(Cmd::Search),
+                    tick(Cmd::Flat, flat),
+                    gap(),
                     tick(Cmd::Compare, self.m.diff.is_some()),
+                    line(Cmd::Sync),
+                    tick(Cmd::Pair, self.paired().is_some()),
+                    gap(),
                     line(Cmd::Twins),
                     line(Cmd::Biggest),
                     line(Cmd::Sizes),
@@ -1123,12 +1316,19 @@ impl App {
                     tick(Cmd::Films, self.m.saved.films),
                     tick(Cmd::Verify, self.m.saved.verify),
                     gap(),
+                    tick(Cmd::Second, self.second.is_some()),
                     line(Cmd::Redo),
                 ];
                 v[0].0.grey = !here;
-                v[4].0.grey = !self.m.saved.dual;
-                (v[5].0.grey, v[6].0.grey) = (dir.is_empty(), dir.is_empty());
-                v[12].0.grey = self.m.redo.is_empty();
+                for (l, a) in &mut v {
+                    let Act::Do(c) = a else { continue };
+                    l.grey |= match c {
+                        Cmd::Compare | Cmd::Sync | Cmd::Pair => !self.m.saved.dual,
+                        Cmd::Twins | Cmd::Biggest | Cmd::Search | Cmd::Flat => dir.is_empty(),
+                        Cmd::Redo => self.m.redo.is_empty(),
+                        _ => false,
+                    };
+                }
                 self.menu(v, vec![]);
             }
             Cmd::All => {
@@ -1138,6 +1338,10 @@ impl App {
             Cmd::Invert => {
                 let tab = self.m.tab_mut();
                 tab.sel = tab.rows.iter().map(|r| r.e.path.clone()).filter(|p| !tab.sel.contains(p)).collect();
+            }
+            Cmd::Pattern if !fits.is_empty() => {
+                self.say(format!("{}: {}", t("Selected", "Выделено"), fits.len()));
+                self.choose(fits, false);
             }
             Cmd::Pattern => self.dialog(Some(Dialog::Pattern)),
             Cmd::Names | Cmd::Paths => {
@@ -1188,11 +1392,22 @@ impl App {
             }
             Cmd::Details | Cmd::Grid => {
                 self.m.tab_mut().grid = c == Cmd::Grid;
-                self.m.clamp();
-                let tab = self.m.tab();
-                if let Some(i) = tab.index(&tab.focus) {
-                    self.m.reveal(i);
-                }
+                self.reshaped();
+            }
+            Cmd::Grouping => self.group_menu(),
+            Cmd::Group(g) => {
+                self.m.tab_mut().group = g;
+                self.reshaped();
+            }
+            Cmd::Usual => {
+                self.m.saved.usual = self.m.tab().shape();
+                self.m.saved.shapes.clear();
+                self.save();
+                self.say(t("All folders look like this now", "Теперь все папки показываются так"));
+            }
+            Cmd::Lock => {
+                self.m.tab_mut().locked ^= true;
+                self.save();
             }
             Cmd::Shut => {
                 self.tree_to = None;
@@ -1233,6 +1448,7 @@ impl App {
                 self.m.clamp();
             }
             Cmd::Look => self.look_at(true),
+            Cmd::Second => self.show_far(self.second.is_none()),
             Cmd::Help => self.dialog(Some(Dialog::Help)),
             Cmd::Looks => {
                 let saved = &self.m.saved;
@@ -1316,13 +1532,20 @@ impl App {
     }
     /// Copy or move files into a folder.
     fn put(&mut self, v: Vec<String>, to: &str, cut: bool) {
-        if let Some(p) = v.iter().find(|p| within(to, p) && (cut || !p.eq_ignore_ascii_case(to))) {
+        if let Some(p) = v.iter().find(|p| within(to, p)) {
             if std::path::Path::new(p).is_dir() {
                 return self.say(t("A folder cannot go into itself", "Папку нельзя положить в саму себя"));
             }
         }
         if cut && v.iter().all(|p| parent(p).eq_ignore_ascii_case(to)) {
             return;
+        }
+        let out = v.iter().any(|p| packed(p));
+        if smooth_platform::zip::inside(to).is_some() || out && cut {
+            return self.only_reading();
+        }
+        if out {
+            return self.op(Op::Copy(v, to.into()));
         }
         self.m.busy += 1;
         self.works.plan(v, to.into(), cut);
@@ -1362,6 +1585,29 @@ impl App {
         }
         self.film = None;
         self.m.play = None;
+        self.touch(Part::View);
+    }
+    /// What is chosen on another screen, or no longer.
+    fn show_far(&mut self, on: bool) {
+        self.second = None;
+        if on {
+            match super::second::Second::open(&self.gfx, hwnd(self.win)) {
+                Ok(Some(s)) => self.second = Some(s),
+                Ok(None) => self.say(t("There is only one screen", "Второго монитора нет")),
+                Err(e) => self.say(e.message()),
+            }
+            self.timer(LOOK, Some(90));
+        } else if !self.m.big {
+            self.stop_film();
+        }
+        self.touch(Part::View);
+        self.touch(Part::Over);
+    }
+    /// The screens changed, or the window went to another one.
+    fn far_again(&mut self) {
+        if self.second.as_ref().is_some_and(|s| !s.fits(hwnd(self.win))) {
+            self.show_far(true);
+        }
     }
     fn film(&mut self) {
         let Some(e) = self.m.shown() else { return };
@@ -1476,7 +1722,19 @@ impl App {
                         for k in 0..self.m.panes[n].tabs.len() {
                             if let Some(f) = self.m.panes[n].tabs[k].found.as_mut().filter(|f| f.token == token) {
                                 f.running = !done;
-                                f.items.extend(v.iter().cloned().map(Rc::new));
+                                let new = v.iter().cloned().map(Rc::new);
+                                match &mut f.next {
+                                    Some(x) => {
+                                        x.extend(new);
+                                        if done {
+                                            f.items = f.next.take().unwrap_or_default();
+                                        }
+                                    }
+                                    None => f.items.extend(new),
+                                }
+                                if done && f.items.len() >= work::MOST {
+                                    self.m.note = Some(format!("{} {}", t("Only the first", "Показаны только первые"), f.items.len()));
+                                }
                                 self.m.rebuild(n, k);
                             }
                         }
@@ -1519,6 +1777,17 @@ impl App {
                     }
                     self.touch(Part::Over);
                 }
+                Msg::Paired(here, there) => {
+                    if self.m.saved.dual && self.m.panes[0].tab().path == here && !self.m.panes[1].tab().path.eq_ignore_ascii_case(&there) {
+                        self.go(1, &there, true);
+                    }
+                }
+                Msg::Taken(Err(e), _) => self.say(e),
+                Msg::Taken(Ok(v), true) => self.later.extend(v.into_iter().map(Later::Open)),
+                Msg::Taken(Ok(v), false) => match disk::copy(&v, false) {
+                    Ok(()) => self.say(format!("{}: {}", t("Copied", "Скопировано"), v.len())),
+                    Err(e) => self.say(e.message()),
+                },
                 Msg::Template(name, v) => self.keep_template(name, v),
                 Msg::Changed(p) => self.list(&p),
                 Msg::Resolved(n, p, Some(true)) => self.go(n, &p, true),
@@ -1561,10 +1830,12 @@ impl App {
         if !matches!(op, Op::NewFolder(..) | Op::NewFile(..)) {
             self.name_next = false;
         }
+        // With Tab the next name is being typed already; what comes back must not take the focus from it.
+        let naming = matches!(self.m.edit, Some((Field::Name(_), _)));
         for p in &mut self.m.panes {
             let k = p.active;
             let tab = &mut p.tabs[k];
-            if out.made.iter().any(|m| parent(m).eq_ignore_ascii_case(&tab.path) || tab.open.contains(&parent(m))) {
+            if !naming && out.made.iter().any(|m| tab.found.is_some() || parent(m).eq_ignore_ascii_case(&tab.path) || tab.open.contains(&parent(m))) {
                 tab.want = out.made.clone();
             }
             // What was found is no folder that could be read again.
@@ -1581,6 +1852,7 @@ impl App {
         for d in self.m.used() {
             self.list(&d);
         }
+        self.flat_again();
         self.works.drives();
         self.lists();
         if self.closing && self.m.busy == 0 && self.plans.is_empty() {
@@ -1645,6 +1917,9 @@ impl App {
         if h.as_ref().is_some_and(|h| self.spots[5].iter().any(|s| &s.1 == h)) {
             self.touch(Part::Over);
         }
+        if !self.m.still {
+            self.m.ease.hover(self.m.hover.as_ref(), h.as_ref());
+        }
         self.m.hover = h;
         self.hush();
         self.timer(TIP, self.m.hover.as_ref().filter(|h| self.m.card_for(h).is_some() || self.m.tip_for(h).is_some()).map(|_| 600));
@@ -1688,7 +1963,7 @@ impl App {
                     let band = rect(a.min(cx), b.min(cy), (a - cx).abs(), (b - cy).abs());
                     let mut sel = base.clone();
                     for (i, row) in tab.rows.iter().enumerate() {
-                        let q = view::place(&self.m, tab.grid, i, r.w);
+                        let q = view::place(&self.m, tab, i, r.w);
                         if q.x < band.right() && q.right() > band.x && q.y < band.bottom() && q.bottom() > band.y {
                             sel.insert(row.e.path.clone());
                         }
@@ -1706,7 +1981,7 @@ impl App {
             Grab::Bar(n, off) => {
                 if let Some(b) = self.m.body(*n) {
                     let tab = self.m.panes[*n].tab();
-                    let total = view::total(&self.m, tab.grid, tab.rows.len(), b.w);
+                    let total = view::total(&self.m, tab, b.w);
                     let h = view::thumb(b, total, 0.0).h;
                     let to = (y - off - b.y) / (b.h - h).max(1.0) * (total - b.h);
                     let p = &mut self.m.panes[*n];
@@ -1825,7 +2100,17 @@ impl App {
         }
         let Some(h) = h else { return };
         if let Some(n) = match &h {
-            Hit::Pane(n) | Hit::Tab(n, _) | Hit::NewTab(n) | Hit::Path(n) | Hit::Crumb(n, _) | Hit::Head(n, _) | Hit::Body(n) | Hit::Row(n, _) | Hit::Arrow(n, _) => Some(*n),
+            Hit::Pane(n)
+            | Hit::Tab(n, _)
+            | Hit::NewTab(n)
+            | Hit::Path(n)
+            | Hit::Crumb(n, _)
+            | Hit::Head(n, _)
+            | Hit::Group(n, _)
+            | Hit::Type(n, _)
+            | Hit::Body(n)
+            | Hit::Row(n, _)
+            | Hit::Arrow(n, _) => Some(*n),
             Hit::Text(Field::Filter(n)) => Some(*n),
             _ => None,
         } {
@@ -1934,8 +2219,23 @@ impl App {
                         self.m.film(&r.e);
                     });
                 }
-                self.m.rebuild_all();
-                self.lists();
+                self.reshaped();
+            }
+            Hit::Group(n, g) => {
+                let tab = self.m.panes[n].tab();
+                let Some(h) = tab.heads.get(g) else { return };
+                let end = tab.heads.get(g + 1).map_or(tab.rows.len(), |h| h.row);
+                let v = tab.rows[h.row..end].iter().filter(|r| r.depth == 0).map(|r| r.e.path.clone()).collect();
+                self.choose(v, mods & C != 0);
+            }
+            Hit::Type(n, ext) => {
+                let v = self.m.panes[n].tab().rows.iter().filter(|r| !r.e.folder && extension(&r.e.name) == ext).map(|r| r.e.path.clone()).collect();
+                self.choose(v, mods & C != 0);
+            }
+            Hit::Unlock(n, k) => {
+                self.m.panes[n].tabs[k].locked = false;
+                self.save();
+                self.all();
             }
             Hit::Edge(_, c) => {
                 let i = if c == Col::Size {
@@ -1981,7 +2281,7 @@ impl App {
             Hit::Bar(n) => {
                 if let Some(b) = self.m.body(n) {
                     let tab = self.m.panes[n].tab();
-                    let r = view::thumb(b, view::total(&self.m, tab.grid, tab.rows.len(), b.w), tab.scroll.at);
+                    let r = view::thumb(b, view::total(&self.m, tab, b.w), tab.scroll.at);
                     let off = if y >= r.y && y < r.bottom() { y - r.y } else { r.h / 2.0 };
                     self.grab = Some(Grab::Bar(n, off));
                     self.moved(x, y);
@@ -2034,6 +2334,7 @@ impl App {
             }
             Hit::Unpick(k) => self.drop_template(k),
             Hit::Ok => self.accept(),
+            Hit::Set(c) => self.set(c),
             Hit::Case(c) => {
                 if let Some(Dialog::Rename { rule, .. }) = &mut self.m.dialog {
                     rule.case = c;
@@ -2125,6 +2426,8 @@ impl App {
                     line(Cmd::Grid),
                     line(Cmd::Hidden),
                     gap(),
+                    line(Cmd::Grouping),
+                    line(Cmd::Flat),
                     line(Cmd::Sizes),
                     line(Cmd::Refresh),
                     line(Cmd::Terminal),
@@ -2135,9 +2438,9 @@ impl App {
                 v[4].0.on = !self.m.tab().grid;
                 v[5].0.on = self.m.tab().grid;
                 v[6].0.on = self.m.saved.hidden;
-                v[12].0.grey = self.m.undo.is_empty();
+                v[14].0.grey = self.m.undo.is_empty();
                 let here = !self.m.tab().path.is_empty() && self.m.tab().found.is_none();
-                [0, 1, 2, 8, 10].into_iter().for_each(|i| v[i].0.grey = !here);
+                [0, 1, 2, 10, 12].into_iter().for_each(|i| v[i].0.grey = !here);
                 self.menu(v, vec![]);
             }
             Some(Hit::Fav(i)) => {
@@ -2172,6 +2475,10 @@ impl App {
                 ];
                 let mut v = v;
                 if !p.is_empty() {
+                    if !is_root(&p) {
+                        let s = if self.m.pinned(&p) { t("Unpin from the top", "Открепить") } else { t("Pin to the top", "Закрепить наверху") };
+                        v.push(text(s, Act::Pin(p.clone())));
+                    }
                     v.push(text(t("Make a template of its folders", "Сделать шаблоном проекта"), Act::Template(p.clone())));
                     v.extend(about(p));
                 }
@@ -2195,10 +2502,24 @@ impl App {
                     self.menu(v, vec![]);
                 }
             }
-            Some(Hit::Tab(n, k)) => {
+            Some(Hit::Head(n, _) | Hit::Group(n, _)) => {
+                self.m.active = n;
+                self.group_menu();
+            }
+            Some(Hit::Tab(n, k) | Hit::Unlock(n, k)) => {
                 self.show_tab(n, k);
+                let mut lock = line(Cmd::Lock);
+                lock.0.on = self.m.tab().locked;
                 self.menu(
-                    vec![line(Cmd::NewTab), line(Cmd::Reopen), line(Cmd::CloseTab), text(t("Close the other tabs", "Закрыть остальные вкладки"), Act::CloseOthers(n, k)), gap(), line(Cmd::Favourite)],
+                    vec![
+                        line(Cmd::NewTab),
+                        line(Cmd::Reopen),
+                        lock,
+                        line(Cmd::CloseTab),
+                        text(t("Close the other tabs", "Закрыть остальные вкладки"), Act::CloseOthers(n, k)),
+                        gap(),
+                        line(Cmd::Favourite),
+                    ],
                     vec![],
                 );
             }
@@ -2215,6 +2536,10 @@ impl App {
         if folder {
             l.extend([line(Cmd::OpenTab), line(Cmd::OpenOther), line(Cmd::Favourite), line(Cmd::Sizes)]);
             if let [one] = v.as_slice() {
+                if one.folder && !is_root(&one.path) {
+                    let s = if self.m.pinned(&one.path) { t("Unpin from the tree", "Открепить в дереве") } else { t("Pin in the tree", "Закрепить в дереве") };
+                    l.push((Line::new(s), Act::Pin(one.path.clone())));
+                }
                 l.push((Line::new(t("Make a template of its folders", "Сделать шаблоном проекта")), Act::Template(one.path.clone())));
             }
             l.push(gap());
@@ -2222,6 +2547,12 @@ impl App {
         l.extend([line(Cmd::Mark), gap()]);
         if self.m.saved.dual {
             l.extend([line(Cmd::CopyTo), line(Cmd::MoveTo)]);
+        }
+        if v.iter().any(|e| !e.folder && is_picture(&e.name)) {
+            l.push(line(Cmd::Convert));
+        }
+        if v.iter().any(|e| is_zip(&e.path)) {
+            l.push(line(Cmd::Unpack));
         }
         l.extend([line(Cmd::RenameMany), line(Cmd::Zip), line(Cmd::Paths), gap()]);
         // The shell builds one menu for one folder.
@@ -2313,6 +2644,13 @@ impl App {
                 if let Some(i) = self.m.fitting_next(k == VK_UP) {
                     self.found(i);
                 }
+                return true;
+            }
+            // Under a heading the lines begin anew.
+            if matches!(k, VK_UP | VK_DOWN) && per > 1 && !self.m.tab().heads.is_empty() && self.m.tab().focus.is_some() {
+                let i = self.m.tab().index(&self.m.tab().focus).unwrap_or(0);
+                let by = self.beside(k == VK_DOWN).map_or(0, |j| j as isize - i as isize);
+                self.step(by, add, only);
                 return true;
             }
             if let Some(by) = by {
@@ -2575,9 +2913,9 @@ impl App {
             JOBS => self.jobs_tick(),
             LOOK => {
                 self.timer(LOOK, None);
-                if let Some(e) = self.m.shown().filter(|_| self.m.saved.view || self.m.big) {
+                if let Some(e) = self.m.shown().filter(|_| self.m.saved.view || self.m.big || self.second.is_some()) {
                     self.works.info(&e);
-                    if self.m.big && is_media(&e.name) && self.player.is_none() {
+                    if (self.m.big || self.second.is_some()) && is_media(&e.name) && self.player.is_none() {
                         self.film();
                     }
                 }
@@ -3029,8 +3367,16 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_SETTINGCHANGE | RESTYLE => {
                 with(|a| a.restyle());
             }
+            WM_EXITSIZEMOVE => {
+                with(|a| a.far_again());
+            }
+            ALONE => {
+                with(|a| a.show_far(false));
+                return LRESULT(0);
+            }
             WM_DISPLAYCHANGE => {
                 with(|a| {
+                    a.far_again();
                     a.gfx.recover();
                     a.all();
                 });
@@ -3060,6 +3406,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 let busy = with(|a| {
                     a.keep_place();
                     a.save();
+                    a.second = None;
                     a.stop_film();
                     // Files on their way arrive first.
                     a.closing = a.m.busy > 0;
@@ -3164,6 +3511,8 @@ pub fn run(path: &str) -> Result<()> {
         let (tx, rx) = std::sync::mpsc::channel();
         let works = Works::new(Link { tx, win: id(win) })?;
         let maximized = saved.maximized;
+        let known = saved.clone();
+        let parts = [saved.tree, saved.dual, saved.view];
         let mut app = App {
             m: Model::new(saved, look()),
             win: id(win),
@@ -3201,6 +3550,12 @@ pub fn run(path: &str) -> Result<()> {
             held: None,
             tabbed: None,
             plans: vec![],
+            known,
+            sync_next: false,
+            parts,
+            lay: Default::default(),
+            above: false,
+            second: None,
         };
         app.m.labels = more::read_labels();
         app.restyle();
@@ -3240,6 +3595,8 @@ pub fn run(path: &str) -> Result<()> {
 
 /// The settings were saved: the look may be another one now.
 const RESTYLE: u32 = WM_APP + 40;
+/// The other screen was clicked.
+pub const ALONE: u32 = WM_APP + 41;
 
 fn tell_all(m: u32) {
     unsafe {
@@ -3253,6 +3610,15 @@ fn tell_all(m: u32) {
 /// Have every window of the file manager take the colours from the settings again.
 pub fn restyle_all() {
     tell_all(RESTYLE);
+}
+/// Win+E: the window that is open comes to the front; if it is there already, one more opens.
+pub fn summon() {
+    let h = unsafe { FindWindowW(CLASS, None) }.unwrap_or_default();
+    if h.is_invalid() || smooth_platform::wins::foreground() == id(h) {
+        let _ = std::env::current_exe().and_then(|e| std::process::Command::new(e).arg("--files").spawn());
+    } else {
+        smooth_platform::wins::activate(id(h));
+    }
 }
 /// Ask every window of the file manager to close, for a new version of this program.
 pub fn close_all() {

@@ -4,7 +4,7 @@ use super::view::*;
 use super::*;
 use smooth_compose::{Align, TextStyle};
 use smooth_core::color::{rgb, Color};
-use smooth_platform::bulk::{Answer, Phase};
+use smooth_platform::bulk::{Answer, Phase, Way};
 
 pub fn label_color(id: u8) -> Color {
     rgb([0x000000, 0x4ade80, 0x60a5fa, 0xfb923c, 0xef4444, 0xfacc15, 0xa855f7, 0xf472b6, 0x22d3ee, 0x9ca3af][id.min(LABELS) as usize])
@@ -24,26 +24,15 @@ fn sheet(i: &Ink) -> Color {
 fn chip(i: &mut Ink, x: f32, y: f32, h: f32, word: &str, on: bool, hit: Hit) -> f32 {
     let pal = i.m.pal;
     let r = rect(x, y, i.p.measure(word, 12.5, 400) + 22.0, h);
-    let over = i.spot(r, hit);
-    i.p.fill(
-        r,
-        7.0,
-        if on {
-            pal.accent
-        } else if over {
-            pal.raised
-        } else {
-            pal.track
-        },
-    );
+    let lit = i.lit(r, hit);
+    i.p.fill(r, 7.0, if on { pal.accent } else { pal.track.mix(pal.raised, lit) });
     i.p.text(word, r, st(12.5, 400, if on { pal.on_accent } else { pal.text }, Align::Center));
     r.w
 }
 fn sign(i: &mut Ink, r: Rect, glyph: char, hit: Hit) {
     let pal = i.m.pal;
-    if i.spot(r, hit) {
-        i.p.fill(r, 7.0, pal.track);
-    }
+    let lit = i.lit(r, hit);
+    i.p.fill(r, 7.0, pal.track.alpha(pal.track.a * lit));
     i.p.icon(glyph, r, 11.0, pal.dim);
 }
 /// `1:05`, `2:03:00`.
@@ -142,6 +131,9 @@ pub fn strip(i: &mut Ink, w: f32, h: f32) {
                 keys.push((format!("{to} · {}", size_text(d.bytes[side], m.ru)), Hit::Level(side)));
             }
         }
+        if !d.marks.is_empty() {
+            keys.push((t("Make alike…", "Синхронизировать…").into(), Hit::Do(Cmd::Sync)));
+        }
         let [a, b] = [d.only[0].len(), d.only[1].len()];
         let mut v = vec![];
         if a > 0 {
@@ -193,6 +185,31 @@ pub fn strip(i: &mut Ink, w: f32, h: f32) {
 /// Where the file is, when it is as big as the window.
 pub fn look_stage(w: f32, h: f32) -> Rect {
     rect(36.0, 36.0, w - 72.0, (h - 36.0 - 104.0).max(40.0))
+}
+/// The other screen: nothing but the file and, small, its name.
+pub fn far(i: &mut Ink, w: f32, h: f32) {
+    let m = i.m;
+    let all = rect(0.0, 0.0, w, h);
+    i.p.fill(all, 0.0, Color::BLACK);
+    let Some(e) = m.shown() else { return };
+    if e.folder {
+        return i.icon(&e, all.center(160.0, 160.0), 0.8);
+    }
+    if let Some(text) = m.info.as_ref().filter(|x| x.path == e.path).and_then(|x| x.text.as_ref()) {
+        let s = all.center(w.min(1100.0), h - 80.0);
+        i.p.fill(s, 12.0, sheet(i));
+        i.p.clip(s);
+        i.p.text(text, s.inset(28.0, 22.0), TextStyle { size: 16.0, weight: 400, align: Align::Left, color: m.pal.text, wrap: true });
+        i.p.unclip();
+        return;
+    }
+    // Under a film only until it runs.
+    let sharp = if is_media(&e.name) { None } else { m.picture(format!("b:{}:{}", e.modified, e.path), &e.path) };
+    match sharp.or_else(|| m.picture(format!("v:{}:{}", e.modified, e.path), &e.path)) {
+        Some(b) if b.w.max(b.h) < 280 => i.p.image_fit(&b, all.center(b.w as f32, b.h as f32), 1.0),
+        Some(b) => i.p.image_fit(&b, all, 1.0),
+        None => i.icon(&e, all.center(96.0, 96.0), 0.7),
+    }
 }
 pub fn look(i: &mut Ink, w: f32, h: f32) {
     let m = i.m;
@@ -341,6 +358,173 @@ pub fn clash(i: &mut Ink, r: &mut Rect, plan: &smooth_platform::bulk::Plan, answ
         let s = format!("{}–{} {} {}", first + 1, (first + PAIRS).min(plan.clashes.len()), t("of", "из"), plan.clashes.len());
         i.small(&s, rect(r.x, r.bottom() - 32.0, 200.0, 32.0), pal.faint, Align::Left);
     }
+}
+
+/// A line of words to choose from, with what it is about in front. Returns the lines it took.
+fn choices(i: &mut Ink, r: &mut Rect, about: &str, v: Vec<(String, bool, Choice)>) {
+    let row = r.cut_top(36.0);
+    let row = rect(row.x, row.y, row.w, 28.0);
+    i.small(about, rect(row.x, row.y, 92.0, row.h), i.m.pal.dim, Align::Left);
+    let mut x = row.x + 96.0;
+    for (s, on, c) in v {
+        x += chip(i, x, row.y, row.h, &s, on, Hit::Set(c)) + 5.0;
+    }
+}
+/// What was kept, each with a way to forget it, and at the end the one that keeps what is there now.
+pub fn kept(i: &mut Ink, r: &mut Rect, names: &[String], at: Option<usize>, able: bool) {
+    let row = r.cut_top(34.0);
+    let row = rect(row.x, row.y, row.w, 26.0);
+    let more = t("Keep this one", "Сохранить этот");
+    let end = row.right() - if able && at.is_none() { i.p.measure(more, 12.5, 400) + 28.0 } else { 0.0 };
+    let mut x = row.x;
+    for (k, s) in names.iter().enumerate() {
+        let w = (i.p.measure(s, 12.5, 400) + 22.0).min(240.0) + if at == Some(k) { 24.0 } else { 0.0 };
+        if x + w > end {
+            break;
+        }
+        let pal = i.m.pal;
+        let b = rect(x, row.y, w, row.h);
+        let over = i.spot(b, Hit::Set(Choice::Kept(k)));
+        let on = at == Some(k);
+        i.p.fill(
+            b,
+            7.0,
+            if on {
+                pal.accent
+            } else if over {
+                pal.raised
+            } else {
+                pal.track
+            },
+        );
+        let c = if on { pal.on_accent } else { pal.text };
+        i.small(s, rect(b.x + 11.0, b.y, w - 22.0 - if on { 20.0 } else { 0.0 }, b.h), c, Align::Left);
+        if on {
+            let q = rect(b.right() - 26.0, b.y, 24.0, b.h);
+            i.spot(q, Hit::Set(Choice::Forget(k)));
+            i.p.icon('\u{E711}', q, 9.0, c);
+        }
+        x += w + 5.0;
+    }
+    if able && at.is_none() {
+        chip(i, x, row.y, row.h, more, false, Hit::Set(Choice::Keep));
+    }
+}
+pub fn sync(i: &mut Ink, r: &mut Rect, way: Way, exact: bool) -> bool {
+    let m = i.m;
+    let pal = m.pal;
+    let Some(d) = &m.diff else { return false };
+    let s = d.sync(way, exact);
+    let v = [(Way::Right, t("To the right", "Вправо")), (Way::Left, t("To the left", "Влево")), (Way::Both, t("Both ways", "В обе стороны"))];
+    choices(i, r, t("Which way", "Куда"), v.map(|(w, s)| (s.to_string(), w == way, Choice::Way(w))).into());
+    let (a, b) = (name_of(&d.roots[0]), name_of(&d.roots[1]));
+    let sign = match way {
+        Way::Right => "→",
+        Way::Left => "←",
+        Way::Both => "↔",
+    };
+    i.text(&format!("{a}  {sign}  {b}"), r.cut_top(28.0), pal.text);
+    let mut b = r.cut_top(118.0);
+    i.p.fill(b, 10.0, pal.well);
+    b = b.inset(14.0, 9.0);
+    let gone = if exact && way != Way::Both { s.gone.len() } else { 0 };
+    let bad = if gone > 0 { pal.bad } else { pal.dim };
+    for (what, n, c) in [
+        (t("New ones to copy", "Скопировать новых"), s.fresh, pal.text),
+        (t("Files to replace with the other version", "Заменить другой версией"), s.over, if s.over > 0 { pal.warn } else { pal.dim }),
+        (t("Extra ones to the recycle bin", "Лишних убрать в корзину"), gone, bad),
+        (t("Left alone: same date, other size", "Не трогать: дата та же, размер другой"), s.left, pal.dim),
+    ] {
+        let q = b.cut_top(25.0);
+        i.small(what, q, c, Align::Left);
+        i.small(&n.to_string(), q, c, Align::Right);
+    }
+    r.cut_top(10.0);
+    if way != Way::Both {
+        let s = t("Exact copy: also remove what is extra", "Точная копия: убрать и лишнее");
+        let q = r.cut_top(26.0);
+        let q = rect(q.x, q.y, i.p.measure(s, 12.5, 400) + 28.0, q.h);
+        let over = i.spot(q, Hit::Set(Choice::Exact));
+        let k = rect(q.x, q.y, 16.0, q.h).center(15.0, 15.0);
+        if exact {
+            i.p.fill(k, 4.0, pal.accent);
+            i.p.icon('\u{E73E}', k, 9.0, pal.on_accent);
+        } else {
+            i.p.stroke(k.inset(0.6, 0.6), 4.0, 1.2, if over { pal.text } else { pal.faint });
+        }
+        i.small(s, rect(q.x + 24.0, q.y, q.w, q.h), pal.text, Align::Left);
+    } else {
+        i.small(t("The newer of two versions stays", "Из двух версий остаётся более новая"), r.cut_top(26.0), pal.dim, Align::Left);
+    }
+    if s.bytes > 0 {
+        i.small(&format!("{}: {}", t("To copy", "Копировать"), size_text(s.bytes, m.ru)), rect(r.x, r.bottom() - 32.0, 240.0, 32.0), pal.dim, Align::Left);
+    }
+    !s.items.is_empty() || !s.gone.is_empty()
+}
+pub fn query(i: &mut Ink, r: &mut Rect, q: &Query) -> bool {
+    let f = r.cut_top(32.0);
+    i.field(f, &Field::Words, &q.words, t("Part of the name, or *.mov", "Часть имени или *.mov"));
+    r.cut_top(12.0);
+    let kinds = [
+        (None, t("Any", "Любой")),
+        (Some(Class::Film), t("Video", "Видео")),
+        (Some(Class::Sound), t("Sound", "Звук")),
+        (Some(Class::Picture), t("Pictures", "Картинки")),
+        (Some(Class::Text), t("Documents", "Документы")),
+        (Some(Class::Archive), t("Archives", "Архивы")),
+        (Some(Class::Folder), t("Folders", "Папки")),
+    ];
+    choices(i, r, t("Type", "Тип"), kinds.map(|(k, s)| (s.to_string(), k == q.kind, Choice::Class(k))).into());
+    let ru = i.m.ru;
+    let sizes = [0u64, 10 << 20, 100 << 20, 1 << 30, 10 << 30];
+    let word = |n: u64| {
+        if n == 0 {
+            t("Any", "Любой").to_string()
+        } else {
+            format!(
+                "> {} {}",
+                if n >= 1 << 30 { n >> 30 } else { n >> 20 },
+                if n >= 1 << 30 {
+                    if ru {
+                        "ГБ"
+                    } else {
+                        "GB"
+                    }
+                } else if ru {
+                    "МБ"
+                } else {
+                    "MB"
+                }
+            )
+        }
+    };
+    choices(i, r, t("Size", "Размер"), sizes.map(|n| (word(n), q.min == n && q.max == 0, Choice::Least(n))).into());
+    let days = [(None, t("Any time", "Любое время")), (Some(1), t("Today", "Сегодня")), (Some(7), t("A week", "Неделя")), (Some(30), t("A month", "Месяц")), (Some(365), t("A year", "Год"))];
+    choices(i, r, t("Changed", "Изменён"), days.map(|(d, s)| (s.to_string(), d == q.days, Choice::Days(d))).into());
+    r.cut_top(4.0);
+    let s = q.text(ru);
+    let v = &i.m.saved.searches;
+    kept(i, r, v, v.iter().position(|x| *x == s || Query::parse(x) == *q), !q.is_empty());
+    let here = i.m.tab().path.clone();
+    i.small(&format!("{} {here}", t("In", "Где:")), rect(r.x, r.bottom() - 32.0, r.w - 220.0, 32.0), i.m.pal.faint, Align::Left);
+    !q.is_empty() && !here.is_empty()
+}
+pub fn convert(i: &mut Ink, r: &mut Rect, items: &[String], make: &image::Make) {
+    use image::Kind;
+    let pal = i.m.pal;
+    let kinds = [(Kind::Jpg, "JPG"), (Kind::Png, "PNG"), (Kind::Tiff, "TIFF")];
+    choices(i, r, t("Format", "Формат"), kinds.map(|(k, s)| (s.to_string(), k == make.kind, Choice::Kind(k))).into());
+    let sizes = [0, 3840, 2560, 1920, 1280].map(|n| (if n == 0 { t("As it is", "Как есть").to_string() } else { n.to_string() }, n == make.max, Choice::Longest(n)));
+    choices(i, r, t("Longer side", "Длинная стор."), sizes.into());
+    if make.kind == Kind::Jpg {
+        choices(i, r, t("Quality", "Качество"), [70, 80, 90, 100].map(|n| (n.to_string(), n == make.quality, Choice::Quality(n))).into());
+    } else {
+        r.cut_top(36.0);
+    }
+    let words = t("New files appear beside the old ones, the old ones stay", "Новые файлы появятся рядом, старые останутся");
+    i.small(words, r.cut_top(22.0), pal.dim, Align::Left);
+    let names: Vec<&str> = items.iter().map(|p| name_of(p)).take(4).collect();
+    i.small(&format!("{}{}", names.join(", "), if items.len() > 4 { "…" } else { "" }), r.cut_top(20.0), pal.faint, Align::Left);
 }
 
 pub const PLACES: usize = 10;
