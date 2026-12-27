@@ -1,9 +1,10 @@
 //! What typing in Start finds.
 use crate::state::*;
 use crate::ui::g;
+use smooth_core::i18n::plural;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
-use smooth_core::{calc, quickadd, search};
+use smooth_core::{calc, convert, quickadd, search};
 
 /// Pages of Windows settings people look for, with words they might type.
 const PAGES: &[(&str, &str, char)] = &[
@@ -43,6 +44,17 @@ pub fn app_hit(st: &State, id: &str, score: i32) -> Hit {
     let mut h = hit(&st.app_name(id), "", IconRef::App(key), if game { tr("Game") } else { tr("App") }, Act::Launch(id.into()), score);
     h.more = with_app(st, id).concat();
     h
+}
+/// The names of what belongs to a scene, each once.
+pub fn scene_apps(st: &State, s: &smooth_core::sides::Scene) -> String {
+    let mut out: Vec<String> = vec![];
+    for k in &s.windows {
+        let n = if k.folder.is_empty() { st.app_name(&k.start) } else { smooth_core::files::name_of(&k.folder).to_string() };
+        if !out.contains(&n) {
+            out.push(n);
+        }
+    }
+    out.join(", ")
 }
 /// Where the program of an app is.
 pub fn place(st: &State, id: &str) -> Option<(char, &'static str, Act)> {
@@ -105,6 +117,34 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         let s = calc::show(x);
         v.push(hit(&s, q, IconRef::Glyph(g::CALC), tr("Result"), Act::Copy(s.replace(' ', "")), 1000));
     }
+    if let Some((n, from, to)) = convert::money(q) {
+        let into = match to {
+            Some(t) => vec![t],
+            None => ["RUB", "USD", "EUR"].into_iter().filter(|c| *c != from).collect(),
+        };
+        for (i, t) in into.iter().enumerate() {
+            let Some(x) = st.rates.as_ref().and_then(|r| convert::change(n, from, t, &r.1)) else { continue };
+            let s = convert::sum(x);
+            v.push(hit(
+                &format!("{s} {t}"),
+                &format!("{} {from} · {}", convert::sum(n), tr("Rates by Exchange Rate API")),
+                IconRef::Glyph(g::CALC),
+                tr("Result"),
+                Act::Copy(s.replace(' ', "")),
+                1000 - i as i32,
+            ));
+        }
+        if v.is_empty() {
+            v.push(hit(tr("Asking for the rates…"), q, IconRef::Glyph(g::CALC), tr("Result"), Act::None, 1000));
+        }
+    }
+    if let Some(t) = convert::timecode(q) {
+        let sub = format!("{} · {} fps · {}", plural(t.frames.unsigned_abs(), "frame", "frames", ["klatka", "klatki", "klatek"]), t.fps, tr("@30 for another rate"));
+        v.push(hit(&t.code, &sub, IconRef::Glyph(g::CLOCK), tr("Result"), Act::Copy(t.code.clone()), 1000));
+    }
+    if let Some(t) = convert::note(q) {
+        v.push(hit(t, tr("Write it down as a to-do"), IconRef::Glyph(g::ADD), tr("Command"), Act::AddTodo(t.into()), 995));
+    }
     let words: Vec<&str> = q.split_whitespace().collect();
     if words.len() > 1 && ["timer", "minutnik"].contains(&words[0].to_lowercase().as_str()) {
         if let Some(s) = quickadd::duration(&words[1..].join(" ")) {
@@ -121,7 +161,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(app_hit(st, &a.id, s + known));
         }
     }
-    let commands: [(&'static str, char, Act); 14] = [
+    let commands: [(&'static str, char, Act); 18] = [
         ("Settings", g::SETTINGS, Act::Open(What::Settings(Page::General))),
         ("Lock", g::LOCK, Act::Session(Session::Lock)),
         ("Sleep", g::MOON, Act::Session(Session::Sleep)),
@@ -134,6 +174,10 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         ("Clipboard", g::STASH, Act::Open(What::Clips)),
         ("Player", g::PLAY, Act::Open(What::Player)),
         ("Colour picker", g::PICKER, Act::ColorPicker),
+        ("Text from the screen", g::TEXT, Act::ReadScreen),
+        ("Stay awake", g::EYE, Act::Awake),
+        ("Night colours", g::NIGHT, Act::Night),
+        ("Scenes", g::SCREEN, Act::Open(What::Quick(Quick::Scenes))),
         ("Task Manager", g::SPEED, Act::Url("taskmgr.exe".into())),
         ("Weather", g::SUN, Act::Open(What::Weather)),
     ];
@@ -143,6 +187,11 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         }
         if let Some(s) = search::score(q, tr(name)).max(search::score(q, name)) {
             v.push(hit(tr(name), smooth_core::APP, IconRef::Glyph(glyph), tr("Command"), act, s - 30));
+        }
+    }
+    for (i, x) in st.scenes.iter().enumerate() {
+        if let Some(s) = search::score(q, &x.name) {
+            v.push(hit(&x.name, &scene_apps(st, x), IconRef::Glyph(g::SCREEN), tr("Scene"), Act::Scene(i), s + 30));
         }
     }
     for (name, url, glyph) in PAGES {

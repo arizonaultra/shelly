@@ -31,25 +31,20 @@ pub fn groups(places: &[Option<(Rect, Rect)>]) -> Vec<Vec<usize>> {
     }
     out
 }
-/// What there is to switch between, out of `n` windows from front to back. The one in use comes first and then those
-/// next to it, one by one. Seen from anywhere else, windows side by side are one entry, where the first of them is.
-pub fn entries(n: usize, groups: &[Vec<usize>], active: Option<usize>) -> Vec<Vec<usize>> {
-    let of = |i: usize| groups.iter().find(|g| g.contains(&i));
-    let mut first: Vec<usize> = active.into_iter().collect();
-    if let Some(g) = active.and_then(of) {
-        first.extend(g.iter().filter(|i| Some(**i) != active));
-    }
-    let mut out: Vec<Vec<usize>> = first.iter().map(|i| vec![*i]).collect();
-    for i in (0..n).filter(|i| !first.contains(i)) {
-        match of(i) {
-            Some(g) if g[0] == i => out.push(g.clone()),
-            Some(_) => {}
-            None => out.push(vec![i]),
+/// The order to switch between `n` windows, which come from front to back. The one in use is first. Those that share
+/// a screen follow each other, where the first of them is.
+pub fn order(n: usize, groups: &[Vec<usize>], active: Option<usize>) -> Vec<usize> {
+    let mut out: Vec<usize> = active.into_iter().collect();
+    for i in active.into_iter().chain(0..n) {
+        match groups.iter().find(|g| g.contains(&i)) {
+            Some(g) => g.iter().for_each(|x| {
+                if !out.contains(x) {
+                    out.push(*x)
+                }
+            }),
+            None if !out.contains(&i) => out.push(i),
+            None => {}
         }
-    }
-    // With nothing else open they are what there is to switch between.
-    if out.len() == 1 {
-        out = out.concat().into_iter().map(|i| vec![i]).collect();
     }
     out
 }
@@ -84,6 +79,44 @@ pub struct Kept {
     /// Left, top, width, height on the desktop.
     pub place: [i32; 4],
     pub maximized: bool,
+    /// What starts it again.
+    pub start: String,
+    /// The folder it shows, in our own file manager.
+    pub folder: String,
+}
+/// Windows that belong together, under a name. What is not open is started when they are called.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Scene {
+    pub name: String,
+    pub windows: Vec<Kept>,
+}
+impl Scene {
+    /// The windows open now for those of the scene, and what has to be started: each program once, each
+    /// folder by itself. `open`: id, title and folder of each.
+    pub fn cast(&self, open: &[(String, String, String)]) -> (Vec<Option<usize>>, Vec<&Kept>) {
+        // A folder is known by its path and nothing else; the others by what they are called.
+        let mut found: Vec<Option<usize>> = vec![None; self.windows.len()];
+        for (n, k) in self.windows.iter().enumerate().filter(|k| !k.1.folder.is_empty()) {
+            found[n] = (0..open.len()).find(|i| open[*i].2.eq_ignore_ascii_case(&k.folder) && !found.contains(&Some(*i)));
+        }
+        let rest: Vec<usize> = (0..self.windows.len()).filter(|n| self.windows[*n].folder.is_empty()).collect();
+        let free: Vec<usize> = (0..open.len()).filter(|i| !found.contains(&Some(*i))).collect();
+        let kept: Vec<Kept> = rest.iter().map(|n| self.windows[*n].clone()).collect();
+        let list: Vec<_> = free.iter().map(|i| (open[*i].0.clone(), open[*i].1.clone())).collect();
+        for (n, f) in rest.iter().zip(find(&kept, &list)) {
+            found[*n] = f.map(|i| free[i]);
+        }
+        let mut start: Vec<&Kept> = vec![];
+        for (k, f) in self.windows.iter().zip(&found) {
+            let runs = k.folder.is_empty() && open.iter().any(|o| o.0.eq_ignore_ascii_case(&k.app));
+            let known = start.iter().any(|s| s.app == k.app && s.folder == k.folder);
+            if f.is_none() && !runs && !known {
+                start.push(k);
+            }
+        }
+        (found, start)
+    }
 }
 /// Which windows, from front to back, somebody can see: those that are not mostly behind others.
 pub fn seen(v: &[Rect]) -> Vec<bool> {
@@ -168,16 +201,12 @@ mod tests {
     fn inside_one_by_one_and_from_outside_as_one() {
         let pair = [vec![1, 3]];
         // From another window the next entry is the pair.
-        assert_eq!(entries(4, &pair, Some(0)), [vec![0], vec![1, 3], vec![2]]);
-        // From one half the next is the other half, then the rest.
-        assert_eq!(entries(4, &pair, Some(1)), [[1], [3], [0], [2]]);
-        assert_eq!(entries(4, &pair, Some(3)), [[3], [1], [0], [2]]);
-        // Another pair stays one.
-        assert_eq!(entries(4, &[vec![0, 1], vec![2, 3]], Some(0)), [vec![0], vec![1], vec![2, 3]]);
-        // Nothing in use, nothing else open, nothing at all.
-        assert_eq!(entries(3, &[vec![0, 1]], None), [vec![0, 1], vec![2]]);
-        assert_eq!(entries(2, &[vec![0, 1]], None), [[0], [1]]);
-        assert!(entries(0, &[], None).is_empty());
+        assert_eq!(order(4, &pair, Some(0)), [0, 1, 3, 2]);
+        assert_eq!(order(4, &pair, Some(1)), [1, 3, 0, 2]);
+        assert_eq!(order(4, &pair, Some(3)), [3, 1, 0, 2]);
+        assert_eq!(order(4, &[vec![0, 2], vec![1, 3]], Some(0)), [0, 2, 1, 3]);
+        assert_eq!(order(3, &[vec![0, 1]], None), [0, 1, 2]);
+        assert!(order(0, &[], None).is_empty());
     }
     #[test]
     fn three_and_four() {
@@ -189,5 +218,19 @@ mod tests {
     #[test]
     fn a_part_of_the_screen() {
         assert_eq!(part(rect(10.0, 0.0, 20.0, 60.0), rect(10.0, 10.0, 40.0, 50.0)), rect(0.0, 0.0, 0.5, 1.0));
+    }
+    #[test]
+    fn a_scene_starts_what_is_missing() {
+        let kept = |app: &str, title: &str, folder: &str| Kept { app: app.into(), title: title.into(), folder: folder.into(), start: app.into(), ..Default::default() };
+        let s = Scene {
+            name: "Cut".into(),
+            windows: vec![kept("pr", "One", ""), kept("files", "RENDER", "F:\\A\\RENDER"), kept("files", "RENDER", "F:\\B\\RENDER"), kept("music", "Song", ""), kept("music", "List", "")],
+        };
+        let open = |v: &[(&str, &str, &str)]| v.iter().map(|x| (x.0.to_string(), x.1.to_string(), x.2.to_string())).collect::<Vec<_>>();
+        let (found, start) = s.cast(&open(&[("files", "RENDER", "f:\\b\\render"), ("pr", "Another", "")]));
+        assert_eq!(found, [Some(1), None, Some(0), None, None]);
+        // The folder that is not there, and a program with two windows only once.
+        assert_eq!(start.iter().map(|k| (k.app.as_str(), k.folder.as_str())).collect::<Vec<_>>(), [("files", "F:\\A\\RENDER"), ("music", "")]);
+        assert!(s.cast(&open(&[("files", "", "F:\\A\\RENDER"), ("files", "", "F:\\B\\RENDER"), ("pr", "", ""), ("music", "x", "")])).1.is_empty());
     }
 }

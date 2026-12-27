@@ -13,6 +13,7 @@ use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::EnhancedStorage::*;
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+use windows::Win32::System::DataExchange::{GlobalAddAtomW, GlobalDeleteAtom, GlobalGetAtomNameW};
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Accessibility::*;
@@ -349,6 +350,34 @@ pub fn whereabouts(h: isize) -> Option<([i32; 4], bool)> {
         GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mut i).ok().ok()?;
         let [x, y, w, h] = four(i.rcWork);
         Some(([x + w / 10, y + h / 10, w * 8 / 10, h * 8 / 10], true))
+    }
+}
+/// Written on a window of the file manager, for the shell: which folder it shows.
+const FOLDER: PCWSTR = w!("Shelly.Folder");
+pub fn tell_folder(h: isize, path: &str) {
+    unsafe {
+        forget_folder(h);
+        // Longer names do not fit into an atom.
+        let atom = if path.is_empty() || path.encode_utf16().count() > 250 { 0 } else { GlobalAddAtomW(&HSTRING::from(path)) };
+        if atom != 0 {
+            let _ = SetPropW(hwnd(h), FOLDER, Some(HANDLE(atom as usize as _)));
+        }
+    }
+}
+/// Before the window goes: the name would stay behind in Windows.
+pub fn forget_folder(h: isize) {
+    unsafe {
+        if let Ok(old) = RemovePropW(hwnd(h), FOLDER) {
+            GlobalDeleteAtom(old.0 as usize as u16);
+        }
+    }
+}
+pub fn folder_of(h: isize) -> Option<String> {
+    unsafe {
+        let atom = GetPropW(hwnd(h), FOLDER).0 as usize as u16;
+        let mut b = [0u16; 256];
+        let n = if atom == 0 { 0 } else { GlobalGetAtomNameW(atom, &mut b) };
+        (n > 0).then(|| String::from_utf16_lossy(&b[..n as usize]))
     }
 }
 /// Put it there, whatever state it is in. `false` when Windows does not allow it.

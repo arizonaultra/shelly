@@ -52,6 +52,10 @@ choice!(
 );
 choice!(Glass { Live, Wallpaper, Solid });
 choice!(Theme { Dark, Light, Auto });
+choice!(
+    /// When the colours are warmer and darker: from the evening until the morning, never, or at all times.
+    Night { Evening, Off, Always }
+);
 choice!(MotionStyle { Springy, Calm });
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Clock { Auto, H24, H12 });
@@ -189,6 +193,35 @@ pub struct Look {
     pub speed: MotionSpeed,
     pub marquee: bool,
     pub album_colour: bool,
+    /// Light in the colour of the cover on the bar around the music.
+    pub album_glow: bool,
+    pub night: Night,
+    /// The hour it begins.
+    pub night_from: u32,
+    /// Somebody has decided otherwise, until then (local seconds).
+    pub night_until: i64,
+    pub night_flip: bool,
+}
+/// The hour the night ends.
+const MORNING: i64 = 7;
+impl Look {
+    /// Whether the colours are those of the night.
+    pub fn warm(&self, now: i64) -> bool {
+        let hour = now.rem_euclid(86400) / 3600;
+        match self.night {
+            _ if now < self.night_until => self.night_flip,
+            Night::Off => false,
+            Night::Always => true,
+            Night::Evening => hour >= self.night_from as i64 || hour < MORNING,
+        }
+    }
+    /// The other way round, until the clock would change it anyway.
+    pub fn flip_night(&mut self, now: i64) {
+        let on = !self.warm(now);
+        let next = |hour: i64| now + (hour * 3600 - now.rem_euclid(86400)).rem_euclid(86400).max(60);
+        self.night_flip = on;
+        self.night_until = if self.night == Night::Evening { next(MORNING).min(next(self.night_from as i64)) } else { next(MORNING) };
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -250,6 +283,8 @@ pub struct Alerts {
     pub agents: Agents,
     /// Screenshots wait in the pill for a moment, to be dragged somewhere.
     pub shots: bool,
+    /// After how many minutes at the computer to speak of a break; 0: never.
+    pub breaks: u32,
     /// Folders where finished films are looked for, in those called RENDER.
     pub renders: Vec<String>,
     pub muted: Vec<String>,
@@ -320,6 +355,11 @@ impl Default for Look {
             speed: MotionSpeed::Normal,
             marquee: true,
             album_colour: true,
+            album_glow: true,
+            night: Night::Evening,
+            night_from: 21,
+            night_until: 0,
+            night_flip: false,
         }
     }
 }
@@ -360,7 +400,7 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, renders: vec![], muted: vec![] }
+        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, breaks: 60, renders: vec![], muted: vec![] }
     }
 }
 impl Default for Games {
@@ -435,6 +475,7 @@ impl Config {
         if !self.look.accent.is_empty() && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
+        self.look.night_from = self.look.night_from.clamp(17, 23);
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
     }
@@ -455,6 +496,18 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_night_comes_and_can_be_sent_away() {
+        let (day, h) = (20_000 * 86400, 3600);
+        let mut l = Look::default();
+        assert_eq!([6, 7, 20, 21, 23].map(|x| l.warm(day + x * h)), [true, false, false, true, true]);
+        l.flip_night(day + 22 * h);
+        assert!(!l.warm(day + 23 * h) && !l.warm(day + 30 * h) && !l.warm(day + 32 * h) && l.warm(day + 45 * h));
+        l.flip_night(day + 40 * h);
+        assert!(l.warm(day + 41 * h) && l.warm(day + 46 * h) && !l.warm(day + 56 * h));
+        l.night = Night::Off;
+        assert!(!l.warm(day + 70 * h));
+    }
     #[test]
     fn round_trip() {
         let mut c = Config::default();

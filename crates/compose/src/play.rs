@@ -1,6 +1,8 @@
 //! What makes the bar feel alive: coming out from under the pointer, icons that give way and hop,
 //! light spreading from a click. All of it runs in the compositor. Sizes are physical pixels.
+use crate::glass::Shape;
 use crate::glass::{fade, go, scale, single, span, ui_color, Glass};
+use crate::parts::glide;
 use crate::{Bitmap, Gfx, Painter};
 use smooth_motion::Spring;
 use smooth_shapes::color::Color;
@@ -114,6 +116,28 @@ fn light(c: &Compositor, col: Color) -> Result<CompositionRadialGradientBrush> {
         b.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(col.alpha(col.a * k)))?)?;
     }
     Ok(b)
+}
+
+/// Light that lies on a piece of glass, around something. It fills its rectangle with an ellipse.
+pub struct Glow {
+    pub visual: SpriteVisual,
+    pub color: Color,
+    pub at: Shape,
+}
+impl Glow {
+    pub fn new(c: &Compositor, color: Color, at: Shape, time: Duration) -> Result<Glow> {
+        let visual = c.CreateSpriteVisual()?;
+        visual.SetBrush(&light(c, color)?)?;
+        visual.SetOffset(Vector3 { X: at.rect.x, Y: at.rect.y, Z: 0.0 })?;
+        visual.SetSize(Vector2 { X: at.rect.w, Y: at.rect.h })?;
+        fade(&visual, Some(0.0), 1.0, time, Duration::ZERO)?;
+        Ok(Glow { visual, color, at })
+    }
+    pub fn go(&mut self, at: Shape, on: Option<Spring>) -> Result<()> {
+        self.at = at;
+        glide(&self.visual, at.rect.x, at.rect.y, on)?;
+        self.visual.SetSize(Vector2 { X: at.rect.w, Y: at.rect.h })
+    }
 }
 
 /// Something in the air above everything else, with its shadow. `w` and `h` as they are on the screen.

@@ -4,6 +4,7 @@ use crate::jobs;
 use crate::overlay::{grows_from, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
+use crate::ui::g;
 use crate::views::topic;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
@@ -122,6 +123,7 @@ impl App {
                 self.close(false);
                 self.bring(h, sides);
             }
+            Act::CloseSwitched(h) => self.close_switched(h),
             Act::CloseWindow(h) => {
                 wins::close(h);
                 self.after(Tick::Windows, 200);
@@ -435,6 +437,34 @@ impl App {
                     }
                 });
             }
+            Act::ReadScreen => self.read_screen(),
+            Act::Awake => {
+                self.st.awake ^= true;
+                power::stay_awake(self.st.awake, true);
+                self.say(if self.st.awake { tr("Staying awake") } else { tr("May fall asleep again") }, if self.st.awake { tr("The screen stays on too") } else { "" });
+                self.dirty |= topic::VIEW | topic::POWER | topic::NET;
+            }
+            Act::Night => {
+                let now = self.st.now;
+                self.set(|c| c.look.flip_night(now));
+            }
+            Act::AddTodo(t) => {
+                // What is half typed there stays.
+                let was = self.st.drafts.insert(Field::Todo, TextBox::new(&t));
+                self.submit(Field::Todo);
+                if let Some(w) = was {
+                    self.st.drafts.insert(Field::Todo, w);
+                }
+                self.close(false);
+                self.notice(g::CHECK, tr("Written down"), &t);
+            }
+            Act::Scene(n) => self.bring_scene(n),
+            Act::SceneDelete(n) => {
+                if n < self.st.scenes.len() {
+                    self.st.scenes.remove(n);
+                    self.keep_scenes();
+                }
+            }
             Act::LayoutDelete(n) => {
                 self.st.layouts.remove(&n);
                 self.keep_layouts();
@@ -671,6 +701,14 @@ impl App {
                     }
                 }
                 clear(self);
+            }
+            Field::Scene => {
+                if !text.is_empty() {
+                    clear(self);
+                    self.set_field(None);
+                    self.close(false);
+                    self.keep_scene(text);
+                }
             }
             Field::Timer => {
                 if let Some(s) = quickadd::duration(&text) {

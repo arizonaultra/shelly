@@ -1,8 +1,9 @@
 //! Alt+Tab: live pictures of every window, numbered, filtered by typing.
 use crate::state::*;
 use crate::ui::*;
+use smooth_core::color::{rgb, Color};
 use smooth_core::i18n::tr;
-use smooth_core::{rect, Rect};
+use smooth_core::rect;
 
 const PAD: f32 = 16.0;
 const HEAD: f32 = 32.0;
@@ -33,18 +34,18 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     ((cols as f32 * w + 2.0 * PAD).max(260.0), n.div_ceil(cols) as f32 * h + 2.0 * PAD + filter)
 }
 
-/// What an entry is called: its title, or the apps that are side by side, from left to right.
+/// What an entry is called: its title, and who comes with it.
 pub fn name(st: &State, h: isize) -> String {
-    match st.sides.get(&h) {
-        Some(v) => across(v).iter().map(|s| st.owner.get(&s.0).map(|id| st.app_name(id)).unwrap_or_default()).collect::<Vec<_>>().join(" + "),
-        None => st.wins.iter().find(|w| w.hwnd == h).map(|w| w.title.clone()).unwrap_or_default(),
+    let title = st.wins.iter().find(|w| w.hwnd == h).map(|w| w.title.clone()).unwrap_or_default();
+    let with: Vec<_> = st.sides.get(&h).into_iter().flatten().filter(|s| s.0 != h).filter_map(|s| st.owner.get(&s.0)).map(|id| st.app_name(id)).collect();
+    if with.is_empty() {
+        title
+    } else {
+        format!("{title}, {} {}", tr("together with"), with.join(", "))
     }
 }
-fn across(v: &[(isize, Rect)]) -> Vec<(isize, Rect)> {
-    let mut v = v.to_vec();
-    v.sort_by(|a, b| a.1.x.total_cmp(&b.1.x).then(a.1.y.total_cmp(&b.1.y)));
-    v
-}
+/// One colour for all that belong together, and another for the next ones.
+const TOGETHER: [Color; 5] = [rgb(0x38bdf8), rgb(0xfb923c), rgb(0x4ade80), rgb(0xf472b6), rgb(0xfacc15)];
 
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
@@ -60,46 +61,83 @@ pub fn draw(ui: &mut Ui) {
     }
     let (cols, w, h) = grid(st.switch.len(), ui.ctx);
     let left = a.cx() - cols as f32 * w / 2.0;
+    let place = |i: usize| rect(left + (i % cols) as f32 * w, a.y + (i / cols) as f32 * h, w, h);
+    // Groups by the first window of theirs that is here.
+    let mut groups: Vec<isize> = vec![];
+    let group: Vec<Option<usize>> = st
+        .switch
+        .iter()
+        .map(|x| {
+            let key = st.sides.get(x)?.iter().map(|s| s.0).min()?;
+            Some(groups.iter().position(|k| *k == key).unwrap_or_else(|| {
+                groups.push(key);
+                groups.len() - 1
+            }))
+        })
+        .collect();
+    // They lie on one piece, which goes on in the next row if it has to.
+    let mut i = 0;
+    while i < group.len() {
+        let mut n = 1;
+        if let Some(k) = group[i] {
+            while i + n < group.len() && group[i + n] == group[i] && (i + n) % cols != 0 {
+                n += 1;
+            }
+            let col = TOGETHER[k % TOGETHER.len()];
+            let col = if st.pal.dark { col } else { col.mix(Color::BLACK, 0.25) };
+            let (a, z) = (place(i), place(i + n - 1));
+            let r = rect(a.x, a.y, z.right() - a.x, a.h).inset(2.0, 2.0);
+            let used = group.get(st.selected) == Some(&Some(k));
+            ui.p.fill(r, 18.0, col.alpha(if used { 0.2 } else { 0.11 }));
+            ui.p.stroke(r, 18.0, 1.5, col.alpha(if used { 0.95 } else { 0.6 }));
+        }
+        i += n;
+    }
+    let mut close = None;
     for (i, hwnd) in st.switch.iter().enumerate() {
         let Some(win) = st.wins.iter().find(|x| x.hwnd == *hwnd) else { continue };
         let id = st.owner.get(hwnd).cloned().unwrap_or_default();
-        let title = name(st, *hwnd);
-        let sides = st.sides.get(hwnd).map(|v| across(v)).unwrap_or_default();
-        let r = rect(left + (i % cols) as f32 * w, a.y + (i / cols) as f32 * h, w, h).inset(4.0, 4.0);
+        let r = place(i).inset(5.0, 5.0);
         let on = i == st.selected;
         if on {
-            ui.out.ring = Some((r, 16.0));
+            ui.out.ring = Some((r, 15.0));
         }
-        let s = ui.spot(r, &title, 16.0, Act::Window(*hwnd));
+        let s = ui.spot(r, &name(st, *hwnd), 15.0, Act::Window(*hwnd));
         s.role = Role::Radio(on);
         s.glow = None;
-        let mut t = rect(r.x + 10.0, r.y + 5.0, r.w - 14.0, 22.0);
-        if sides.is_empty() {
-            ui.picture(&IconRef::App(id.clone()), t.cut_left(18.0).center(17.0, 17.0));
-        }
-        for (n, s) in sides.iter().enumerate() {
-            if n > 0 {
-                t.cut_left(4.0);
-            }
-            ui.picture(&IconRef::App(st.owner.get(&s.0).cloned().unwrap_or_default()), t.cut_left(18.0).center(17.0, 17.0));
-        }
+        let mut t = rect(r.x + 9.0, r.y + 4.0, r.w - 13.0, 22.0);
+        ui.picture(&IconRef::App(id.clone()), t.cut_left(18.0).center(17.0, 17.0));
         t.cut_left(7.0);
-        if i < 9 {
+        if on {
+            close = Some((t.cut_right(24.0).center(24.0, 24.0), *hwnd));
+        } else if i < 9 {
             ui.center(&(i + 1).to_string(), t.cut_right(18.0), 11.0, 600, c.faint);
         }
-        ui.text(&title, t, 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
-        let shot = rect(r.x + 7.0, r.y + 30.0, r.w - 14.0, r.h - 37.0);
-        ui.p.fill(shot, 11.0, c.card);
-        if !sides.is_empty() {
-            for (h, p) in sides {
-                let half = rect(shot.x + p.x * shot.w, shot.y + p.y * shot.h, p.w * shot.w, p.h * shot.h);
-                ui.out.thumbs.push((h, half.inset(1.5, 1.5)));
+        // A small plan of the screen: where in it this one is.
+        if let (Some(v), Some(k)) = (st.sides.get(hwnd), group[i]) {
+            t.cut_right(3.0);
+            let plan = t.cut_right(24.0).center(24.0, 14.0);
+            let col = TOGETHER[k % TOGETHER.len()];
+            for (h, p) in v {
+                let part = rect(plan.x + p.x * plan.w, plan.y + p.y * plan.h, p.w * plan.w, p.h * plan.h).inset(0.75, 0.75);
+                ui.p.fill(part, 2.5, if h == hwnd { col } else { col.alpha(0.28) });
             }
-        } else if win.minimized {
+            t.cut_right(5.0);
+        }
+        ui.text(&win.title, t, 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
+        let shot = rect(r.x + 6.0, r.y + 29.0, r.w - 12.0, r.h - 35.0);
+        ui.p.fill(shot, 10.0, c.card);
+        if win.minimized {
             ui.picture(&IconRef::App(id), shot.center(48.0, 48.0));
         } else {
             ui.out.thumbs.push((*hwnd, shot));
         }
+    }
+    // Last, so that it lies above, and the windows keep their numbers among the places.
+    if let Some((r, h)) = close {
+        ui.p.fill(r, 12.0, c.track);
+        ui.p.icon(g::CLOSE, r, 11.0, c.text);
+        ui.spot(r, tr("Close"), 12.0, Act::CloseSwitched(h));
     }
 }
 

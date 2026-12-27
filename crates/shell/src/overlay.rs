@@ -6,7 +6,9 @@ use crate::surface::{px, Cx, Place, Surface};
 use crate::ui::{Ctx, Spot};
 use crate::views;
 use crate::win;
+use smooth_compose::glass::fade;
 use smooth_compose::parts::{Frame, Lens};
+use smooth_compose::play::Glow;
 use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, Glass, GlassStyle, Layer, Shape, Thumbs};
 use smooth_core::config::{Arrive, Edge, Island};
@@ -129,6 +131,9 @@ struct Slab {
     glass: Glass,
     carrier: Carrier,
     rect: Rect,
+    glow: Option<Glow>,
+    /// Light that is going out.
+    gone: Vec<(Glow, Instant)>,
 }
 
 pub struct Overlay {
@@ -415,6 +420,7 @@ impl Overlay {
         }
 
         self.lay(st, motion, slab, first || unseen)?;
+        self.shine(st, motion, places.iter().find(|p| p.0 == Island::Pill).map(|p| p.1))?;
         self.bare(st, motion, shown.held.map(|h| h.0))?;
         if first {
             self.carry(st, motion, None, |i| self.shows(i).then_some(true));
@@ -504,8 +510,40 @@ impl Overlay {
         carrier.stow()?;
         self.bars.Children()?.InsertAtBottom(&carrier.visual)?;
         glass.show()?;
-        self.slab = Some(Slab { glass, carrier, rect: r });
+        self.slab = Some(Slab { glass, carrier, rect: r, glow: None, gone: vec![] });
         self.carry_slab(st, motion, self.side == Side::Here)
+    }
+    /// The music lights the strip around it, in the colour of its cover.
+    fn shine(&mut self, st: &State, motion: Motion, pill: Option<Rect>) -> Result<()> {
+        let Some(s) = &mut self.slab else { return Ok(()) };
+        let on = st.cfg.look.album_glow && st.pill() == Pill::Media && st.track.as_ref().is_some_and(|t| t.playing);
+        let want = st.cover.as_ref().and_then(|c| c.2).zip(pill).filter(|_| on).map(|(c, p)| {
+            // Far to the sides, and as if it came from behind the bar.
+            let r = rect(p.x - 170.0, s.rect.cy() - s.rect.h * 1.5, p.w + 340.0, s.rect.h * 3.0);
+            (c.alpha(if st.pal.dark { 0.5 } else { 0.4 }), Shape { rect: px(r, self.scale), radius: 0.0 })
+        });
+        let time = motion.popover() * 3;
+        let kids = s.glass.content.Children()?;
+        s.gone.retain(|(g, t)| t.elapsed() < time * 2 || kids.Remove(&g.visual).is_err());
+        match (&mut s.glow, want) {
+            (Some(g), Some((c, at))) if g.color == c => {
+                if g.at != at {
+                    g.go(at, motion.retreat())?;
+                }
+            }
+            (g, want) => {
+                if let Some(old) = g.take() {
+                    fade(&old.visual, None, 0.0, time, Duration::ZERO)?;
+                    s.gone.push((old, Instant::now()));
+                }
+                if let Some((c, at)) = want {
+                    let new = Glow::new(&self.gfx.compositor, c, at, time)?;
+                    kids.InsertAtBottom(&new.visual)?;
+                    *g = Some(new);
+                }
+            }
+        }
+        Ok(())
     }
     fn carry_slab(&self, st: &State, motion: Motion, on: bool) -> Result<()> {
         let Some(s) = &self.slab else { return Ok(()) };

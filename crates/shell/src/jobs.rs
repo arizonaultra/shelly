@@ -35,6 +35,10 @@ pub enum Msg {
     Windows(os::wins::Change),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
     Copied(Copied),
+    /// What money is worth.
+    Rates(Option<smooth_core::convert::Rates>),
+    /// The text in a picture from the screen.
+    Read(Option<String>),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
     /// It has been let go; `true` when somebody took it.
@@ -310,6 +314,11 @@ pub fn weather(link: &Link, t: &Town) {
     );
     let link = link.clone();
     thread("weather", move || link.send(Msg::Weather(os::web::get(&url).ok().and_then(|j| feeds::weather(&j)))));
+}
+/// Asked for only when somebody wants to know; what was typed is not sent.
+pub fn rates(link: &Link) {
+    let link = link.clone();
+    thread("rates", move || link.send(Msg::Rates(os::web::get("https://open.er-api.com/v6/latest/USD").ok().and_then(|j| smooth_core::convert::rates(&j)))));
 }
 pub fn towns(link: &Link, name: &str) {
     let lang = if smooth_core::i18n::polish() { "pl" } else { "en" };

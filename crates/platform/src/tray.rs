@@ -35,6 +35,8 @@ impl Icon {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Icons(Vec<Icon>),
+    /// How far a window says it is, 0–1; `None` when it is done. `true`: it has stopped at an error or a pause.
+    Progress(isize, Option<f32>, bool),
     /// An old-style balloon: icon owner, title, text.
     Balloon {
         hwnd: isize,
@@ -161,6 +163,33 @@ fn forward(m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
 
 const RAISE: usize = 1;
 
+/// Programs tell the list of windows in the taskbar how far they are. They find it by this name on the
+/// window that is called `Shell_TrayWnd`, which is ours.
+const BAND: PCWSTR = w!("TaskbandHWND");
+const VALUE: u32 = WM_USER + 64;
+const STATE: u32 = WM_USER + 65;
+unsafe extern "system" fn band(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        if m < WM_USER {
+            return DefWindowProcW(h, m, w, l);
+        }
+        let e = match (m, l.0) {
+            (VALUE, v) => Some(Event::Progress(w.0 as isize, Some((v as f32 / 65535.0).clamp(0.0, 1.0)), false)),
+            // None at all, or one without a measure.
+            (STATE, 0 | 1) => Some(Event::Progress(w.0 as isize, None, false)),
+            (STATE, 4 | 8) => Some(Event::Progress(w.0 as isize, Some(-1.0), true)),
+            _ => None,
+        };
+        if let Some(p) = e.and_then(|e| HOST.with_borrow(|x| x.as_ref().map(|x| x.post.clone())).map(|p| (p, e))) {
+            p.0(p.1);
+        }
+        if let Some(real) = explorer().map(|x| HWND(GetPropW(x, BAND).0)).filter(|x| !x.is_invalid()) {
+            let _ = SendNotifyMessageW(real, m, w, l);
+        }
+        LRESULT(0)
+    }
+}
+
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match m {
@@ -215,6 +244,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 LRESULT(0)
             }
             WM_DESTROY => {
+                let _ = RemovePropW(h, BAND);
                 PostQuitMessage(0);
                 LRESULT(0)
             }
@@ -238,6 +268,14 @@ pub fn start(post: Post<Event>) {
         let Ok(h) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Shell_TrayWnd"), None, WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None) else { return };
         // Programs look for the notification area inside.
         let _ = CreateWindowExW(Default::default(), w!("Static"), None, WS_CHILD, 0, 0, 0, 0, Some(h), None, Some(hi.into()), None);
+        let wc = WNDCLASSW { lpfnWndProc: Some(band), hInstance: hi.into(), lpszClassName: w!("ShellyTaskband"), ..Default::default() };
+        RegisterClassW(&wc);
+        if let Ok(b) = CreateWindowExW(Default::default(), w!("ShellyTaskband"), None, WS_CHILD, 0, 0, 0, 0, Some(h), None, Some(hi.into()), None) {
+            for m in [VALUE, STATE] {
+                let _ = ChangeWindowMessageFilterEx(b, m, MSGFLT_ALLOW, None);
+            }
+            let _ = SetPropW(h, BAND, Some(HANDLE(b.0)));
+        }
         // Programs running as administrator are allowed to talk to us, and so are the ones below.
         let _ = ChangeWindowMessageFilterEx(h, WM_COPYDATA, MSGFLT_ALLOW, None);
         let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);

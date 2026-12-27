@@ -216,12 +216,21 @@ fn rows(l: &mut List, p: Page) {
                 l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
             }
             accent(l);
+            l.pick(
+                tr("Night colours"),
+                tr("Warmer and darker until 7:00"),
+                picks!(cfg.look.night, look.night; tr("In the evening") => Night::Evening, tr("Off") => Night::Off, tr("Always") => Night::Always),
+            );
+            if cfg.look.night == Night::Evening {
+                l.pick(tr("The evening begins at"), "", picks!(cfg.look.night_from, look.night_from; "19" => 19, "20" => 20, "21" => 21, "22" => 22, "23" => 23));
+            }
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
             l.section(tr("Motion"));
             l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
             l.pick(tr("Speed"), "", picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy));
             l.toggle(tr("Scroll long titles"), "", cfg.look.marquee, |c| c.look.marquee ^= true);
             l.toggle(tr("Colour from the album cover"), "", cfg.look.album_colour, |c| c.look.album_colour ^= true);
+            l.toggle(tr("Light from the music"), tr("A soft glow around it on the bar, in the colour of the cover"), cfg.look.album_glow, |c| c.look.album_glow ^= true);
             if !st.look.animations {
                 l.note(tr("Animation effects are switched off in Windows, so everything appears at once here too."));
             }
@@ -307,6 +316,7 @@ fn rows(l: &mut List, p: Page) {
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; "4 s" => 4, "6 s" => 6, "10 s" => 10, "20 s" => 20));
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
             l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment: click to draw on them, or drag them where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
+            l.pick(tr("Remind me of breaks"), tr("Not during films, games and renders"), picks!(cfg.alerts.breaks, alerts.breaks; tr("Off") => 0, "45 min" => 45, "60 min" => 60, "90 min" => 90));
             l.section(tr("Finished renders"));
             for p in &cfg.alerts.renders {
                 let k = p.clone();

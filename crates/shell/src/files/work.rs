@@ -138,7 +138,22 @@ impl Works {
                 if alone {
                     w.hold(true);
                 }
+                // The computer must not fall asleep over it.
+                let began = Instant::now();
+                smooth_platform::power::stay_awake(true, false);
                 let out = disk::run(&op, l.win, &g);
+                smooth_platform::power::stay_awake(false, false);
+                let what = match &op {
+                    Op::Copy(..) | Op::Put { cut: false, .. } => Some(crate::win::Filed::Copied),
+                    Op::Move(..) | Op::Put { cut: true, .. } => Some(crate::win::Filed::Moved),
+                    Op::Zip(..) => Some(crate::win::Filed::Packed),
+                    Op::Unpack(..) => Some(crate::win::Filed::Unpacked),
+                    _ => None,
+                };
+                // Whoever has waited that long may be looking at something else by now.
+                if let (Some(what), Some(one)) = (what.filter(|_| out.error.is_none() && !g.cancelled.load(Relaxed) && began.elapsed().as_secs() >= 4), out.made.first()) {
+                    crate::win::filed(what, out.made.len(), one);
+                }
                 if alone {
                     w.hold(false);
                 }

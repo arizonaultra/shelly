@@ -242,7 +242,8 @@ fn look() -> Palette {
         Theme::Auto => sys.dark,
     };
     let accent = Color::parse(&cfg.look.accent).unwrap_or(smooth_core::color::rgb(0xa78bfa));
-    deep(Palette::new(dark, accent, cfg.look.tint))
+    let p = Palette::new(dark, accent, cfg.look.tint);
+    deep(if cfg.look.warm(util::local_now()) { p.warm() } else { p })
 }
 
 impl App {
@@ -618,6 +619,7 @@ impl App {
         unsafe {
             let _ = SetWindowTextW(hwnd(self.win), &HSTRING::from(s));
         }
+        smooth_platform::wins::tell_folder(self.win, &self.m.tab().path);
     }
     fn new_tab(&mut self, n: usize, path: &str) {
         let old = self.m.panes[n].tab();

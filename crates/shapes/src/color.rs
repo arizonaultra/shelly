@@ -164,6 +164,24 @@ pub struct Palette {
 }
 
 impl Palette {
+    /// For the evening: less blue, and darker.
+    pub fn warm(mut self) -> Self {
+        let t = |c: Color, to: Color, k: f32| c.mix(to.alpha(c.a), k);
+        self.accent = t(self.accent, rgb(0xff9d4d), 0.28);
+        let (ground, ink) = if self.dark { (rgb(0x120a04), rgb(0xffd9ae)) } else { (rgb(0xf3dcbd), rgb(0x2a1a0c)) };
+        while !self.dark && self.accent.contrast(Color::WHITE) < 4.5 {
+            self.accent = self.accent.mix(Color::BLACK, 0.06);
+        }
+        self.on_accent = if self.accent.contrast(rgb(0x101014)) >= self.accent.contrast(Color::WHITE) { rgb(0x101014) } else { Color::WHITE };
+        for c in [&mut self.tint.0, &mut self.tint.1, &mut self.solid] {
+            *c = t(*c, ground, 0.55);
+        }
+        for c in [&mut self.text, &mut self.dim, &mut self.faint] {
+            *c = t(*c, ink, 0.6);
+            c.a *= if self.dark { 0.92 } else { 1.0 };
+        }
+        self
+    }
     pub fn new(dark: bool, accent: Color, strength: f32) -> Self {
         let (h, s, _) = accent.hsl();
         // White and grey have no hue to give to the glass.

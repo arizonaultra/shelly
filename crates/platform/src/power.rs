@@ -11,6 +11,20 @@ use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::System::Power::*;
 use windows::Win32::System::IO::DeviceIoControl;
 
+/// Keep the computer from falling asleep, and the screen from going dark, for as long as the calling thread
+/// lives or until it says otherwise.
+pub fn stay_awake(on: bool, screen: bool) {
+    use windows::Win32::System::Power::*;
+    let mut f = ES_CONTINUOUS;
+    if on {
+        f |= ES_SYSTEM_REQUIRED;
+        if screen {
+            f |= ES_DISPLAY_REQUIRED;
+        }
+    }
+    unsafe { SetThreadExecutionState(f) };
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Battery {
     pub percent: u8,

@@ -8,7 +8,7 @@ use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::ics::Event;
 use smooth_core::release::{Release, Version};
-use smooth_core::sides::Kept;
+use smooth_core::sides::{Kept, Scene};
 use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
 use smooth_core::tasks::Task;
@@ -59,6 +59,7 @@ pub enum Quick {
     Bluetooth,
     Sound,
     Power,
+    Scenes,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -122,6 +123,8 @@ pub enum Field {
     Reply,
     /// A to-do, with all of its text and as many lines as it needs.
     Note,
+    /// The name of a new scene.
+    Scene,
 }
 
 /// The to-do whose whole text is shown beside the list.
@@ -180,6 +183,8 @@ pub enum Act {
     EndProcess(u32),
     Window(isize),
     CloseWindow(isize),
+    /// The same from the switcher, which stays.
+    CloseSwitched(isize),
     Media(os::media::Cmd),
     Timer(i64),
     Focus,
@@ -243,6 +248,15 @@ pub enum Act {
     LookForUpdate,
     Update,
     ColorPicker,
+    /// Choose a part of the screen and copy the text in it.
+    ReadScreen,
+    /// Neither the computer nor the screen goes to sleep, or they may again.
+    Awake,
+    /// Warmer colours, or not any more.
+    Night,
+    AddTodo(String),
+    Scene(usize),
+    SceneDelete(usize),
     /// Choose a folder where films are rendered.
     RenderFolder,
     /// Forget where windows were.
@@ -303,6 +317,8 @@ pub struct Toast {
     pub until: Instant,
     /// Where a click leads.
     pub to: To,
+    /// What it is about, for news of our own.
+    pub sign: Option<char>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum To {
@@ -442,6 +458,12 @@ pub struct State {
     pub todos: Vec<Todo>,
     /// Where windows were, by the number of the key, counted from 0.
     pub layouts: BTreeMap<usize, Vec<Kept>>,
+    pub scenes: Vec<Scene>,
+    /// Until somebody says otherwise, or the shell ends.
+    pub awake: bool,
+    /// How far windows are with their work, and whether it has stopped.
+    pub progress: HashMap<isize, (f32, bool)>,
+    pub rates: Option<(Instant, smooth_core::convert::Rates)>,
     pub note: Option<Note>,
     pub stash: Stash,
     pub screen: ScreenTime,
@@ -531,6 +553,10 @@ impl State {
             own: vec![],
             todos: vec![],
             layouts: BTreeMap::new(),
+            scenes: vec![],
+            awake: false,
+            progress: HashMap::new(),
+            rates: None,
             note: None,
             stash: Default::default(),
             screen: Default::default(),

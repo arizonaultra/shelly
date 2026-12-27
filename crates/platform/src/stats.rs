@@ -54,6 +54,18 @@ fn cpu_times() -> (u64, u64) {
     (ft(i), ft(k) + ft(u))
 }
 
+/// How busy the processor has been since the last question, 0–1.
+#[derive(Default)]
+pub struct Load(u64, u64);
+impl Load {
+    pub fn since(&mut self) -> f32 {
+        let (idle, all) = cpu_times();
+        let (i, a) = (idle.wrapping_sub(self.0), all.wrapping_sub(self.1));
+        *self = Load(idle, all);
+        1.0 - i as f32 / a.max(1) as f32
+    }
+}
+
 impl Sampler {
     pub fn sample(&mut self) -> Stats {
         let (idle, total) = cpu_times();

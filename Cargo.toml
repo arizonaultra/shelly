@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.5.5"
+version = "0.6.0"
 edition = "2021"
 rust-version = "1.90"
 license = "GPL-3.0-only"
@@ -27,10 +27,10 @@ windows-core = "=0.62.2"
 version = "=0.62.2"
 features = [
   "ApplicationModel", "Data_Xml_Dom", "Devices_Bluetooth", "Devices_Enumeration", "Devices_Radios",
-  "Foundation", "Foundation_Collections", "Foundation_Numerics",
+  "Foundation", "Foundation_Collections", "Globalization", "Foundation_Numerics",
   "Graphics", "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Graphics_Effects", "Graphics_Imaging",
-  "Management_Deployment", "Media", "Media_Control", "Media_Core", "Media_Editing", "Media_Playback", "Networking_Connectivity",
-  "Storage", "Storage_FileProperties", "Storage_Search", "Storage_Streams",
+  "Management_Deployment", "Media", "Media_Control", "Media_Core", "Media_Editing", "Media_Ocr", "Media_Playback", "Networking_Connectivity",
+  "Security_Cryptography", "Storage", "Storage_FileProperties", "Storage_Search", "Storage_Streams",
   "System", "System_Power", "UI", "UI_Composition", "UI_Composition_Desktop",
   "UI_Notifications", "UI_Notifications_Management",
   "Win32_Devices_Display", "Win32_Devices_Properties", "Win32_Foundation", "Win32_Globalization",

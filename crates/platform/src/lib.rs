@@ -16,6 +16,7 @@ pub mod knob;
 pub mod media;
 pub mod net;
 pub mod notify;
+pub mod ocr;
 pub mod power;
 pub mod privacy;
 pub mod renders;

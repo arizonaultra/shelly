@@ -2,7 +2,7 @@
 //! a screenshot in the pill.
 use crate::app::{file, App, Tick};
 use crate::icons::BIG;
-use crate::jobs::Copied;
+use crate::jobs::{Copied, Msg};
 use crate::overlay::Slot;
 use crate::state::*;
 use crate::surface::Place;
@@ -59,6 +59,8 @@ const LINGER: Duration = Duration::from_millis(2500);
 const AGAIN: Duration = Duration::from_secs(5);
 /// The Snipping Tool tells about its screenshot too.
 const SNIPPING: &str = "Microsoft.ScreenSketch_";
+/// How long somebody may take to choose what is to be read.
+const CHOOSING: Duration = Duration::from_secs(45);
 /// How many large pictures stay in memory while the list is open.
 const LARGE: usize = 12;
 
@@ -73,6 +75,19 @@ impl App {
         }
         if !self.st.cfg.feeds.clipboard {
             return;
+        }
+        if let (StashKind::Image(p), Some(_)) = (&c.kind, self.reading.filter(|t| t.elapsed() < CHOOSING)) {
+            self.reading = None;
+            let (p, link) = (p.clone(), self.link.clone());
+            return util::thread("read", move || {
+                let t = smooth_platform::image::load(&p, 6000).ok().and_then(|i| smooth_platform::ocr::read(&i));
+                // Only its text was wanted.
+                let _ = std::fs::remove_file(&p);
+                if let Some(d) = std::path::Path::new(&p).parent().filter(|d| d.file_name().is_some_and(|n| n != "stash")) {
+                    let _ = std::fs::remove_dir(d);
+                }
+                link.send(Msg::Read(t));
+            });
         }
         let shot = c.picture.is_some_and(|p| p.shot);
         // Its editor copies after every stroke. Only the last version is worth keeping.
@@ -91,6 +106,21 @@ impl App {
         } else if let Some(p) = c.small.filter(|_| shot) {
             self.offer(id, p);
         }
+    }
+    /// Let the user choose a part of the screen; what is in it comes back through the clipboard.
+    pub fn read_screen(&mut self) {
+        if !self.st.cfg.feeds.clipboard {
+            return self.say(tr("Remember what I copy"), tr("This has to be on to read the screen"));
+        }
+        self.close(false);
+        self.reading = Some(Instant::now());
+        util::open("ms-screenclip:");
+    }
+    pub fn read(&mut self, t: Option<String>) {
+        let Some(t) = t else { return self.say(tr("No text there"), "") };
+        self.copy(&t);
+        self.keep(StashKind::Text(t.clone()));
+        self.say(tr("Text copied"), &t.split_whitespace().take(12).collect::<Vec<_>>().join(" "));
     }
     pub fn keep(&mut self, k: StashKind) {
         self.keep_as(k, None);

@@ -84,6 +84,7 @@ pub mod g {
     pub const SEND: char = '\u{E724}';
     pub const EDIT: char = '\u{E70F}';
     pub const KEY: char = '\u{E8D7}';
+    pub const EYE: char = '\u{E890}';
     pub const STOP: char = '\u{E71A}';
     pub const BATTERY: [char; 11] = ['\u{E850}', '\u{E851}', '\u{E852}', '\u{E853}', '\u{E854}', '\u{E855}', '\u{E856}', '\u{E857}', '\u{E858}', '\u{E859}', '\u{E83F}'];
     pub const CHARGING: [char; 11] = ['\u{E85A}', '\u{E85B}', '\u{E85C}', '\u{E85D}', '\u{E85E}', '\u{E85F}', '\u{E860}', '\u{E861}', '\u{E862}', '\u{E83E}', '\u{EA93}'];
@@ -144,6 +145,8 @@ pub enum Drawn {
     Dot(Color),
     /// Light behind the picture of what calls. It comes and goes.
     Pulse(Color),
+    /// How far its work is.
+    Ring(f32, Color, Color),
     /// The mark of Start.
     Mark,
     /// The same, but in the shade.
@@ -166,6 +169,7 @@ impl PartialEq for Drawn {
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
             (Drawn::Dot(a), Drawn::Dot(b)) | (Drawn::Pulse(a), Drawn::Pulse(b)) => a == b,
             (Drawn::Mark, Drawn::Mark) => true,
+            (Drawn::Ring(a, x, _), Drawn::Ring(b, y, _)) => a == b && x == y,
             (Drawn::Faint(a), Drawn::Faint(b)) => a == b,
             _ => false,
         }
@@ -444,6 +448,10 @@ pub fn draw_sprite(p: &mut Painter, c: &Palette, d: &Drawn, r: Rect) {
             p.veil(r.inset(-1.0, -1.0), FAINT);
             draw_sprite(p, c, d, r);
             p.unveil();
+        }
+        Drawn::Ring(v, col, track) => {
+            let w = (r.h * 0.085).max(2.0);
+            p.ring(r.cx(), r.cy(), (r.h - w) / 2.0 - 0.5, w, *v, *col, *track)
         }
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
         Drawn::Pulse(col) => p.fill(r, r.h * PULSE, *col),

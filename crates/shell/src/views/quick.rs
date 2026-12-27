@@ -34,9 +34,10 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
         Quick::Main => {
             let sliders = 1.0 + brightness(st, ctx).is_some() as u8 as f32;
             let n = tray(st).len().div_ceil(TRAY_COLS) as f32;
-            PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 2.0 * 66.0 + 8.0 + 12.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
+            PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 3.0 * 66.0 + 2.0 * 8.0 + 12.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
         }
         Quick::Wifi | Quick::Bluetooth => 440.0,
+        Quick::Scenes => (PAD * 2.0 + 48.0 + 46.0 + if st.scenes.is_empty() { 130.0 } else { st.scenes.len() as f32 * 56.0 }).min(560.0),
         Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + st.sound.sessions.len().max(1) as f32 * 56.0).min(620.0),
         Quick::Power => PAD * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0,
     };
@@ -49,6 +50,7 @@ pub fn draw(ui: &mut Ui, q: Quick) {
         Quick::Main => main(ui, a),
         Quick::Wifi => wifi(ui, a),
         Quick::Bluetooth => bluetooth(ui, a),
+        Quick::Scenes => scenes(ui, a),
         Quick::Sound => {
             let mut a = a;
             head(ui, &mut a, tr("Sound"), None);
@@ -164,7 +166,11 @@ fn main(ui: &mut Ui, mut a: Rect) {
     a.cut_top(10.0);
 
     let focus = st.timer.as_ref().is_some_and(|t| t.focus);
-    let tiles: [(char, &str, Option<bool>, Act); 8] = [
+    let tiles: [(char, &str, Option<bool>, Act); 12] = [
+        (g::EYE, tr("Stay awake"), Some(st.awake), Act::Awake),
+        (g::SCREEN, tr("Scenes"), None, Act::Open(What::Quick(Quick::Scenes))),
+        (g::TEXT, tr("Screen text"), None, Act::ReadScreen),
+        (g::NIGHT, tr("Night colours"), Some(st.cfg.look.warm(st.now)), Act::Night),
         (g::BELL, tr("Quiet"), Some(st.cfg.alerts.do_not_disturb), Act::Set(Rc::new(|c| c.alerts.do_not_disturb ^= true))),
         (g::FOCUS, tr("Focus"), Some(focus), if focus { Act::TimerStop } else { Act::Focus }),
         (g::BRUSH, if c.dark { tr("Dark") } else { tr("Light") }, Some(c.dark), {
@@ -178,7 +184,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
         (g::ACCESS, tr("Accessibility"), None, Act::Url("ms-settings:easeofaccess".into())),
     ];
     let mut it = tiles.into_iter();
-    for _ in 0..2 {
+    for _ in 0..3 {
         for r in a.cut_top(66.0).columns(4, 8.0) {
             if let Some((gl, l, on, act)) = it.next() {
                 small(ui, r, gl, l, on, act);
@@ -236,6 +242,20 @@ fn wifi(ui: &mut Ui, mut a: Rect) {
     } else {
         let ask = st.wifi_ask.is_some() as u8 as f32 * 46.0;
         ui.out.body = Some((a, st.net.networks.len() as f32 * 48.0 + ask));
+    }
+}
+
+fn scenes(ui: &mut Ui, mut a: Rect) {
+    head(ui, &mut a, tr("Scenes"), None);
+    let mut foot = a.cut_bottom(36.0);
+    ui.button(foot.cut_right(90.0), None, tr("Save"), Kind::Primary, Act::Submit(Field::Scene));
+    foot.cut_right(8.0);
+    ui.field(foot, Field::Scene, tr("Name for what is open now"), Some(g::SCREEN), 13.0);
+    a.cut_bottom(10.0);
+    if ui.st.scenes.is_empty() {
+        ui.empty(a, g::SCREEN, tr("No scenes yet"), tr("Arrange your windows and save them here"));
+    } else {
+        ui.out.body = Some((a, ui.st.scenes.len() as f32 * 56.0));
     }
 }
 
@@ -333,6 +353,20 @@ pub fn body(ui: &mut Ui, q: Quick) {
                     f.cut_right(8.0);
                     ui.field(f, Field::WifiPassword, tr("Password"), Some(g::KEY), 13.0);
                 }
+            }
+        }
+        Quick::Scenes => {
+            for (i, s) in st.scenes.iter().enumerate() {
+                let r = a.cut_top(56.0).inset(0.0, 3.0);
+                ui.p.fill(r, 14.0, c.card);
+                ui.spot(r, &s.name, 14.0, Act::Scene(i));
+                let mut r = r.inset(14.0, 0.0);
+                ui.icon_button(r.cut_right(30.0).center(30.0, 30.0), g::DELETE, tr("Remove"), Act::SceneDelete(i));
+                r.cut_right(6.0);
+                ui.p.icon(g::PLAY, r.cut_left(18.0), 13.0, c.accent);
+                r.cut_left(10.0);
+                ui.text(&s.name, rect(r.x, r.y + 7.0, r.w, 20.0), 13.5, 600, c.text);
+                ui.text(&crate::search::scene_apps(st, s), rect(r.x, r.y + 26.0, r.w, 16.0), 11.5, 400, c.dim);
             }
         }
         Quick::Bluetooth => {

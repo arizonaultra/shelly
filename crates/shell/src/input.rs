@@ -12,7 +12,7 @@ use smooth_core::config::Island;
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
 use smooth_core::layout::{drop_index, move_item};
-use smooth_core::sides::Kept;
+use smooth_core::sides::{Kept, Scene};
 use smooth_core::{rect, Rect};
 use smooth_platform::{audio, clipboard, keys, knob, util, wins};
 use std::sync::atomic::Ordering::Relaxed;
@@ -52,6 +52,21 @@ const TAKE_DRAG: f32 = 6.0;
 const WINDOW_DRAG: f32 = 14.0;
 /// How far one notch of the wheel scrolls.
 const NOTCH: f32 = 92.0;
+
+/// A scene whose windows are still on their way.
+pub struct Coming {
+    scene: Scene,
+    windows: Vec<Option<Came>>,
+    since: Instant,
+}
+struct Came {
+    win: isize,
+    since: Instant,
+    done: bool,
+}
+/// How long a new window has to be there before it is moved, and how long one is waited for.
+const SETTLED: Duration = Duration::from_millis(1500);
+const PATIENCE: Duration = Duration::from_secs(90);
 
 /// What a window is known by when it comes back another day.
 fn app_of(w: &wins::Win) -> &str {
@@ -866,6 +881,11 @@ impl App {
             Field::Search => {
                 (self.st.results, self.st.selected) = (crate::search::results(&self.st, self.st.draft(f)), 0);
                 self.later(Tick::Files, 120);
+                let old = self.st.rates.as_ref().is_none_or(|r| r.0.elapsed() > Duration::from_secs(6 * 3600));
+                if old && !self.asking && smooth_core::convert::money(self.st.draft(f)).is_some() {
+                    self.asking = true;
+                    crate::jobs::rates(&self.link);
+                }
                 self.dirty |= topic::SEARCH;
             }
             Field::Town => self.later(Tick::Towns, 350),
@@ -1203,8 +1223,7 @@ impl App {
             self.dirty |= topic::VIEW;
         }
     }
-    /// Windows that fill a screen side by side become one in the switcher, unless one of them is in use: then the
-    /// others of them come next, each for itself.
+    /// Windows that fill a screen side by side stay next to each other in the switcher, and come back together.
     fn join_sides(&mut self) {
         self.st.sides.clear();
         if !self.st.cfg.general.alt_tab_sides {
@@ -1214,13 +1233,28 @@ impl App {
         let places: Vec<_> = all.iter().map(|h| wins::placed(*h)).collect();
         let front = wins::root_owner(wins::foreground());
         let active = all.iter().position(|h| *h == front);
-        for e in smooth_core::sides::entries(all.len(), &smooth_core::sides::groups(&places), active) {
-            if e.len() > 1 {
-                let part = |i: &usize| places[*i].map(|(r, screen)| (all[*i], smooth_core::sides::part(r, screen)));
-                self.st.sides.insert(all[e[0]], e.iter().filter_map(part).collect());
+        let groups = smooth_core::sides::groups(&places);
+        for g in &groups {
+            let v: Vec<_> = g.iter().filter_map(|i| places[*i].map(|(r, screen)| (all[*i], smooth_core::sides::part(r, screen)))).collect();
+            for i in g {
+                self.st.sides.insert(all[*i], v.clone());
             }
-            self.switch_all.push(all[e[0]]);
         }
+        self.switch_all = smooth_core::sides::order(all.len(), &groups, active).into_iter().map(|i| all[i]).collect();
+    }
+    /// Close a window from the switcher, which stays open.
+    pub fn close_switched(&mut self, h: isize) {
+        wins::close(h);
+        // The others are on their own then, or fewer.
+        for v in self.st.sides.values_mut() {
+            v.retain(|s| s.0 != h);
+        }
+        self.st.sides.retain(|k, v| *k != h && v.len() > 1);
+        self.st.switch.retain(|x| *x != h);
+        self.switch_all.retain(|x| *x != h);
+        self.st.selected = self.st.selected.min(self.st.switch.len().saturating_sub(1));
+        self.after(Tick::Windows, 200);
+        self.dirty |= topic::VIEW;
     }
     /// The windows that come up with this one.
     pub fn sides_of(&self, h: isize) -> Vec<isize> {
@@ -1235,20 +1269,114 @@ impl App {
             self.after(Tick::Sides, 80);
         }
     }
-    /// Write down where the windows are that can be seen.
-    fn keep_layout(&mut self, n: usize) {
+    /// Where the windows are that can be seen.
+    fn seen_windows(&mut self) -> Vec<Kept> {
         self.windows();
         let all: Vec<_> = self.st.wins.iter().filter(|w| !w.minimized).filter_map(|w| Some((w, wins::frame(w.hwnd)?))).collect();
         let seen = smooth_core::sides::seen(&all.iter().map(|w| w.1).collect::<Vec<_>>());
-        let v: Vec<Kept> = all
-            .iter()
+        all.iter()
             .zip(seen)
             .filter(|x| x.1)
             .filter_map(|((w, _), _)| {
                 let (place, maximized) = wins::whereabouts(w.hwnd)?;
-                Some(Kept { app: app_of(w).into(), name: util::file_stem(&w.exe).to_string(), title: w.title.clone(), place, maximized })
+                let start = self.st.owner.get(&w.hwnd).cloned().unwrap_or_default();
+                let folder = wins::folder_of(w.hwnd).unwrap_or_default();
+                Some(Kept { app: app_of(w).into(), name: util::file_stem(&w.exe).to_string(), title: w.title.clone(), place, maximized, start, folder })
             })
-            .collect();
+            .collect()
+    }
+    /// Everything on the screen, under a name.
+    pub fn keep_scene(&mut self, name: String) {
+        let windows = self.seen_windows();
+        if windows.is_empty() {
+            return self.say(tr("No windows to remember"), "");
+        }
+        self.say(&format!("{} {name}", tr("Scene saved:")), &names(windows.iter()));
+        let s = Scene { name, windows };
+        match self.st.scenes.iter_mut().find(|x| x.name.eq_ignore_ascii_case(&s.name)) {
+            Some(old) => *old = s,
+            None => self.st.scenes.push(s),
+        }
+        self.keep_scenes();
+    }
+    pub fn keep_scenes(&mut self) {
+        if smooth_core::store::save(&util::data_dir().join("scenes.json"), &self.st.scenes).is_err() {
+            self.say(tr("The scene could not be saved"), "");
+        }
+        self.dirty |= topic::VIEW;
+    }
+    /// Start what is missing, and put everything where it was.
+    pub fn bring_scene(&mut self, n: usize) {
+        let Some(s) = self.st.scenes.get(n).cloned() else { return };
+        self.windows();
+        let start: Vec<Kept> = s.cast(&self.standing()).1.into_iter().cloned().collect();
+        self.close(false);
+        self.expect();
+        if start.is_empty() {
+            self.say(&s.name, "");
+        } else {
+            self.say(&s.name, &format!("{} {}", tr("Starting"), names(start.iter())));
+        }
+        // Trying things out starts no programs.
+        let trying = self.run.hands_off;
+        for k in start.into_iter().filter(|k| !trying || !k.folder.is_empty()) {
+            self.starts(&k.start);
+            util::thread("scene", move || {
+                if k.folder.is_empty() {
+                    smooth_platform::apps::launch(&k.start, false);
+                } else {
+                    let _ = std::env::current_exe().and_then(|e| std::process::Command::new(e).arg("--files").arg(&k.folder).spawn());
+                }
+            });
+        }
+        self.scene = Some(Coming { windows: s.windows.iter().map(|_| None).collect(), scene: s, since: Instant::now() });
+        self.set_scene();
+    }
+    fn standing(&self) -> Vec<(String, String, String)> {
+        self.st.wins.iter().map(|w| (app_of(w).to_string(), w.title.clone(), wins::folder_of(w.hwnd).unwrap_or_default())).collect()
+    }
+    /// Whatever has come of the scene goes to its place, and the rest is waited for.
+    pub fn set_scene(&mut self) {
+        let Some(mut c) = self.scene.take() else { return };
+        self.windows();
+        let found = c.scene.cast(&self.standing()).0;
+        let first = c.since.elapsed() < Duration::from_millis(300);
+        for ((k, f), seen) in c.scene.windows.iter().zip(found).zip(&mut c.windows) {
+            let Some(h) = f.map(|i| self.st.wins[i].hwnd) else { continue };
+            match seen {
+                Some(s) if s.done => {}
+                // One that has just come may still be a picture that says it is starting, and arranges itself.
+                Some(s) if s.win == h => {
+                    if s.since.elapsed() >= SETTLED {
+                        s.done = true;
+                        wins::put(h, k.place, k.maximized);
+                    }
+                }
+                _ => {
+                    *seen = Some(Came { win: h, since: Instant::now(), done: first });
+                    if first {
+                        wins::put(h, k.place, k.maximized);
+                    }
+                }
+            }
+        }
+        if first {
+            let up: Vec<_> = c.windows.iter().flatten().map(|s| s.win).collect();
+            if let [h, others @ ..] = &up[..] {
+                wins::front(*h);
+                wins::behind(*h, others);
+                self.beside = Some((*h, others.to_vec()));
+                self.after(Tick::Sides, 150);
+            }
+        }
+        if c.windows.iter().any(|w| !w.as_ref().is_some_and(|s| s.done)) && c.since.elapsed() < PATIENCE {
+            self.scene = Some(c);
+            self.after(Tick::Scene, 400);
+        }
+    }
+    /// Write it down as one of the nine.
+    fn keep_layout(&mut self, n: usize) {
+        let v = self.seen_windows();
         if v.is_empty() {
             return self.say(tr("No windows to remember"), "");
         }
@@ -1312,22 +1440,7 @@ impl App {
             VK_UP | VK_DOWN => return self.go_switcher(if k == VK_UP { -1.0 } else { 1.0 }),
             VK_DELETE => {
                 if let Some(h) = self.st.switch.get(self.st.selected).copied() {
-                    wins::close(h);
-                    // Of windows side by side only the one used last goes; the next one takes its place.
-                    let mut rest = self.st.sides.remove(&h).unwrap_or_default();
-                    rest.retain(|s| s.0 != h);
-                    if let Some(next) = rest.first().map(|s| s.0) {
-                        for x in self.st.switch.iter_mut().chain(&mut self.switch_all).filter(|x| **x == h) {
-                            *x = next;
-                        }
-                        if rest.len() > 1 {
-                            self.st.sides.insert(next, rest);
-                        }
-                    }
-                    self.st.switch.retain(|x| *x != h);
-                    self.switch_all.retain(|x| *x != h);
-                    self.st.selected = self.st.selected.min(self.st.switch.len().saturating_sub(1));
-                    self.dirty |= topic::VIEW;
+                    self.close_switched(h);
                 }
                 return;
             }
@@ -1354,7 +1467,7 @@ impl App {
         let Some((n, slot)) = self.front() else { return };
         let Some(s) = self.screens[n].surface(slot) else { return };
         let Some(here) = s.page.out.spots.get(self.st.selected).map(|s| s.r) else { return };
-        let best = s.page.out.spots.iter().enumerate().filter(|(_, s)| (s.r.y - here.y) * dy > 1.0).min_by(|a, b| {
+        let best = s.page.out.spots.iter().enumerate().filter(|(_, s)| matches!(s.act, Act::Window(_)) && (s.r.y - here.y) * dy > 1.0).min_by(|a, b| {
             let d = |r: &Rect| (r.y - here.y).abs() * 10.0 + (r.cx() - here.cx()).abs();
             d(&a.1.r).total_cmp(&d(&b.1.r))
         });
@@ -1371,8 +1484,7 @@ impl App {
             let app = st.owner.get(h).map(|o| st.app_name(o)).unwrap_or_default();
             q.is_empty() || smooth_core::search::score(&q, &app).max(smooth_core::search::score(&q, &w.title)).is_some()
         };
-        let fits = |h: &isize| one(h) || st.sides.get(h).is_some_and(|v| v.iter().any(|s| one(&s.0)));
-        let v: Vec<isize> = self.switch_all.iter().filter(|h| fits(h)).copied().collect();
+        let v: Vec<isize> = self.switch_all.iter().filter(|h| one(h)).copied().collect();
         self.st.switch = v;
         self.st.selected = 0;
         self.dirty |= topic::VIEW | topic::EDIT;
@@ -1398,7 +1510,11 @@ impl App {
             Some((x, y)) => {
                 self.at_the_edge(n);
                 let (x, y) = self.screens[n].point(x, y);
-                let on_pill = matches!(self.screens[n].hit(&self.st, x, y), Some((Slot::Bar(Island::Pill), _)));
+                // Anywhere on the bar but on the apps.
+                let on_pill = match self.screens[n].hit(&self.st, x, y) {
+                    Some((Slot::Bar(i), _)) => !matches!(i, Island::Apps | Island::Tasks),
+                    _ => self.screens[n].on_slab(x, y),
+                };
                 if on_pill && self.shown.panel.is_none() && self.st.cfg.home.stash {
                     (self.st.tab, self.st.day) = (Tab::Stash, self.st.today());
                     if let (m, Some(r)) = (self.screens[n].m.id, self.screens[n].island(Island::Pill)) {

@@ -193,15 +193,29 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.update = new_version(true);
             What::Home
         }
+        "dock-busy" | "small-busy" => {
+            st.progress = st.wins.iter().take(3).zip([(0.4, false), (0.75, false), (0.6, true)]).map(|(w, p)| (w.hwnd, p)).collect();
+            What::Island(if name == "dock-busy" { Island::Apps } else { Island::Tasks })
+        }
         "switcher" => What::Switcher,
         "switcher-sides" => {
             st.switch.retain(|h| *h != 41);
-            st.sides.insert(21, vec![(21, rect(0.324, 0.0, 0.676, 1.0)), (41, rect(0.0, 0.0, 0.324, 1.0))]);
+            let at = st.switch.iter().position(|h| *h == 21).unwrap_or(0);
+            st.switch.insert(at + 1, 41);
+            for h in [21, 41] {
+                st.sides.insert(h, vec![(21, rect(0.324, 0.0, 0.676, 1.0)), (41, rect(0.0, 0.0, 0.324, 1.0))]);
+            }
             What::Switcher
         }
         "windows" => What::Windows("Notes".into()),
         "carried" => What::Carried(61),
         "quick" => What::Quick(Quick::Main),
+        "scenes" => {
+            use smooth_core::sides::{Kept, Scene};
+            let scene = |name: &str, apps: &[&str]| Scene { name: name.into(), windows: apps.iter().map(|a| Kept { start: a.to_string(), ..Default::default() }).collect() };
+            st.scenes = vec![scene("Montage", &["Notes", "Music", "Files"]), scene("Mail", &["Mail"])];
+            What::Quick(Quick::Scenes)
+        }
         "wifi" => What::Quick(Quick::Wifi),
         "bluetooth" => What::Quick(Quick::Bluetooth),
         "sound" => What::Quick(Quick::Sound),
@@ -223,7 +237,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 }
                 let soon = Instant::now() + Duration::from_secs(60);
                 match mode {
-                    "toast" => st.toast = st.notes.first().map(|n| Toast { note: n.clone(), until: soon, to: To::Sender }),
+                    "toast" => st.toast = st.notes.first().map(|n| Toast { note: n.clone(), until: soon, to: To::Sender, sign: None }),
                     "agent" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Question)]),
                     "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
                     "code" => {}
@@ -533,6 +547,9 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         st.wallpaper = Some(Bitmap::new(p.w, p.h, p.bgra));
     }
     st.pal = Palette::new(dark, st.accent, st.cfg.look.tint);
+    if std::env::args().any(|a| a == "warm") {
+        st.pal = st.pal.warm();
+    }
     let app = |id: &str, name: &str, t: &str| os::apps::App { id: id.into(), name: name.into(), target: t.into(), ..Default::default() };
     st.apps = vec![
         app("Microsoft.Windows.Explorer", "Explorer", ""),

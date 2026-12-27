@@ -301,6 +301,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.icon(g::MIC, 13.0, c.warn);
                     f.gap(7.0);
                 }
+                if st.awake {
+                    f.icon(g::EYE, 14.0, c.accent);
+                    f.gap(7.0);
+                }
                 if !st.in_use.camera.is_empty() {
                     f.icon(g::CAMERA, 13.0, c.good);
                     f.gap(7.0);
@@ -505,6 +509,8 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             if alert {
                 ui.out.sprites.push(pulse(&t.id, icon.inset(-4.0 * z, -3.0 * z)));
             }
+            let (icon, ring) = ringed(st, t, icon, true);
+            ui.out.sprites.extend(ring);
             let key = st.cfg.bar.icons.get(&t.id).unwrap_or(&t.id);
             let draw = match ui.st.icon(key) {
                 Some(b) => Drawn::Icon(b, 1.0),
@@ -550,6 +556,18 @@ pub fn row(st: &State, room: f32) -> Option<f32> {
     let n = open(st).count().min(((room - 10.0) / SMALL).max(0.0) as usize);
     (n > 0).then_some(n as f32 * SMALL + 10.0)
 }
+/// How far the work of an app is, if it says so, and its colour.
+fn progress(st: &State, t: &smooth_core::tasks::Task) -> Option<(f32, Color)> {
+    let (v, stopped) = t.windows.iter().filter_map(|w| st.progress.get(w)).max_by(|a, b| a.0.total_cmp(&b.0))?;
+    Some((*v, if *stopped { st.pal.bad } else { st.pal.accent }))
+}
+/// The ring around a picture, and the picture made smaller to fit in.
+fn ringed(st: &State, t: &smooth_core::tasks::Task, icon: Rect, magnify: bool) -> (Rect, Option<Sprite>) {
+    let Some((v, col)) = progress(st, t) else { return (icon, None) };
+    let r = icon.inset(-icon.w * 0.13, -icon.w * 0.13);
+    let s = Sprite { key: format!("ring:{}", t.id), r, draw: Drawn::Ring(v, col, st.pal.track), magnify };
+    (icon.inset(icon.w * 0.17, icon.w * 0.17), Some(s))
+}
 /// Of what calls: warmer than a warning, so that it is not taken for the accent.
 const CALL: Color = smooth_core::color::rgb(0xff7a1a);
 fn pulse(id: &str, r: Rect) -> Sprite {
@@ -567,6 +585,8 @@ fn tasks(f: &mut Flow, st: &State) {
             let s = ui.spot(r.center(30.0, r.h - 6.0), &name, 8.0, Act::App(t.id.clone()));
             s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
             let icon = rect(r.cx() - SMALL_ICON / 2.0, r.cy() - SMALL_ICON / 2.0 - 2.0, SMALL_ICON, SMALL_ICON);
+            let (icon, ring) = ringed(st, t, icon, false);
+            ui.out.sprites.extend(ring);
             let draw = match ui.st.icon(st.cfg.bar.icons.get(&t.id).unwrap_or(&t.id)) {
                 Some(b) => Drawn::Icon(b, 1.0),
                 None => Drawn::Letter(name),
@@ -748,9 +768,13 @@ fn pill(f: &mut Flow, st: &State) {
             f.gap(8.0);
         }
         Pill::Toast => {
-            let Some(Toast { note: n, .. }) = &st.toast else { return };
+            let Some(Toast { note: n, sign, .. }) = &st.toast else { return };
             f.gap(16.0);
             f.add(32.0, |ui, r| match smooth_core::color::Color::parse(&n.body) {
+                _ if sign.is_some() => {
+                    ui.p.circle(r.cx(), r.cy(), 16.0, c.accent.alpha(0.2));
+                    ui.p.icon(sign.unwrap_or(g::BELL), r, 17.0, c.accent)
+                }
                 _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, r.center(34.0, 34.0)),
                 Some(picked) => ui.p.fill(r.center(30.0, 30.0), 9.0, picked),
                 None if n.app == smooth_core::APP => super::welcome::mark(ui, r.center(26.0, 26.0)),

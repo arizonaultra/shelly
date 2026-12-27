@@ -250,6 +250,24 @@ pub fn earn_foreground() {
     }
 }
 
+/// A short text left with Windows for another process; 0 when it cannot be.
+pub fn atom(s: &str) -> u16 {
+    unsafe { windows::Win32::System::DataExchange::GlobalAddAtomW(&HSTRING::from(s)) }
+}
+pub fn take_atom(a: u16) -> Option<String> {
+    use windows::Win32::System::DataExchange::*;
+    // Below that they are plain numbers.
+    if a < 0xc000 {
+        return None;
+    }
+    let mut b = [0u16; 256];
+    unsafe {
+        let n = GlobalGetAtomNameW(a, &mut b);
+        GlobalDeleteAtom(a);
+        (n > 0).then(|| String::from_utf16_lossy(&b[..n as usize]))
+    }
+}
+
 pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) {
     let r = std::thread::Builder::new().name(name.into()).stack_size(512 * 1024).spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);

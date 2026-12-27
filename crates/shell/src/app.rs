@@ -5,6 +5,7 @@ use crate::jobs::{self, Link, Loader, Msg};
 use crate::overlay::{in_the_middle, Overlay, Panel, Scene, Shown, Side, Slot};
 use crate::state::*;
 use crate::surface::{Place, Poke, LEAP};
+use crate::ui::g;
 use crate::update::Answer;
 use crate::views::topic;
 use crate::win::{self, Call, Ev};
@@ -13,6 +14,7 @@ use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, Config, Glass, Hide, Island, Lang, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
+use smooth_core::i18n::plural;
 use smooth_core::i18n::tr;
 use smooth_core::release::{Memory, News, Version};
 use smooth_core::stash::StashKind;
@@ -62,6 +64,8 @@ pub enum Tick {
     /// Icons of what is being started hop again.
     Hop,
     Switcher,
+    /// Have more windows of a scene come?
+    Scene,
     /// Windows side by side come up together.
     Sides,
     Apps,
@@ -178,6 +182,16 @@ pub struct App {
     pub last: (i32, i32),
     /// Cursor position when the switcher opened; hover selection waits until it moves.
     pub switch_cursor: Option<(i32, i32)>,
+    pub scene: Option<crate::input::Coming>,
+    /// Since when a part of the screen is being chosen to read it.
+    pub reading: Option<Instant>,
+    /// Minutes at the computer without a break, and what the processor did meanwhile.
+    sat: u32,
+    /// The colours are those of the night.
+    warm: bool,
+    load: smooth_platform::stats::Load,
+    /// The rates of money are on their way.
+    pub asking: bool,
     /// Parts of a wheel step not used yet.
     pub turned: i32,
     /// The same for the slider of the player.
@@ -252,6 +266,7 @@ impl App {
         st.user = util::user_name();
         st.todos = store::load(&file("todos.json"));
         st.layouts = store::load(&file("layouts.json"));
+        st.scenes = store::load(&file("scenes.json"));
         st.own = store::load(&file("events.json"));
         st.stash = store::load(&file("stash.json"));
         st.screen = store::load(&file("screen.json"));
@@ -292,6 +307,12 @@ impl App {
             pointer: None,
             last: (0, 0),
             switch_cursor: None,
+            scene: None,
+            reading: None,
+            sat: 0,
+            warm: false,
+            load: Default::default(),
+            asking: false,
             turned: 0,
             nudge: 0,
             grab: crate::input::Grab::None,
@@ -533,6 +554,8 @@ impl App {
                 self.dirty |= topic::CLOCK | topic::AGENDA;
                 self.power();
                 self.screen_time();
+                self.rest();
+                self.night();
                 self.after(Tick::Minute, (60 - self.st.now.rem_euclid(60)) as u64 * 1000 + 20);
             }
             Tick::Second => {
@@ -598,6 +621,7 @@ impl App {
             }
             Tick::Hop => self.hop(),
             Tick::Switcher => self.open_switcher(),
+            Tick::Scene => self.set_scene(),
             Tick::Sides => {
                 // The one in front may have come only after the others were told where to go.
                 if let Some((h, others)) = self.beside.take() {
@@ -761,6 +785,7 @@ impl App {
                 self.screen_time();
                 self.save();
             }
+            Ev::Filed(what, n, path) => self.filed(what, n, path),
             Ev::Call(Call::Quit) => self.quit(),
             Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
             Ev::Drop(h, files, text) => self.dropped(h, files, text),
@@ -900,8 +925,16 @@ impl App {
                 // While a slider is being dragged it knows better.
                 let mine = matches!(&self.grab, crate::input::Grab::Slide(Slide::Volume | Slide::App(_), ..));
                 if !mine && st.sound != s {
-                    st.sound = s;
+                    let was = std::mem::replace(&mut st.sound, s);
                     self.dirty |= topic::SOUND;
+                    let phones = |s: &smooth_platform::audio::Sound, id: &str| s.devices.iter().find(|d| d.id == id && d.headphones).map(|d| d.name.clone());
+                    if was.device != self.st.sound.device && !was.device.is_empty() && !self.quiet() {
+                        if let Some(n) = phones(&self.st.sound, &self.st.sound.device) {
+                            self.notice(g::HEADPHONES, tr("Headphones connected"), &n);
+                        } else if let Some(n) = phones(&was, &was.device).filter(|_| !self.st.sound.devices.iter().any(|d| d.id == was.device)) {
+                            self.notice(g::HEADPHONES, tr("Headphones disconnected"), &n);
+                        }
+                    }
                 }
             }
             Msg::Knob(k) => {
@@ -955,6 +988,16 @@ impl App {
                 self.dirty |= topic::STATS;
             }
             Msg::Copied(c) => self.copied(c),
+            Msg::Read(t) => self.read(t),
+            Msg::Rates(r) => {
+                self.asking = false;
+                if let Some(r) = r {
+                    self.st.rates = Some((Instant::now(), r));
+                    let q = self.st.draft(Field::Search).to_string();
+                    self.st.results = crate::search::refresh(&self.st, &q, &self.st.results);
+                    self.dirty |= topic::SEARCH;
+                }
+            }
             Msg::Dragged => self.drag_on(),
             Msg::Taken(yes) => self.taken(yes),
             Msg::Icon(k, p) => {
@@ -1145,7 +1188,9 @@ impl App {
             },
             reduced: !sys.animations,
         };
-        self.st.pal = Palette::new(dark, accent, cfg.look.tint);
+        self.warm = cfg.look.warm(util::local_now());
+        let p = Palette::new(dark, accent, cfg.look.tint);
+        self.st.pal = if self.warm { p.warm() } else { p };
         let c = self.st.pal.accent;
         let hex = u32::from_str_radix(c.hex().trim_start_matches('#'), 16).unwrap_or(0);
         if crate::icons::ACCENT.swap(hex, Relaxed) != hex {
@@ -1505,6 +1550,58 @@ impl App {
             self.dirty |= topic::POWER;
         }
     }
+    /// Speak of a break after a long time, but not into a film, a game or a render.
+    fn rest(&mut self) {
+        let load = self.load.since();
+        if !self.visible || util::idle_seconds() >= 180 {
+            self.sat = 0;
+            return;
+        }
+        self.sat += 1;
+        // Whoever ends in the middle of its work does not say so.
+        self.st.progress.retain(|h, _| wins::exists(*h));
+        let n = self.st.cfg.alerts.breaks;
+        if n > 0 && self.sat >= n && !self.quiet() && !self.game && self.covered.is_empty() && load < 0.7 && self.st.progress.is_empty() {
+            let long = smooth_core::date::span(self.sat as i64 * 60);
+            self.sat = 0;
+            self.notice(g::MOON, tr("Time for a break"), &format!("{} {long}", tr("At the computer for")));
+        }
+    }
+    /// The colours follow the clock.
+    fn night(&mut self) {
+        if self.st.cfg.look.warm(self.st.now) != self.warm {
+            self.look();
+            self.restyle();
+            self.dirty = topic::ALL;
+            crate::files::restyle_all();
+        }
+    }
+    /// The file manager is done.
+    fn filed(&mut self, what: win::Filed, n: usize, path: String) {
+        use win::Filed::*;
+        let title = match what {
+            Copied => tr("Copied"),
+            Moved => tr("Moved"),
+            Packed => tr("Packed"),
+            Unpacked => tr("Unpacked"),
+        };
+        let one = smooth_core::files::name_of(&path).to_string();
+        let body = if n > 1 { plural(n as u64, "file", "files", ["plik", "pliki", "plików"]) } else { one };
+        if self.quiet() {
+            return;
+        }
+        self.notice(g::CHECK, title, &format!("{body} → {}", smooth_core::files::name_of(&smooth_core::files::parent(&path))));
+        if let Some(t) = &mut self.st.toast {
+            t.to = To::File(path);
+        }
+    }
+    /// Something of our own with a sign that says what it is about.
+    pub fn notice(&mut self, sign: char, title: &str, body: &str) {
+        self.say(title, body);
+        if let Some(t) = &mut self.st.toast {
+            t.sign = Some(sign);
+        }
+    }
     /// Give the time since the last look to the app that was in front, unless nobody was there.
     fn screen_time(&mut self) {
         let now = util::now();
@@ -1769,14 +1866,14 @@ impl App {
             }
         }
         if self.st.cfg.alerts.in_pill && !self.quiet() {
-            self.st.toast = Some(Toast { note: n, until: Instant::now() + secs, to: To::Sender });
+            self.st.toast = Some(Toast { note: n, until: Instant::now() + secs, to: To::Sender, sign: None });
             self.dirty |= topic::NOTES;
         }
     }
     /// A message of our own.
     pub fn say(&mut self, title: &str, body: &str) {
         let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None, link: None, reply: None };
-        self.st.toast = Some(Toast { note: n, until: Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64), to: To::Sender });
+        self.st.toast = Some(Toast { note: n, until: Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64), to: To::Sender, sign: None });
         crate::uia::announce(self, &format!("{title} {body}"));
         self.dirty |= topic::NOTES;
     }
@@ -1842,6 +1939,23 @@ impl App {
                 drop(icons);
                 self.st.tray = v;
                 self.dirty |= topic::TRAY;
+            }
+            tray::Event::Progress(h, v, stopped) => {
+                let was = self.st.progress.get(&h).copied();
+                let now = match v {
+                    // It says only that it has stopped, and stays where it is.
+                    Some(v) if v < 0.0 => was.map(|w| (w.0, stopped)),
+                    // By hundredths: nobody sees more.
+                    Some(v) => Some(((v * 100.0).round() / 100.0, false)),
+                    None => None,
+                };
+                if was != now {
+                    match now {
+                        Some(n) => self.st.progress.insert(h, n),
+                        None => self.st.progress.remove(&h),
+                    };
+                    self.dirty |= topic::APPS;
+                }
             }
             tray::Event::Balloon { hwnd, title, body } => {
                 let exe = self.st.tray.iter().find(|i| i.hwnd == hwnd).and_then(|i| util::process_path(tray::owner_pid(i))).unwrap_or_default();
@@ -2007,7 +2121,7 @@ impl App {
             let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK);
         }
         let len = smooth_core::date::exact(t.total);
-        self.say(if t.focus { tr("Focus is over") } else { tr("Time is up") }, &len);
+        self.notice(g::TIMER, if t.focus { tr("Focus is over") } else { tr("Time is up") }, &len);
         self.dirty |= topic::TIMER;
     }
 

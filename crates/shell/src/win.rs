@@ -48,6 +48,8 @@ pub enum Ev {
     Ending,
     /// Another instance was started with this request.
     Call(Call),
+    /// The file manager has finished something: what, how many, one of them.
+    Filed(Filed, usize, String),
     /// Files or text dragged over a window; `None` when it leaves.
     Drag(isize, Option<(i32, i32)>),
     Drop(isize, Vec<String>, Option<String>),
@@ -59,6 +61,28 @@ pub enum Ev {
 pub enum Call {
     Show = 1,
     Quit = 2,
+}
+/// What the file manager is done with. The numbers go on after those of `Call`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Filed {
+    Copied = 3,
+    Moved = 4,
+    Packed = 5,
+    Unpacked = 6,
+}
+/// Tell the shell: how many, and one of them.
+pub fn filed(what: Filed, n: usize, path: &str) {
+    let s = format!("{n}|{path}");
+    if s.encode_utf16().count() > 250 {
+        return;
+    }
+    unsafe {
+        let Ok(h) = FindWindowW(HOST, &home()) else { return };
+        let a = smooth_platform::util::atom(&s);
+        if a != 0 && PostMessageW(Some(h), call_message(), WPARAM(what as usize), LPARAM(a as isize)).is_err() {
+            smooth_platform::util::take_atom(a);
+        }
+    }
 }
 
 thread_local! {
@@ -208,6 +232,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             STRIP => push(Ev::Shell(4, 0)),
             _ if m == shell && shell != 0 => push(Ev::Shell(w.0 as u32, l.0)),
             _ if m == explorer && explorer != 0 => push(Ev::Explorer),
+            _ if m == call && call != 0 && (3..=6).contains(&w.0) => {
+                let what = [Filed::Copied, Filed::Moved, Filed::Packed, Filed::Unpacked][w.0 - 3];
+                if let Some((n, path)) = smooth_platform::util::take_atom(l.0 as u16).as_deref().and_then(|s| s.split_once('|')) {
+                    push(Ev::Filed(what, n.parse().unwrap_or(1), path.into()));
+                }
+            }
             _ if m == call && call != 0 => push(Ev::Call(if w.0 == Call::Quit as usize { Call::Quit } else { Call::Show })),
             _ => return DefWindowProcW(h, m, w, l),
         }
