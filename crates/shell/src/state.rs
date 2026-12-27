@@ -60,6 +60,8 @@ pub enum Quick {
     Sound,
     Power,
     Scenes,
+    /// What can be done with the screen.
+    Tools,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -125,6 +127,8 @@ pub enum Field {
     Note,
     /// The name of a new scene.
     Scene,
+    /// Ways to divide the screen.
+    Zones,
 }
 
 /// The to-do whose whole text is shown beside the list.
@@ -250,6 +254,16 @@ pub enum Act {
     ColorPicker,
     /// Choose a part of the screen and copy the text in it.
     ReadScreen,
+    /// Film a part of the screen; `true`: as a GIF. Or end that.
+    Record(bool),
+    RecordStop,
+    Ruler,
+    /// Keep a picture above all windows, or the last one that was copied.
+    PinShot(String),
+    PinLast,
+    /// The clock over the whole screen, now.
+    Rest,
+    Dress(smooth_core::config::Dress),
     /// Neither the computer nor the screen goes to sleep, or they may again.
     Awake,
     /// Warmer colours, or not any more.
@@ -388,6 +402,7 @@ pub enum Pill {
     Toast,
     Shot,
     Code,
+    Recording,
     Timer,
     Media,
     Next(usize),
@@ -467,6 +482,10 @@ pub struct State {
     pub note: Option<Note>,
     pub stash: Stash,
     pub screen: ScreenTime,
+    pub journal: smooth_core::journal::Journal,
+    /// Colours taken from the screen, the last one first.
+    pub colours: Vec<String>,
+    pub recording: Option<os::record::Recording>,
     pub accounts: Vec<Plan>,
     pub found: crate::jobs::Found,
     pub github: Vec<(Date, u8, u32)>,
@@ -560,6 +579,9 @@ impl State {
             note: None,
             stash: Default::default(),
             screen: Default::default(),
+            journal: Default::default(),
+            colours: vec![],
+            recording: None,
             accounts: vec![],
             found: Default::default(),
             github: vec![],
@@ -670,6 +692,8 @@ impl State {
             Pill::Toast
         } else if self.code.as_ref().is_some_and(|c| c.until > now) {
             Pill::Code
+        } else if self.recording.is_some() {
+            Pill::Recording
         } else if self.timer.is_some() {
             Pill::Timer
         } else if self.track.as_ref().is_some_and(|t| t.playing) {
@@ -731,7 +755,7 @@ mod tests {
     use super::*;
     #[test]
     fn a_holiday_lasts_all_day() {
-        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, tongue: Default::default() });
         let d = Date::new(2026, 12, 24);
         st.events = vec![Event { title: "Holiday".into(), place: String::new(), start: d.at(0), end: d.add(2).at(0), all_day: true }];
         for day in [d, d.add(1)] {

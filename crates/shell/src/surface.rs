@@ -377,7 +377,8 @@ impl Page {
                             self.drop_part(&w.2.visual);
                         }
                         let w = Wave::new(cx.gfx, r, c)?;
-                        kids.InsertAtTop(&w.visual)?;
+                        // Under the words, where there are any.
+                        kids.InsertAtBottom(&w.visual)?;
                         self.wave = Some((r, c, w));
                     }
                 }
@@ -634,7 +635,7 @@ impl Page {
         Ok(())
     }
 
-    pub fn levels(&self, v: &[f32; 5], time: Duration) {
+    pub fn levels(&self, v: &[f32; smooth_compose::parts::BARS], time: Duration) {
         if let Some(w) = &self.wave {
             let _ = w.2.set(v, time);
         }

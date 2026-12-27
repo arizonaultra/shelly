@@ -352,6 +352,25 @@ pub fn whereabouts(h: isize) -> Option<([i32; 4], bool)> {
         Some(([x + w / 10, y + h / 10, w * 8 / 10, h * 8 / 10], true))
     }
 }
+/// The part of a screen that windows may have.
+pub fn work_area(monitor: isize) -> Option<Rect> {
+    let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe { GetMonitorInfoW(HMONITOR(monitor as _), &mut i) }.as_bool().then(|| from(i.rcWork))
+}
+/// Let what is seen of a window fill that place exactly. Waits a moment, so not for the interface's thread.
+pub fn fit(h: isize, seen: Rect) -> bool {
+    let four = |r: Rect| [r.x as i32, r.y as i32, r.w as i32, r.h as i32];
+    if !put(h, four(seen), false) {
+        return false;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    // Around it are edges to be grabbed that nobody sees.
+    let mut r = RECT::default();
+    let (Ok(()), Some(f)) = (unsafe { GetWindowRect(hwnd(h), &mut r) }, frame(h)) else { return true };
+    let w = from(r);
+    let [l, t, e, b] = [f.x - w.x, f.y - w.y, w.right() - f.right(), w.bottom() - f.bottom()].map(|v| v.clamp(0.0, 40.0));
+    put(h, four(rect(seen.x - l, seen.y - t, seen.w + l + e, seen.h + t + b)), false)
+}
 /// Written on a window of the file manager, for the shell: which folder it shows.
 const FOLDER: PCWSTR = w!("Shelly.Folder");
 pub fn tell_folder(h: isize, path: &str) {

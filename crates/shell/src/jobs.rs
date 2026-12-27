@@ -37,6 +37,10 @@ pub enum Msg {
     Copied(Copied),
     /// What money is worth.
     Rates(Option<smooth_core::convert::Rates>),
+    /// A part of the screen to be filmed, and whether as a GIF.
+    Area([i32; 4], bool),
+    /// The film is there, or what went wrong.
+    Recorded(Result<String, String>),
     /// The text in a picture from the screen.
     Read(Option<String>),
     /// The pointer moves with something dragged out of the stash.
@@ -321,7 +325,7 @@ pub fn rates(link: &Link) {
     thread("rates", move || link.send(Msg::Rates(os::web::get("https://open.er-api.com/v6/latest/USD").ok().and_then(|j| smooth_core::convert::rates(&j)))));
 }
 pub fn towns(link: &Link, name: &str) {
-    let lang = if smooth_core::i18n::polish() { "pl" } else { "en" };
+    let lang = smooth_core::i18n::code();
     let url = format!("https://geocoding-api.open-meteo.com/v1/search?count=6&language={lang}&name={}", smooth_core::search::encode(name));
     let link = link.clone();
     thread("towns", move || link.send(Msg::Towns(os::web::get(&url).map(|j| feeds::towns(&j)).unwrap_or_default())));

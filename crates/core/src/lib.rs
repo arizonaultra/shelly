@@ -11,6 +11,7 @@ pub mod files;
 pub mod groups;
 pub mod i18n;
 pub mod ics;
+pub mod journal;
 pub mod layout;
 pub mod query;
 pub mod quickadd;
@@ -25,6 +26,7 @@ pub mod tasks;
 pub mod toast;
 pub mod tray_menu;
 pub mod usage;
+pub mod zones;
 
 pub use smooth_shapes::{color, geom, rect, Rect};
 

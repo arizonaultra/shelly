@@ -1,6 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod acts;
+#[cfg(test)]
+mod apart;
 mod app;
+mod area;
+mod canvas;
 mod clips;
 mod drop;
 mod files;
@@ -12,7 +16,9 @@ mod jobs;
 mod layout;
 mod overlay;
 mod pick;
+mod pinned;
 mod render;
+mod rest;
 mod search;
 mod state;
 mod surface;
@@ -22,6 +28,7 @@ mod uia;
 mod update;
 mod views;
 mod win;
+mod zones;
 
 use smooth_platform::{taskbar, util};
 use std::time::{Duration, Instant};
@@ -56,7 +63,7 @@ fn main() {
         }
     };
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    smooth_core::i18n::set_polish(util::system_look().polish);
+    smooth_core::i18n::set(util::system_look().tongue);
     match first {
         "" | "--try" => run(first == "--try"),
         "--render" => {

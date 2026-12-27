@@ -25,6 +25,14 @@ pub fn stay_awake(on: bool, screen: bool) {
     unsafe { SetThreadExecutionState(f) };
 }
 
+/// Whether some program keeps the screen on, as those that play films do.
+pub fn screen_wanted() -> bool {
+    use windows::Win32::System::Power::*;
+    let mut f = 0u32;
+    let r = unsafe { CallNtPowerInformation(SystemExecutionState, None, 0, Some(&mut f as *mut _ as _), 4) };
+    r.is_ok() && f & ES_DISPLAY_REQUIRED.0 != 0
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Battery {
     pub percent: u8,

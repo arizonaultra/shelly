@@ -20,7 +20,7 @@ fn brightness(st: &State, ctx: Ctx) -> Option<&smooth_platform::power::Screen> {
 
 #[test]
 fn brightness_never_controls_a_different_screen() {
-    let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+    let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, tongue: Default::default() };
     let mut st = State::new(Default::default(), look);
     let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
     st.screens.push(smooth_platform::power::Screen { monitor: 2, level: 0.5 });
@@ -38,6 +38,7 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
         }
         Quick::Wifi | Quick::Bluetooth => 440.0,
         Quick::Scenes => (PAD * 2.0 + 48.0 + 46.0 + if st.scenes.is_empty() { 130.0 } else { st.scenes.len() as f32 * 56.0 }).min(560.0),
+        Quick::Tools => PAD * 2.0 + 48.0 + 2.0 * 74.0 + 4.0 + 58.0 + 30.0 + if st.colours.is_empty() { 34.0 } else { st.colours.len().div_ceil(8) as f32 * 44.0 },
         Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + st.sound.sessions.len().max(1) as f32 * 56.0).min(620.0),
         Quick::Power => PAD * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0,
     };
@@ -51,6 +52,7 @@ pub fn draw(ui: &mut Ui, q: Quick) {
         Quick::Wifi => wifi(ui, a),
         Quick::Bluetooth => bluetooth(ui, a),
         Quick::Scenes => scenes(ui, a),
+        Quick::Tools => tools(ui, a),
         Quick::Sound => {
             let mut a = a;
             head(ui, &mut a, tr("Sound"), None);
@@ -179,7 +181,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
         }),
         (g::PICTURE, tr("Screenshot"), None, Act::Url("ms-screenclip:".into())),
         (g::PICKER, tr("Colour picker"), None, Act::ColorPicker),
-        (g::NIGHT, tr("Night light"), None, Act::Url("ms-settings:nightlight".into())),
+        (g::TOOLS, tr("Tools"), None, Act::Open(What::Quick(Quick::Tools))),
         (g::CAST, tr("Cast"), None, Act::Url("ms-settings-connectabledevices:devicediscovery".into())),
         (g::ACCESS, tr("Accessibility"), None, Act::Url("ms-settings:easeofaccess".into())),
     ];
@@ -256,6 +258,48 @@ fn scenes(ui: &mut Ui, mut a: Rect) {
         ui.empty(a, g::SCREEN, tr("No scenes yet"), tr("Arrange your windows and save them here"));
     } else {
         ui.out.body = Some((a, ui.st.scenes.len() as f32 * 56.0));
+    }
+}
+
+/// How many colours are remembered.
+pub const COLOURS: usize = 16;
+fn tools(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    head(ui, &mut a, tr("Screen tools"), None);
+    let busy = st.recording.is_some();
+    let tiles = [
+        (g::VIDEO, tr("Video"), Some(busy), Act::Record(false)),
+        (g::GIF, "GIF", None, Act::Record(true)),
+        (g::RULER, tr("Ruler"), None, Act::Ruler),
+        (g::PICKER, tr("Colour picker"), None, Act::ColorPicker),
+        (g::ABOVE, tr("On top"), None, Act::PinLast),
+        (g::TEXT, tr("Screen text"), None, Act::ReadScreen),
+        (g::JOURNAL, tr("Day journal"), None, Act::Open(What::Widget(smooth_core::config::Island::ScreenTime))),
+        (g::CLOCK, tr("Rest screen"), None, Act::Rest),
+    ];
+    for row in tiles.chunks(4) {
+        for ((gl, l, on, act), r) in row.iter().zip(a.cut_top(66.0).columns(4, 8.0)) {
+            small(ui, r, *gl, l, *on, act.clone());
+        }
+        a.cut_top(8.0);
+    }
+    a.cut_top(4.0);
+    let r = a.cut_top(48.0);
+    ui.card(r);
+    ui.text(tr("Sound in recordings"), r.inset(16.0, 0.0), 13.0, 400, c.text);
+    ui.toggle(r, 16.0, 14.0, st.cfg.tools.sound, tr("Sound in recordings"), Act::Set(Rc::new(|c| c.tools.sound ^= true)));
+    a.cut_top(10.0);
+    ui.text(tr("Last colours"), a.cut_top(30.0).inset(4.0, 0.0), 12.5, 600, c.dim);
+    if st.colours.is_empty() {
+        ui.text(tr("What the picker takes stays here"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 400, c.faint);
+    }
+    for row in st.colours.chunks(8) {
+        for (hex, r) in row.iter().zip(a.cut_top(44.0).columns(8, 8.0)) {
+            let r = r.center(34.0, 34.0);
+            ui.p.fill(r, 10.0, smooth_core::color::Color::parse(hex).unwrap_or(c.track));
+            ui.p.stroke(r, 10.0, 1.0, c.line);
+            ui.spot(r, hex, 10.0, Act::Copy(hex.clone())).tip = Some(hex.clone());
+        }
     }
 }
 

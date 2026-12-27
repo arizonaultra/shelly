@@ -3,7 +3,7 @@
 use crate::glass::Shape;
 use crate::glass::{fade, go, scale, single, span, ui_color, Glass};
 use crate::parts::glide;
-use crate::{Bitmap, Gfx, Painter};
+use crate::{Bitmap, Gfx, Layer, Painter};
 use smooth_motion::Spring;
 use smooth_shapes::color::Color;
 use smooth_shapes::Rect;
@@ -119,25 +119,54 @@ fn light(c: &Compositor, col: Color) -> Result<CompositionRadialGradientBrush> {
 }
 
 /// Light that lies on a piece of glass, around something. It fills its rectangle with an ellipse.
+/// Painted and not a gradient of the compositor: that one has corners where its stops are, and so
+/// few shades in the dark that its steps can be counted.
 pub struct Glow {
     pub visual: SpriteVisual,
     pub color: Color,
     pub at: Shape,
+    layer: Layer,
 }
 impl Glow {
-    pub fn new(c: &Compositor, color: Color, at: Shape, time: Duration) -> Result<Glow> {
-        let visual = c.CreateSpriteVisual()?;
-        visual.SetBrush(&light(c, color)?)?;
-        visual.SetOffset(Vector3 { X: at.rect.x, Y: at.rect.y, Z: 0.0 })?;
-        visual.SetSize(Vector2 { X: at.rect.w, Y: at.rect.h })?;
+    pub fn new(gfx: &Rc<Gfx>, color: Color, at: Shape, time: Duration) -> Result<Glow> {
+        let (w, h) = (at.rect.w.max(1.0) as u32, at.rect.h.max(1.0) as u32);
+        let b = Bitmap::new(w, h, soft_light(color, w, h));
+        let layer = gfx.layer()?;
+        layer.paint(w as f32, h as f32, 1.0, |p| p.image(&b, p.area(), 0.0, 1.0))?;
+        let visual = layer.visual.clone();
+        visual.SetOffset(Vector3 { X: at.rect.x.round(), Y: at.rect.y.round(), Z: 0.0 })?;
         fade(&visual, Some(0.0), 1.0, time, Duration::ZERO)?;
-        Ok(Glow { visual, color, at })
+        Ok(Glow { visual, color, at, layer })
+    }
+    /// Whether it can stay as it is and only move there.
+    pub fn fits(&self, color: Color, at: Shape) -> bool {
+        self.color == color && (self.at.rect.w - at.rect.w).abs() < 1.0 && (self.at.rect.h - at.rect.h).abs() < 1.0 && !self.layer.stale()
     }
     pub fn go(&mut self, at: Shape, on: Option<Spring>) -> Result<()> {
         self.at = at;
-        glide(&self.visual, at.rect.x, at.rect.y, on)?;
-        self.visual.SetSize(Vector2 { X: at.rect.w, Y: at.rect.h })
+        glide(&self.visual, at.rect.x.round(), at.rect.y.round(), on)
     }
+}
+/// An ellipse of light without any edge, in premultiplied BGRA. Noise finer than one shade hides the steps.
+fn soft_light(c: Color, w: u32, h: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    let mut seed = 0x9e3779b9u32;
+    let mut dice = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as f32 / u32::MAX as f32
+    };
+    let dip = |v: u32, n: u32| ((v as f32 + 0.5) / n as f32 * 2.0 - 1.0).powi(2);
+    for y in 0..h {
+        for x in 0..w {
+            let d = (dip(x, w) + dip(y, h)).sqrt().min(1.0);
+            let k = (0.5 + 0.5 * (d * std::f32::consts::PI).cos()).powf(1.6) * c.a;
+            let n = if k > 0.0 { dice() } else { 0.0 };
+            out.extend([c.b, c.g, c.r, 1.0].map(|v| (v * k * 255.0 + n) as u8));
+        }
+    }
+    out
 }
 
 /// Something in the air above everything else, with its shadow. `w` and `h` as they are on the screen.

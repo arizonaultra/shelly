@@ -60,7 +60,7 @@ choice!(MotionStyle { Springy, Calm });
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
-choice!(Lang { Auto, En, Pl });
+choice!(Lang { Auto, En, Pl, Ru });
 choice!(Size { Normal, Small, Large, Larger });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
 
@@ -150,6 +150,49 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+    pub tools: Tools,
+}
+
+/// A look as one thing, to be put on with a click.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Dress {
+    pub theme: Theme,
+    pub accent: String,
+    pub glass: Glass,
+    pub tint: f32,
+    pub shape: Shape,
+}
+impl Dress {
+    /// The ready ones: what they are called and what they are.
+    pub fn ready() -> Vec<(&'static str, Dress)> {
+        let d = |name, theme, accent: &str, glass, tint, shape| (name, Dress { theme, accent: accent.into(), glass, tint, shape });
+        vec![
+            d("Violet", Theme::Dark, "#a78bfa", Glass::Live, 0.62, Shape::Mac),
+            d("Graphite", Theme::Dark, "#ffffff", Glass::Solid, 0.9, Shape::Full),
+            d("Ocean", Theme::Dark, "#38bdf8", Glass::Live, 0.5, Shape::Islands),
+            d("Ember", Theme::Dark, "#fb923c", Glass::Live, 0.7, Shape::Strip),
+            d("Forest", Theme::Dark, "#4ade80", Glass::Wallpaper, 0.7, Shape::Islands),
+            d("Rose", Theme::Dark, "#f472b6", Glass::Wallpaper, 0.6, Shape::Mac),
+            d("Milk", Theme::Light, "#6366f1", Glass::Live, 0.75, Shape::Mac),
+        ]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tools {
+    /// Films of the screen have the sound of the computer.
+    pub sound: bool,
+    /// Places for a window that is dragged to the top of the screen, see `zones`.
+    pub zones: bool,
+    pub ways: String,
+    /// After how many minutes without anybody the clock covers the screen; 0: never.
+    pub rest: u32,
+}
+impl Default for Tools {
+    fn default() -> Self {
+        Self { sound: true, zones: true, ways: crate::zones::USUAL.into(), rest: 10 }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -188,6 +231,8 @@ pub struct Look {
     pub tint: f32,
     /// `#rrggbb`; empty follows the wallpaper.
     pub accent: String,
+    /// How it looked before a ready look was put on.
+    pub mine: Option<Dress>,
     pub font: String,
     pub style: MotionStyle,
     pub speed: MotionSpeed,
@@ -350,6 +395,7 @@ impl Default for Look {
             glass: Glass::Live,
             tint: 0.62,
             accent: String::new(),
+            mine: None,
             font: String::new(),
             style: MotionStyle::Springy,
             speed: MotionSpeed::Normal,
@@ -459,9 +505,22 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            tools: section(&t, "tools"),
         };
         c.repair();
         c
+    }
+    /// How it looks now.
+    pub fn dress(&self) -> Dress {
+        Dress { theme: self.look.theme, accent: self.look.accent.clone(), glass: self.look.glass, tint: self.look.tint, shape: self.bar.shape }
+    }
+    /// Put one on. What it replaces is kept, if it is not one of the ready ones.
+    pub fn put_on(&mut self, d: Dress) {
+        let was = self.dress();
+        if was != d && !Dress::ready().iter().any(|r| r.1 == was) {
+            self.look.mine = Some(was);
+        }
+        (self.look.theme, self.look.accent, self.look.glass, self.look.tint, self.bar.shape) = (d.theme, d.accent, d.glass, d.tint, d.shape);
     }
     pub fn repair(&mut self) {
         let mut seen = std::collections::HashSet::new();
@@ -544,6 +603,19 @@ mod tests {
         let copy = p.with_extension("broken.toml");
         assert_eq!(std::fs::read_to_string(&copy).unwrap(), "[look\ntint = 0.5");
         let _ = (std::fs::remove_file(p), std::fs::remove_file(copy));
+    }
+    #[test]
+    fn ones_own_look_is_not_lost() {
+        let mut c = Config::default();
+        (c.look.accent, c.look.tint) = ("#123456".into(), 0.5);
+        let mine = c.dress();
+        for (_, d) in Dress::ready() {
+            c.put_on(d.clone());
+            assert_eq!((c.dress(), c.look.mine.clone()), (d, Some(mine.clone())));
+        }
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        c.put_on(mine.clone());
+        assert_eq!(c.dress(), mine);
     }
     #[test]
     fn values_are_clamped() {

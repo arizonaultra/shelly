@@ -84,6 +84,12 @@ pub mod g {
     pub const SEND: char = '\u{E724}';
     pub const EDIT: char = '\u{E70F}';
     pub const KEY: char = '\u{E8D7}';
+    pub const VIDEO: char = '\u{E714}';
+    pub const GIF: char = '\u{F4A9}';
+    pub const RULER: char = '\u{ED5E}';
+    pub const TOOLS: char = '\u{E90F}';
+    pub const JOURNAL: char = '\u{E81C}';
+    pub const ABOVE: char = '\u{E8A7}';
     pub const EYE: char = '\u{E890}';
     pub const STOP: char = '\u{E71A}';
     pub const BATTERY: [char; 11] = ['\u{E850}', '\u{E851}', '\u{E852}', '\u{E853}', '\u{E854}', '\u{E855}', '\u{E856}', '\u{E857}', '\u{E858}', '\u{E859}', '\u{E83F}'];
@@ -476,5 +482,5 @@ pub fn bytes(n: u64) -> String {
         _ => (n / 1024.0, "KB"),
     };
     let s = if v >= 100.0 || u == "KB" { format!("{v:.0}") } else { format!("{v:.1}") };
-    format!("{} {u}", if smooth_core::i18n::polish() { s.replace('.', ",") } else { s })
+    format!("{} {u}", smooth_core::i18n::decimal(s))
 }

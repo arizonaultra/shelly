@@ -29,7 +29,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
             Island::Github => (400.0, 260.0),
-            Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
+            Island::ScreenTime => (350.0 + JOURNAL, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
             Island::Apps => {
                 let n = st.tasks.len().saturating_sub(ctx.apps).max(1);
@@ -177,11 +177,7 @@ fn big(ui: &mut Ui, a: &mut Rect, v: f32, what: &str) {
 fn share(v: f32) -> String {
     let p = v * 100.0;
     let s = if p < 9.95 { format!("{p:.1}%") } else { format!("{p:.0}%") };
-    if smooth_core::i18n::polish() {
-        s.replace('.', ",")
-    } else {
-        s
-    }
+    smooth_core::i18n::decimal(s)
 }
 fn top(ui: &mut Ui, mut a: Rect, memory: bool) {
     let (st, c) = (ui.st, ui.c);
@@ -208,7 +204,7 @@ fn weather(ui: &mut Ui, mut a: Rect) {
     ui.right(sky_name(w.sky), rect(h.x, h.y + 32.0, h.w, 18.0), 12.5, 400, c.dim);
     a.cut_top(8.0);
     let row = a.cut_top(24.0).columns(3, 4.0);
-    for (r, (l, v)) in row.into_iter().zip([(tr("Feels like"), degrees(st, w.feels)), (tr("Wind"), format!("{:.0} km/h", w.wind)), (tr("Humidity"), format!("{:.0}%", w.humidity))]) {
+    for (r, (l, v)) in row.into_iter().zip([(tr("Feels like"), degrees(st, w.feels)), (tr("Wind"), format!("{:.0} {}", w.wind, tr("km/h"))), (tr("Humidity"), format!("{:.0}%", w.humidity))]) {
         let lw = ui.p.measure(l, 12.0, 400) + 5.0;
         ui.text(l, r, 12.0, 400, c.faint);
         ui.text(&v, rect(r.x + lw, r.y, r.w - lw, r.h), 12.0, 600, c.dim);
@@ -400,10 +396,67 @@ fn streak(st: &State, today: Date) -> u64 {
     (start..400i64).take_while(|i| n(today.add(-i)) > 0).count() as u64
 }
 
+/// The part beside it, with the hours and the projects of that day.
+const JOURNAL: f32 = 344.0;
+fn journal(ui: &mut Ui, mut a: Rect, day: Date) {
+    let (st, c) = (ui.st, ui.c);
+    ui.text(tr("Day journal"), a.cut_top(34.0), 15.0, 600, c.text);
+    a.cut_top(6.0);
+    let list = st.journal.projects(day);
+    let colour = |p: &str| list.iter().position(|x| x.0 == p).map_or(c.faint, |n| smooth_core::color::rgb(PROJECTS[n % PROJECTS.len()]));
+    let mut line = a.cut_top(30.0);
+    let hours = a.cut_top(22.0);
+    a.cut_top(12.0);
+    ui.p.fill(line, 8.0, c.card);
+    line = line.inset(2.0, 0.0);
+    // Whole hours around what there is, at least eight of them.
+    let zero = day.days() * 86400;
+    let (lo, hi) = st.journal.day(day).fold((i64::MAX, 0), |m, s| (m.0.min(s.from - zero), m.1.max(s.to - zero)));
+    let lo = if hi == 0 { 9 } else { lo / 3600 };
+    let hi = (hi + 3599) / 3600;
+    let hi = hi.clamp(lo + 8, 24.max(lo + 8));
+    let lo = if hi > 24 { lo - (hi - 24) } else { lo };
+    let hi = hi.min(24);
+    let long = ((hi - lo) * 3600) as f32;
+    ui.p.clip(line);
+    for s in st.journal.day(day) {
+        let (x, w) = ((s.from - zero - lo * 3600) as f32 / long * line.w, (s.to - s.from) as f32 / long * line.w);
+        ui.p.fill(rect(line.x + x, line.y + 5.0, w.max(1.0), line.h - 10.0), 1.5, if s.project.is_empty() { c.faint.alpha(0.45) } else { colour(&s.project) });
+    }
+    ui.p.unclip();
+    let step = if hi - lo > 14 { 4 } else { 2 };
+    for h in (lo..=hi).filter(|h| (h - lo) % step == 0) {
+        let x = line.x + (h - lo) as f32 / (hi - lo) as f32 * line.w;
+        ui.center(&h.to_string(), rect((x - 14.0).clamp(line.x - 4.0, line.right() - 24.0), hours.y + 3.0, 28.0, 16.0), 10.8, 400, c.faint);
+    }
+    ui.text(tr("Projects"), a.cut_top(26.0), 12.5, 600, c.dim);
+    if list.is_empty() {
+        ui.para(tr("Projects are found in the names of windows and folders."), a.cut_top(60.0), 12.5, c.faint);
+    }
+    for (p, s) in list.iter().take((a.h / 34.0) as usize) {
+        let mut r = a.cut_top(34.0);
+        ui.p.fill(r.cut_left(10.0).center(10.0, 10.0), 3.0, colour(p));
+        r.cut_left(10.0);
+        ui.right(&span(*s), r.cut_right(74.0), 12.5, 600, c.text);
+        ui.text(p, r, 13.0, 400, c.text);
+    }
+}
+const PROJECTS: [u32; 8] = [0xa78bfa, 0x38bdf8, 0xfb923c, 0x4ade80, 0xf472b6, 0xfacc15, 0x2dd4bf, 0xf87171];
+
+/// The weather in one line.
+pub fn outside(st: &State, w: &smooth_core::feeds::Weather) -> String {
+    let town = st.cfg.weather.town.as_ref().map_or("", |t| t.name.as_str());
+    [town, &degrees(st, w.temp), sky_name(w.sky)].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("  ·  ")
+}
+
 fn screen(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let today = st.today();
     let day = today.add(st.screen_day);
+    let mut side = a.cut_right(JOURNAL);
+    side.cut_left(26.0);
+    ui.p.fill(rect(side.x - 13.0, side.y + 4.0, 1.0, side.h - 8.0), 0.0, c.line);
+    journal(ui, side, day);
     let mut h = a.cut_top(34.0);
     a.cut_top(6.0);
     if st.screen_day < 0 {

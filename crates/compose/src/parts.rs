@@ -134,7 +134,9 @@ pub struct Wave {
     props: CompositionPropertySet,
     shapes: Vec<CompositionSpriteShape>,
 }
-const BAR: [&HSTRING; 5] = [h!("a"), h!("b"), h!("c"), h!("d"), h!("e")];
+/// How many there are.
+pub const BARS: usize = 14;
+const BAR: [&HSTRING; BARS] = [h!("a"), h!("b"), h!("c"), h!("d"), h!("e"), h!("f"), h!("g"), h!("h"), h!("i"), h!("j"), h!("k"), h!("l"), h!("m"), h!("n")];
 
 impl Wave {
     pub fn new(gfx: &Gfx, r: Rect, col: Color) -> Result<Wave> {
@@ -144,7 +146,7 @@ impl Wave {
         visual.SetOffset(v3(r.x, r.y))?;
         let props = c.CreatePropertySet()?;
         let step = r.w / BAR.len() as f32;
-        let w = (step * 0.62).round().max(2.0);
+        let w = (step * 0.58).round().max(2.0);
         let mut shapes = vec![];
         for (i, n) in BAR.iter().enumerate() {
             props.InsertScalar(n, 0.0)?;
@@ -170,7 +172,7 @@ impl Wave {
         self.shapes.iter().try_for_each(|s| s.SetFillBrush(&b))
     }
     /// Loudness of each bar, 0–1; it is reached in `time`.
-    pub fn set(&self, levels: &[f32; 5], time: Duration) -> Result<()> {
+    pub fn set(&self, levels: &[f32; BARS], time: Duration) -> Result<()> {
         let c = self.props.Compositor()?;
         for (n, v) in BAR.iter().zip(levels) {
             let a = c.CreateScalarKeyFrameAnimation()?;

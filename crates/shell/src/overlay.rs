@@ -526,7 +526,7 @@ impl Overlay {
         let kids = s.glass.content.Children()?;
         s.gone.retain(|(g, t)| t.elapsed() < time * 2 || kids.Remove(&g.visual).is_err());
         match (&mut s.glow, want) {
-            (Some(g), Some((c, at))) if g.color == c => {
+            (Some(g), Some((c, at))) if g.fits(c, at) => {
                 if g.at != at {
                     g.go(at, motion.retreat())?;
                 }
@@ -537,7 +537,7 @@ impl Overlay {
                     s.gone.push((old, Instant::now()));
                 }
                 if let Some((c, at)) = want {
-                    let new = Glow::new(&self.gfx.compositor, c, at, time)?;
+                    let new = Glow::new(&self.gfx, c, at, time)?;
                     kids.InsertAtBottom(&new.visual)?;
                     *g = Some(new);
                 }
@@ -793,13 +793,16 @@ impl Overlay {
         let _ = self.lens.follow((x - left) * self.scale);
     }
 
-    pub fn levels(&self, v: &[f32; 5], time: Duration) {
+    pub fn levels(&self, v: &[f32; smooth_compose::parts::BARS], time: Duration) {
         for (_, s) in &self.bar {
+            s.page.levels(v, time);
+        }
+        for s in [&self.pop, &self.sheet].into_iter().flatten() {
             s.page.levels(v, time);
         }
     }
     pub fn has_wave(&self) -> bool {
-        self.bar.iter().any(|b| self.shows(b.0) && b.1.page.has_wave())
+        self.bar.iter().any(|b| self.shows(b.0) && b.1.page.has_wave()) || [&self.pop, &self.sheet].into_iter().flatten().any(|s| s.page.has_wave())
     }
 
     /// Send islands over the edge (`false`) or bring them back (`true`), in a wave that starts at

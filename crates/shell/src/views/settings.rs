@@ -193,7 +193,7 @@ fn rows(l: &mut List, p: Page) {
     match p {
         Page::General => {
             l.section(tr("Basics"));
-            l.pick(tr("Language"), "", picks!(cfg.general.language, general.language; tr("Automatic") => Lang::Auto, "English" => Lang::En, "Polski" => Lang::Pl));
+            l.pick(tr("Language"), "", picks!(cfg.general.language, general.language; tr("Automatic") => Lang::Auto, "English" => Lang::En, "Polski" => Lang::Pl, "Русский" => Lang::Ru));
             l.field(tr("What to call you"), "", Field::Name, st.user.split(' ').next().unwrap_or(""));
             l.pick(tr("Size"), "", picks!(cfg.general.size, general.size; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger));
             l.pick(tr("Clock"), "", picks!(cfg.general.clock, general.clock; tr("Automatic") => Clock::Auto, "24 h" => Clock::H24, "12 h" => Clock::H12));
@@ -202,8 +202,16 @@ fn rows(l: &mut List, p: Page) {
             l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
             l.toggle(tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), cfg.general.replace_taskbar, |c| c.general.replace_taskbar ^= true);
             l.toggle(tr("Step aside for games"), tr("Hides everything and lets go of the keyboard while a game is full screen"), cfg.games.step_aside, |c| c.games.step_aside ^= true);
+            l.section(tr("Windows and screen"));
+            l.toggle(tr("Places for windows"), tr("Drag a window to the top of the screen and drop it on one of them"), cfg.tools.zones, |c| c.tools.zones ^= true);
+            if cfg.tools.zones {
+                l.field(tr("Ways to divide the screen"), tr("Columns: 70/30; with rows: 60/40(50+50)"), Field::Zones, smooth_core::zones::USUAL);
+            }
+            l.pick(tr("Rest screen"), tr("Clock, music and weather when nobody is there; not during films"), picks!(cfg.tools.rest, tools.rest; tr("Off") => 0, "5" => 5, "10" => 10, "20" => 20));
+            l.toggle(tr("Sound in recordings"), "", cfg.tools.sound, |c| c.tools.sound ^= true);
         }
         Page::Look => {
+            dresses(l);
             l.section(tr("Glass"));
             l.pick(tr("Theme"), "", picks!(cfg.look.theme, look.theme; tr("Dark") => Theme::Dark, tr("Light") => Theme::Light, tr("Like Windows") => Theme::Auto));
             l.pick(
@@ -503,6 +511,68 @@ fn rows(l: &mut List, p: Page) {
 
 /// Limits from anywhere, in the format of `usage::own`.
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
+
+/// Ready looks, and the one from before.
+fn dresses(l: &mut List) {
+    let st = l.ui.st;
+    let mut all = Dress::ready().into_iter().map(|(n, d)| (l_name(n), d)).collect::<Vec<_>>();
+    all.extend(st.cfg.look.mine.clone().map(|d| (tr("Mine"), d)));
+    l.section(tr("Ready looks"));
+    let now = st.cfg.dress();
+    for row in all.chunks(4) {
+        let r = l.a.cut_top(104.0);
+        if l.dry {
+            continue;
+        }
+        let c = l.ui.c;
+        let ui = &mut *l.ui;
+        for ((name, d), r) in row.iter().zip(rect(r.x, r.y + 3.0, r.w, r.h - 6.0).columns(4, 10.0)) {
+            let on = *d == now;
+            ui.p.fill(r, ROW_RADIUS, c.card);
+            let mut q = r.inset(8.0, 8.0);
+            let foot = q.cut_bottom(22.0);
+            let accent = smooth_core::color::Color::parse(&d.accent).unwrap_or(st.accent);
+            let dark = d.theme == Theme::Dark || d.theme == Theme::Auto && c.dark;
+            use smooth_core::color::{rgb, Color};
+            // A small screen with a bar like that.
+            ui.p.fill_gradient(q, 9.0, &[(0.0, accent.mix(rgb(0x101018), 0.55)), (1.0, accent.mix(rgb(0x101018), 0.85))], false);
+            let base = if dark { rgb(0x17171c) } else { Color::WHITE };
+            let glass = base.alpha(if d.glass == Glass::Solid { 1.0 } else { d.tint });
+            let ink = if dark { Color::WHITE } else { rgb(0x17171c) };
+            let y = q.bottom() - 15.0;
+            let part = |x: f32, w: f32, y: f32, h: f32| rect(q.x + x * q.w, y, w * q.w, h);
+            match d.shape {
+                Shape::Islands => [(0.05, 0.2), (0.31, 0.38), (0.75, 0.2)].iter().for_each(|(x, w)| ui.p.fill(part(*x, *w, y, 10.0), 5.0, glass)),
+                Shape::Strip => ui.p.fill(part(0.08, 0.84, y, 10.0), 5.0, glass),
+                Shape::Full => ui.p.fill(part(0.0, 1.0, q.bottom() - 11.0, 11.0), 4.0, glass),
+                Shape::Mac => {
+                    ui.p.fill(part(0.0, 1.0, q.y, 7.0), 3.0, glass);
+                    ui.p.fill(part(0.25, 0.5, y - 1.0, 12.0), 5.0, glass)
+                }
+            }
+            let dy = if d.shape == Shape::Full { 1.5 } else { 0.0 };
+            for n in 0..4 {
+                ui.p.circle(q.cx() + (n as f32 - 1.5) * 9.0, y + 5.0 + dy, 2.4, if n == 0 { accent } else { ink.alpha(0.55) });
+            }
+            ui.center(name, rect(foot.x, foot.y + 4.0, foot.w, 18.0), 12.0, if on { 600 } else { 400 }, c.text);
+            if on {
+                ui.p.stroke(r.inset(1.0, 1.0), ROW_RADIUS, 2.0, c.accent);
+            }
+            ui.spot(r, name, ROW_RADIUS, Act::Dress(d.clone())).role = Role::Radio(on);
+        }
+    }
+}
+fn l_name(s: &str) -> &'static str {
+    match s {
+        "Violet" => tr("Violet"),
+        "Graphite" => tr("Graphite"),
+        "Ocean" => tr("Ocean"),
+        "Ember" => tr("Ember"),
+        "Forest" => tr("Forest"),
+        "Rose" => tr("Rose"),
+        _ => tr("Milk"),
+    }
+}
 
 fn accent(l: &mut List) {
     let st = l.ui.st;

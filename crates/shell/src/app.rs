@@ -16,6 +16,7 @@ use smooth_core::config::{Agents, Config, Glass, Hide, Island, Lang, MotionSpeed
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::plural;
 use smooth_core::i18n::tr;
+use smooth_core::i18n::Tongue;
 use smooth_core::release::{Memory, News, Version};
 use smooth_core::stash::StashKind;
 use smooth_core::store::{self, KeptTimer};
@@ -218,6 +219,8 @@ pub struct App {
     visible: bool,
     listening: bool,
     used: (String, i64),
+    /// The project of the window in front.
+    about: String,
     /// The last notification shown, and when.
     said: (String, Instant),
     /// How many times in a row the screens could not be set up.
@@ -270,6 +273,8 @@ impl App {
         st.own = store::load(&file("events.json"));
         st.stash = store::load(&file("stash.json"));
         st.screen = store::load(&file("screen.json"));
+        st.journal = store::load(&file("journal.json"));
+        st.colours = store::load(&file("colours.json"));
         st.battery = power::battery();
         st.claude_ready = crate::install::claude_ready();
         st.autostart = crate::install::autostart();
@@ -331,6 +336,7 @@ impl App {
             visible: true,
             listening: false,
             used: (String::new(), util::now()),
+            about: String::new(),
             said: (String::new(), Instant::now()),
             failed: 0,
             tray_click: None,
@@ -468,6 +474,9 @@ impl App {
                 let _ = s.refresh(&self.st, self.motion, &self.shown, topic::ALL);
             }
         }
+        if crate::rest::open() {
+            crate::rest::tell(self.face());
+        }
         let wanted: Vec<String> = self.st.wanted.borrow_mut().drain().collect();
         self.take_off();
         if std::mem::take(&mut self.reveal) {
@@ -523,7 +532,7 @@ impl App {
         if let Some(left) = running {
             let ms = left.subsec_millis() as u64 + 2;
             self.after(Tick::Second, if ms > 990 || left.is_zero() { 1 } else { ms });
-        } else if home && playing {
+        } else if home && playing || self.st.recording.is_some() {
             self.after(Tick::Second, 1000);
         }
         // When does what the pill shows run out?
@@ -541,7 +550,7 @@ impl App {
             } else {
                 audio::stop_listening();
                 for s in &self.screens {
-                    s.levels(&[0.0; 5], Duration::from_millis(250));
+                    s.levels(&[0.0; audio::BANDS], Duration::from_millis(250));
                 }
             }
         }
@@ -555,6 +564,7 @@ impl App {
                 self.power();
                 self.screen_time();
                 self.rest();
+                self.nobody();
                 self.night();
                 self.after(Tick::Minute, (60 - self.st.now.rem_euclid(60)) as u64 * 1000 + 20);
             }
@@ -1159,6 +1169,21 @@ impl App {
                 }
             }
             Msg::Rendered(_) => {}
+            Msg::Area(a, gif) => self.record(a, gif),
+            Msg::Recorded(r) => {
+                self.st.recording = None;
+                self.dirty |= topic::PILL | topic::VIEW;
+                match r {
+                    Ok(p) => {
+                        self.keep(StashKind::Files(vec![p.clone()]));
+                        self.notice(g::VIDEO, tr("The recording is ready"), smooth_core::files::name_of(&p));
+                        if let Some(t) = &mut self.st.toast {
+                            t.to = To::File(p);
+                        }
+                    }
+                    Err(e) => self.say(tr("That did not work"), &e),
+                }
+            }
             Msg::Picked(p) => self.picked(p),
         }
     }
@@ -1168,10 +1193,11 @@ impl App {
     /// Everything about how it looks: language, colours, motion.
     pub fn look(&mut self) {
         let (cfg, sys) = (&self.st.cfg, self.st.look);
-        smooth_core::i18n::set_polish(match cfg.general.language {
-            Lang::Auto => sys.polish,
-            Lang::En => false,
-            Lang::Pl => true,
+        smooth_core::i18n::set(match cfg.general.language {
+            Lang::Auto => sys.tongue,
+            Lang::En => Tongue::En,
+            Lang::Pl => Tongue::Pl,
+            Lang::Ru => Tongue::Ru,
         });
         let dark = match cfg.look.theme {
             Theme::Dark => true,
@@ -1302,6 +1328,11 @@ impl App {
         }
         keys::LAYOUTS.store(on && g.layout_keys, Relaxed);
         self.to.renders.set(&self.st.cfg.alerts.renders);
+        let t = &self.st.cfg.tools;
+        crate::zones::set(on && t.zones && !self.game, &t.ways);
+        if on {
+            crate::zones::windows_bar(t.zones);
+        }
         if on && !self.game && (g.win_key || g.alt_tab || g.media_keys || g.player_key || g.files_key || g.layout_keys || clips) {
             keys::start(self.link.post(Msg::Key));
         } else {
@@ -1567,6 +1598,30 @@ impl App {
             self.notice(g::MOON, tr("Time for a break"), &format!("{} {long}", tr("At the computer for")));
         }
     }
+    /// The clock covers the screen when nobody has been there for a while and nothing is being watched.
+    fn nobody(&mut self) {
+        let n = self.st.cfg.tools.rest;
+        let film = power::screen_wanted() && !self.st.awake;
+        if n > 0 && self.visible && !self.game && !film && self.covered.is_empty() && self.st.recording.is_none() && !self.run.trial && util::idle_seconds() >= n * 60 {
+            crate::rest::start(self.face());
+        }
+    }
+    pub fn face(&self) -> crate::rest::Face {
+        crate::rest::face(&self.st)
+    }
+    /// A film of that part of the screen, until somebody ends it.
+    fn record(&mut self, area: [i32; 4], gif: bool) {
+        let videos = smooth_platform::apps::personal_dirs().into_iter().find(|d| d.0 == 4).map(|d| d.1);
+        let Some(dir) = videos.map(|v| std::path::Path::new(&v).join(smooth_core::APP)).filter(|d| std::fs::create_dir_all(d).is_ok()) else {
+            return self.say(tr("That did not work"), tr("Videos"));
+        };
+        let name = format!("{} {}.{}", tr("Screen recording"), smooth_core::date::stamp(util::local_now()), if gif { "gif" } else { "mp4" });
+        let want = smooth_platform::record::Want { area, gif, sound: self.st.cfg.tools.sound, path: dir.join(name).to_string_lossy().into() };
+        let r = smooth_platform::record::start(want, self.link.post(Msg::Recorded));
+        crate::area::frame(area, r.flag());
+        self.st.recording = Some(r);
+        self.dirty |= topic::PILL | topic::VIEW;
+    }
     /// The colours follow the clock.
     fn night(&mut self) {
         if self.st.cfg.look.warm(self.st.now) != self.warm {
@@ -1607,9 +1662,18 @@ impl App {
         let now = util::now();
         let secs = now - self.used.1;
         self.used.1 = now;
+        // Another project may have been opened in the same window since.
+        if self.st.active != 0 && wins::exists(self.st.active) {
+            let h = self.st.active;
+            self.about = wins::folder_of(h).and_then(|f| smooth_core::journal::project(&f)).or_else(|| smooth_core::journal::project(&wins::title(h))).unwrap_or_default();
+        } else {
+            self.about.clear();
+        }
         if self.visible && (1..=300).contains(&secs) && util::idle_seconds() < 180 && !self.used.0.is_empty() {
             let id = self.used.0.clone();
             self.st.screen.add(self.st.today(), &id, secs);
+            let to = util::to_local(now);
+            self.st.journal.add(smooth_core::journal::Span { from: to - secs, to, app: id, project: self.about.clone() });
             self.unsaved.screen = true;
             self.after(Tick::Save, 60_000);
             self.dirty |= topic::SCREEN;
@@ -1747,7 +1811,7 @@ impl App {
             }
             What::Settings(_) => {
                 let c = &self.st.cfg;
-                for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github)] {
+                for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Zones, &c.tools.ways), (Field::Github, &c.feeds.github)] {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
                 self.st.autostart = crate::install::autostart();
@@ -2223,6 +2287,7 @@ impl App {
         }
         if u.screen {
             ok &= store::save(&file("screen.json"), &st.screen).is_ok();
+            ok &= store::save(&file("journal.json"), &st.journal).is_ok();
         }
         if !ok {
             // The disk may be full or busy; what is not written yet is not forgotten.
@@ -2238,6 +2303,13 @@ impl App {
         self.screen_time();
         self.save();
         audio::stop_listening();
+        crate::rest::close();
+        if !self.run.trial {
+            crate::zones::windows_bar(false);
+        }
+        if let Some(r) = self.st.recording.take() {
+            r.finish(Duration::from_secs(6));
+        }
         keys::stop();
         tray::stop();
         self.screens.clear();

@@ -35,7 +35,14 @@ pub fn run(args: &[String]) -> Result<()> {
         let _queue = CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?;
         let has = |f: &str| args.iter().any(|a| a == f);
         let val = |f: &str| args.iter().find_map(|a| a.strip_prefix(f)?.strip_prefix('='));
-        smooth_core::i18n::set_polish(has("pl"));
+        use smooth_core::i18n::{set, Tongue};
+        set(if has("pl") {
+            Tongue::Pl
+        } else if has("ru") {
+            Tongue::Ru
+        } else {
+            Tongue::En
+        });
         let gfx = Gfx::new()?;
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
@@ -58,6 +65,19 @@ pub fn run(args: &[String]) -> Result<()> {
                 st
             };
             return layers(&gfx, staged, icons, &dir, &names, scale);
+        }
+        if name == "rest" || name == "zones" {
+            let (w, h) = (1720, 720);
+            let mut c = crate::canvas::Canvas::new(w, h)?;
+            let on = rect(0.0, 0.0, w as f32, h as f32);
+            if name == "rest" {
+                st.progress.insert(11, (0.64, false));
+                crate::rest::paint(&mut c, &crate::rest::face(&st), on, 3)?;
+            } else {
+                crate::zones::sample(&c, on)?;
+            }
+            let bgra = c.bytes().to_vec();
+            return os::image::save_png(std::path::Path::new(args.get(1).map_or("out.png", |s| s.as_str())), &Pixels { w: w as u32, h: h as u32, bgra });
         }
         if name.starts_with("files") {
             let size = |f: &str, d: f32| val(f).and_then(|s| s.parse().ok()).unwrap_or(d);
@@ -215,6 +235,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             let scene = |name: &str, apps: &[&str]| Scene { name: name.into(), windows: apps.iter().map(|a| Kept { start: a.to_string(), ..Default::default() }).collect() };
             st.scenes = vec![scene("Montage", &["Notes", "Music", "Files"]), scene("Mail", &["Mail"])];
             What::Quick(Quick::Scenes)
+        }
+        "tools" => {
+            st.colours = ["#a78bfa", "#38bdf8", "#fb923c", "#16161a", "#f4f4f5"].map(String::from).to_vec();
+            What::Quick(Quick::Tools)
         }
         "wifi" => What::Quick(Quick::Wifi),
         "bluetooth" => What::Quick(Quick::Bluetooth),
@@ -433,9 +457,11 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
             draw_sprite(p, &st.pal, &s.draw, s.r);
         }
         if let Some((r, c)) = out.wave {
-            for i in 0..5 {
-                let h = r.h * [0.45, 0.8, 1.0, 0.6, 0.3][i];
-                p.fill(rect(r.x + i as f32 * 5.6, r.cy() - h / 2.0, 3.4, h), 1.7, c);
+            let step = r.w / smooth_compose::parts::BARS as f32;
+            for i in 0..smooth_compose::parts::BARS {
+                let h = r.h * [0.45, 0.8, 1.0, 0.6, 0.3][i % 5] * (1.0 - i as f32 * 0.04);
+                let w = (step * 0.58).round().max(2.0);
+                p.fill(rect(r.x + i as f32 * step, r.cy() - h / 2.0, w, h), w / 2.0, c);
             }
         }
         if let Some((r, t, s)) = &out.marquee {
@@ -521,7 +547,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
     cfg.feeds.github = "ada".into();
     cfg.bar.hidden_apps = vec!["Hidden".into()];
-    let mut st = State::new(cfg, os::util::SystemLook { dark, transparency: true, animations: true, h24: true, polish: false });
+    let mut st = State::new(cfg, os::util::SystemLook { dark, transparency: true, animations: true, h24: true, tongue: Default::default() });
     let day = Date::new(2026, 5, 14);
     (st.now, st.day) = (day.at(16 * 60 + 29), day);
     st.user = "Ada Nowak".into();
@@ -703,6 +729,15 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         for (i, a) in ids.iter().enumerate().take(5) {
             st.screen.add(day.add(-d), a, 900 * (5 - i as i64) + d * 700);
         }
+    }
+    let mut at = day.days() * 86400 + 9 * 3600 + 700;
+    for (n, (app, project, m)) in
+        [("Notes", "AB-CDE-012-DEMO", 74), ("Mail", "", 11), ("Files", "AB-CDE-012-DEMO", 38), ("Notes", "Poster", 52), ("Mail", "", 24), ("Notes", "AB-CDE-014-TRAILER", 96), ("Files", "Poster", 21)]
+            .into_iter()
+            .enumerate()
+    {
+        st.journal.add(smooth_core::journal::Span { from: at, to: at + m * 60, app: app.into(), project: project.into() });
+        at += m * 60 + if n == 3 { 2700 } else { 200 };
     }
     st.recent = vec![("notepad.exe".into(), r"C:\Windows\notepad.exe".into()), ("win.ini".into(), r"C:\Windows\win.ini".into())];
     st.wallpapers = os::wallpaper::choices(12);

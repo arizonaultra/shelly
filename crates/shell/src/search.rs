@@ -146,7 +146,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         v.push(hit(t, tr("Write it down as a to-do"), IconRef::Glyph(g::ADD), tr("Command"), Act::AddTodo(t.into()), 995));
     }
     let words: Vec<&str> = q.split_whitespace().collect();
-    if words.len() > 1 && ["timer", "minutnik"].contains(&words[0].to_lowercase().as_str()) {
+    if words.len() > 1 && ["timer", "minutnik", "таймер"].contains(&words[0].to_lowercase().as_str()) {
         if let Some(s) = quickadd::duration(&words[1..].join(" ")) {
             v.push(hit(&format!("{} {}", tr("Timer"), smooth_core::date::exact(s)), "", IconRef::Glyph(g::TIMER), tr("Command"), Act::Timer(s), 990));
         }
@@ -161,7 +161,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(app_hit(st, &a.id, s + known));
         }
     }
-    let commands: [(&'static str, char, Act); 18] = [
+    let commands: [(&'static str, char, Act); 26] = [
         ("Settings", g::SETTINGS, Act::Open(What::Settings(Page::General))),
         ("Lock", g::LOCK, Act::Session(Session::Lock)),
         ("Sleep", g::MOON, Act::Session(Session::Sleep)),
@@ -175,6 +175,14 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         ("Player", g::PLAY, Act::Open(What::Player)),
         ("Colour picker", g::PICKER, Act::ColorPicker),
         ("Text from the screen", g::TEXT, Act::ReadScreen),
+        ("Record the screen", g::VIDEO, Act::Record(false)),
+        ("Record a GIF", g::GIF, Act::Record(true)),
+        ("Ruler", g::RULER, Act::Ruler),
+        ("Pin the last picture", g::PIN, Act::PinLast),
+        ("Screen tools", g::TOOLS, Act::Open(What::Quick(Quick::Tools))),
+        ("Day journal", g::JOURNAL, Act::Open(What::Widget(smooth_core::config::Island::ScreenTime))),
+        ("Rest screen", g::CLOCK, Act::Rest),
+        ("Ready looks", g::BRUSH, Act::Open(What::Settings(Page::Look))),
         ("Stay awake", g::EYE, Act::Awake),
         ("Night colours", g::NIGHT, Act::Night),
         ("Scenes", g::SCREEN, Act::Open(What::Quick(Quick::Scenes))),
@@ -232,7 +240,7 @@ pub fn refresh(st: &State, query: &str, previous: &[Hit]) -> Vec<Hit> {
 mod tests {
     use super::*;
     fn state() -> State {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, tongue: Default::default() };
         let mut st = State::new(Default::default(), look);
         st.apps = ["Notepad", "Notion", "Steam", "Calculator"].iter().map(|n| smooth_platform::apps::App { id: n.to_lowercase(), name: n.to_string(), ..Default::default() }).collect();
         st

@@ -438,6 +438,40 @@ impl App {
                 });
             }
             Act::ReadScreen => self.read_screen(),
+            Act::Record(_) if self.st.recording.is_some() => self.act_stop(),
+            Act::RecordStop => self.act_stop(),
+            Act::Record(gif) => {
+                self.close(false);
+                let link = self.link.clone();
+                crate::area::choose(move |a| {
+                    if let Some(a) = a {
+                        link.send(jobs::Msg::Area(a, gif));
+                    }
+                });
+            }
+            Act::Ruler => {
+                self.close(false);
+                crate::area::ruler();
+            }
+            Act::PinShot(p) => {
+                self.close(false);
+                crate::pinned::pin(p);
+            }
+            Act::PinLast => {
+                let last = self.st.stash.items.iter().filter(|i| i.face().is_some()).max_by_key(|i| i.at).and_then(|i| i.face()).map(String::from);
+                match last {
+                    Some(p) => {
+                        self.close(false);
+                        crate::pinned::pin(p);
+                    }
+                    None => self.say(tr("No picture was copied yet"), tr("Take a screenshot first")),
+                }
+            }
+            Act::Rest => {
+                self.close(false);
+                crate::rest::start(self.face());
+            }
+            Act::Dress(d) => self.set(|c| c.put_on(d)),
             Act::Awake => {
                 self.st.awake ^= true;
                 power::stay_awake(self.st.awake, true);
@@ -763,7 +797,7 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::Name | Field::Font | Field::Zones | Field::Github => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -773,6 +807,7 @@ impl App {
         match f {
             Field::Name => self.set(|c| c.general.name = t),
             Field::Font => self.set(|c| c.look.font = t),
+            Field::Zones => self.set(|c| c.tools.ways = if t.is_empty() { smooth_core::zones::USUAL.into() } else { t }),
             Field::Github => {
                 // A pasted address of the profile is fine too.
                 let name = t.trim_end_matches('/').rsplit(['/', '@']).next().unwrap_or("").to_string();
@@ -783,6 +818,12 @@ impl App {
     }
 
     /// The colour under the pointer, and the click that takes it.
+    fn act_stop(&mut self) {
+        if let Some(r) = &self.st.recording {
+            r.stop();
+        }
+        self.dirty |= topic::PILL;
+    }
     pub fn picked(&mut self, p: Option<(smooth_core::color::Color, i32, i32, bool)>) {
         self.shown.picker = None;
         self.dirty |= topic::VIEW;
@@ -791,6 +832,10 @@ impl App {
         if taken {
             self.copy(&hex);
             self.keep(StashKind::Text(hex.clone()));
+            self.st.colours.retain(|c| *c != hex);
+            self.st.colours.insert(0, hex.clone());
+            self.st.colours.truncate(crate::views::quick::COLOURS);
+            let _ = smooth_core::store::save(&crate::app::file("colours.json"), &self.st.colours);
             self.say(tr("Copied"), &hex);
         } else {
             self.cursor_tip(hex, x, y);

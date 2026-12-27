@@ -156,6 +156,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
                 _ => ("T3 Code".into(), st.t3().map_or(Act::Toggle(What::Home), |a| Act::App(a.id.clone()))),
             },
             Pill::Shot => (format!("{}: {}", tr("Screenshot"), tr("Draw on it")), Act::Edit(st.stash.get(st.shot?.id)?.face()?.to_string())),
+            Pill::Recording => (tr("End the recording").into(), Act::RecordStop),
             Pill::Code => (format!("{}: {}", tr("Copy"), st.code.as_ref()?.digits), Act::CopyCode),
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
@@ -575,7 +576,6 @@ fn pulse(id: &str, r: Rect) -> Sprite {
 }
 /// The open apps while the dock is away. Their pictures are those of the dock on their way there.
 fn tasks(f: &mut Flow, st: &State) {
-    let c = f.c;
     let n = f.ui.as_ref().map_or(usize::MAX, |ui| ((ui.p.area().w - 10.0) / SMALL).round() as usize);
     f.gap(5.0);
     for t in open(st).take(n) {
@@ -584,7 +584,7 @@ fn tasks(f: &mut Flow, st: &State) {
             let on = t.windows.contains(&st.active);
             let s = ui.spot(r.center(30.0, r.h - 6.0), &name, 8.0, Act::App(t.id.clone()));
             s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
-            let icon = rect(r.cx() - SMALL_ICON / 2.0, r.cy() - SMALL_ICON / 2.0 - 2.0, SMALL_ICON, SMALL_ICON);
+            let icon = rect(r.cx() - SMALL_ICON / 2.0, r.cy() - SMALL_ICON / 2.0, SMALL_ICON, SMALL_ICON);
             let (icon, ring) = ringed(st, t, icon, false);
             ui.out.sprites.extend(ring);
             let draw = match ui.st.icon(st.cfg.bar.icons.get(&t.id).unwrap_or(&t.id)) {
@@ -597,15 +597,6 @@ fn tasks(f: &mut Flow, st: &State) {
             }
             let draw = if on || st.alert(t) { draw } else { Drawn::Faint(Box::new(draw)) };
             ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw, magnify: false });
-            let w = if on { 14.0 } else { 3.0 };
-            let col = if st.alert(t) {
-                CALL
-            } else if on {
-                c.accent
-            } else {
-                c.text.alpha(0.7)
-            };
-            ui.out.sprites.push(Sprite { key: format!("dot:{}", t.id), r: rect(r.cx() - w / 2.0, r.bottom() - 5.0, w, 3.0), draw: Drawn::Dot(col), magnify: false });
         });
     }
     f.gap(5.0);
@@ -704,7 +695,7 @@ fn pill(f: &mut Flow, st: &State) {
                     }
                 }
                 f.gap(4.0);
-                f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 16.0), music_color(st))));
+                f.add(56.0, |ui, r| ui.out.wave = Some((r.center(56.0, 18.0), music_color(st))));
                 f.gap(12.0);
                 return;
             }
@@ -733,8 +724,23 @@ fn pill(f: &mut Flow, st: &State) {
                 }
             });
             f.gap(14.0);
-            f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
+            f.add(56.0, |ui, r| ui.out.wave = Some((r.center(56.0, 22.0), music_color(st))));
             f.gap(16.0);
+        }
+        Pill::Recording => {
+            let Some(r) = &st.recording else { return };
+            f.gap(14.0);
+            f.add(14.0, |ui, r| {
+                ui.p.circle(r.cx(), r.cy(), 7.0, c.bad.alpha(0.3));
+                ui.p.circle(r.cx(), r.cy(), 4.5, c.bad)
+            });
+            f.gap(9.0);
+            f.sized(&countdown(r.since.elapsed().as_secs() as i64), "00:00", 14.0, 600, c.text);
+            f.gap(8.0);
+            f.text(if r.gif { "GIF" } else { "MP4" }, 12.0, 400, c.dim);
+            f.gap(8.0);
+            f.add(26.0, |ui, r| ui.p.icon(g::STOP, r, 13.0, c.text));
+            f.gap(12.0);
         }
         Pill::Timer => {
             let Some(t) = &st.timer else { return };
@@ -849,7 +855,7 @@ fn pill(f: &mut Flow, st: &State) {
             let w = f.sh.measure(&e.title, 13.0, 600, None).0.min(210.0).ceil() + 1.0;
             f.add(w, |ui, r| ui.text(&e.title, r, 13.0, 600, c.text));
             f.gap(8.0);
-            f.text(&if min > 0 { format!("{} {min} min", tr("in")) } else { tr("now").to_string() }, 12.5, 400, c.dim);
+            f.text(&if min > 0 { format!("{} {min} {}", tr("in"), smooth_core::i18n::unit("min")) } else { tr("now").to_string() }, 12.5, 400, c.dim);
             f.gap(18.0);
         }
     }
