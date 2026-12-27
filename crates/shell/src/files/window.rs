@@ -38,6 +38,9 @@ const FILM: usize = 3;
 const LOOK: usize = 4;
 const AGAIN: usize = 5;
 const JOBS: usize = 6;
+const LATE: usize = 7;
+/// Milliseconds a list keeps showing the last folder while the next one is being read.
+const PATIENCE: u32 = 150;
 
 /// Things that make Windows run a loop of its own, so they wait until the window's data is free.
 enum Later {
@@ -151,6 +154,8 @@ struct App {
     parts: [bool; 3],
     /// What each of the lists showed: the tab, its folder, and whether that is a search.
     lay: [(usize, String, bool); 2],
+    /// Since when a list waits for the folder it went to.
+    waits: [Option<Instant>; 2],
     /// Something lies over the window.
     above: bool,
     second: Option<super::second::Second>,
@@ -338,6 +343,11 @@ impl App {
             self.again.insert(dir.into());
         }
     }
+    /// The folder a list went to has not been read yet. An empty list in between would only flicker.
+    fn waiting(&self, n: usize) -> bool {
+        let tab = self.m.panes[n].tab();
+        self.waits[n].is_some_and(|t| t.elapsed().as_millis() < PATIENCE as u128) && tab.found.is_none() && !self.m.dirs.contains_key(&tab.path)
+    }
     fn paint(&mut self) {
         let busy = self.moving();
         if busy {
@@ -370,6 +380,11 @@ impl App {
         self.rolling = busy;
         let far = self.dirty[4];
         for i in 0..PARTS.len() {
+            if matches!(PARTS[i], Part::Pane(n) if self.waiting(n)) {
+                // Its lines are no longer there to be clicked.
+                self.spots[i].clear();
+                continue;
+            }
             if std::mem::take(&mut self.dirty[i]) {
                 if let Err(e) = self.paint_part(i) {
                     // The graphics card went away; everything is painted once more on the next one.
@@ -568,6 +583,10 @@ impl App {
             if let Some(i) = self.m.panes[n].tab().index(&self.m.panes[n].tab().focus).filter(|_| n == self.m.active) {
                 self.m.reveal(i);
             }
+        }
+        if !same && !self.m.dirs.contains_key(path) {
+            self.waits[n] = Some(Instant::now());
+            self.timer(LATE, Some(PATIENCE + 10));
         }
         self.tree_to = Some(path.into());
         self.tree_there();
@@ -2885,6 +2904,11 @@ impl App {
                     [Part::Top, Part::Pane(0), Part::Pane(1)].into_iter().for_each(|p| self.touch(p));
                 }
             }
+            LATE => {
+                self.timer(LATE, None);
+                self.waits = [None; 2];
+                [Part::Pane(0), Part::Pane(1)].into_iter().for_each(|p| self.touch(p));
+            }
             TIP => {
                 self.timer(TIP, None);
                 if self.grab.is_none() && self.m.edit.is_none() {
@@ -3554,6 +3578,7 @@ pub fn run(path: &str) -> Result<()> {
             sync_next: false,
             parts,
             lay: Default::default(),
+            waits: [None; 2],
             above: false,
             second: None,
         };

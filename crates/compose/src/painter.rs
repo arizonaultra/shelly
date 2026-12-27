@@ -487,6 +487,22 @@ impl<'a> Painter<'a> {
             unsafe { self.dc.PopAxisAlignedClip() }
         }
     }
+    /// What is drawn until `unveil` is only there in part; what is below shows through unchanged.
+    pub fn veil(&mut self, a: Rect, opacity: f32) {
+        let p = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: r(a),
+            geometricMask: std::mem::ManuallyDrop::new(None),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity,
+            opacityBrush: std::mem::ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+        };
+        unsafe { self.dc.PushLayer(&p, None) }
+    }
+    pub fn unveil(&mut self) {
+        unsafe { self.dc.PopLayer() }
+    }
     /// Black pixels of a rounded, blurred box: the shadow texture.
     pub(crate) fn raw(&self, w: u32, h: u32, bgra: &[u8]) {
         let b = Bitmap { w, h, bgra: bgra.to_vec(), gpu: RefCell::new(None) };

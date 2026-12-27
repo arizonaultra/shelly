@@ -853,6 +853,11 @@ fn pane(i: &mut Ink, n: usize, w: f32, h: f32) {
     let b = l.body;
     i.p.clip(b);
     i.spots.push((b, Hit::Body(n)));
+    // What a folder holds comes up when it was just opened. The ground stays as it is.
+    let fresh = m.ease.fresh(n);
+    if fresh > 0.0 {
+        i.p.veil(b, 1.0 - 0.7 * fresh);
+    }
     let dir = m.dirs.get(&tab.path);
     if m.drop == Some(Hit::Body(n)) {
         i.p.stroke(b.inset(4.0, 1.0), 8.0, 1.5, pal.accent);
@@ -1040,13 +1045,10 @@ fn pane(i: &mut Ink, n: usize, w: f32, h: f32) {
             i.p.stroke(r, 4.0, 1.0, pal.accent.alpha(0.7));
         }
     }
-    i.p.unclip();
-    // A folder that was just opened comes out of the ground.
-    let veil = m.ease.fresh(n);
-    if veil > 0.0 {
-        let g = i.ground();
-        i.p.fill(b.inset(2.0, 0.0), 0.0, pal.solid.mix(g.alpha(1.0), g.a).alpha(veil));
+    if fresh > 0.0 {
+        i.p.unveil();
     }
+    i.p.unclip();
     if active && !m.find.is_empty() {
         finder(i, b);
     }
