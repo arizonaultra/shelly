@@ -16,12 +16,14 @@ struct Fold {
 /// The ones of one list.
 #[derive(Default)]
 pub struct Folds {
+    /// How high a row is, if not as usual.
+    pub row: Option<f32>,
     slides: HashMap<String, Fold>,
     turns: HashMap<String, f32>,
 }
 /// What moves in a list: the row of the folder, the last one in it, and how far below its place things are.
 #[derive(Default)]
-pub struct Shifts(Vec<(usize, usize, f32)>);
+pub struct Shifts(Vec<(usize, usize, f32)>, f32);
 
 fn ease(left: f32) -> f32 {
     left.clamp(0.0, 1.0).powi(3)
@@ -32,6 +34,9 @@ fn within(depths: &[usize], i: usize) -> usize {
 }
 
 impl Folds {
+    fn row(&self) -> f32 {
+        self.row.unwrap_or(ROW)
+    }
     pub fn turn(&mut self, path: &str) {
         // Turned back half way, it goes on from there.
         let left = self.turns.get(path).map_or(1.0, |l| 1.0 - l);
@@ -44,7 +49,7 @@ impl Folds {
     pub fn close(&mut self, path: &str, rows: &[(&str, usize)], most: f32) {
         let Some(i) = rows.iter().position(|r| r.0 == path) else { return };
         let depths: Vec<_> = rows.iter().map(|r| r.1).collect();
-        let by = (within(&depths, i) as f32 * ROW).min(most);
+        let by = (within(&depths, i) as f32 * self.row()).min(most);
         self.slides.insert(path.into(), Fold { open: false, by: Some(by), left: 1.0 });
     }
     /// There are new rows. `known`: has the folder been read?
@@ -52,6 +57,7 @@ impl Folds {
         if self.slides.is_empty() {
             return;
         }
+        let row = self.row();
         let at: HashMap<&str, usize> = rows.iter().enumerate().map(|(i, r)| (r.0, i)).collect();
         let depths: Vec<_> = rows.iter().map(|r| r.1).collect();
         self.slides.retain(|p, f| {
@@ -59,7 +65,7 @@ impl Folds {
             if f.by.is_none() {
                 let n = within(&depths, i);
                 if n > 0 || known(p) {
-                    f.by = Some((n as f32 * ROW).min(most));
+                    f.by = Some((n as f32 * row).min(most));
                 }
             }
             true
@@ -95,7 +101,7 @@ impl Folds {
             let by = f.by? * ease(f.left);
             Some(if f.open { (i, i + within(&depths, i), -by) } else { (i, i, by) })
         };
-        Shifts(rows.iter().enumerate().filter_map(one).collect())
+        Shifts(rows.iter().enumerate().filter_map(one).collect(), self.row())
     }
 }
 impl Shifts {
@@ -109,7 +115,7 @@ impl Shifts {
     }
     /// The rows that may be seen, given those that would be if nothing moved.
     pub fn seen(&self, from: usize, to: usize, count: usize) -> (usize, usize) {
-        let rows = |up: bool| (self.0.iter().map(|s| if up { -s.2 } else { s.2 }).filter(|s| *s > 0.0).sum::<f32>() / ROW).ceil() as usize;
+        let rows = |up: bool| (self.0.iter().map(|s| if up { -s.2 } else { s.2 }).filter(|s| *s > 0.0).sum::<f32>() / self.1.max(1.0)).ceil() as usize;
         (from.saturating_sub(rows(false)), (to + rows(true)).min(count))
     }
 }

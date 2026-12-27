@@ -290,8 +290,8 @@ impl Cmd {
             Cmd::EditPath => t("Type a path", "Ввести путь"),
             Cmd::Filter => t("Filter and search", "Фильтр и поиск"),
             Cmd::Hidden => t("Hidden files", "Скрытые файлы"),
-            Cmd::Bigger => t("Bigger pictures", "Эскизы крупнее"),
-            Cmd::Smaller => t("Smaller pictures", "Эскизы мельче"),
+            Cmd::Bigger => t("Larger text or pictures", "Текст или эскизы крупнее"),
+            Cmd::Smaller => t("Smaller text or pictures", "Текст или эскизы мельче"),
             Cmd::Look => t("Look at it big", "Быстрый просмотр"),
             Cmd::Redo => t("Redo", "Вернуть отменённое"),
             Cmd::Tools => t("More", "Ещё"),
@@ -768,6 +768,9 @@ pub struct Model {
     tree: Vec<TreeRow>,
     tree_open: HashSet<String>,
     tree_scroll: Scroll,
+    /// Sideways, and how wide what is seen of the tree is.
+    tree_aside: Scroll,
+    tree_wide: std::cell::Cell<f32>,
     pics: RefCell<HashMap<String, Option<Rc<Bitmap>>>>,
     wanted: RefCell<Vec<(String, String)>>,
     edit: Option<(Field, TextBox)>,
@@ -844,6 +847,8 @@ impl Model {
             tree: vec![],
             tree_open: HashSet::from([String::new()]),
             tree_scroll: Scroll::default(),
+            tree_aside: Scroll::default(),
+            tree_wide: Default::default(),
             pics: Default::default(),
             wanted: Default::default(),
             edit: None,
@@ -1010,10 +1015,15 @@ impl Model {
             let s = &mut p.tabs[p.active].scroll;
             (s.at, s.to) = (s.at.clamp(0.0, most), s.to.clamp(0.0, most));
         }
-        let h = view::part_rect(self, view::Part::Tree).map_or(0.0, |r| r.h - 8.0);
-        let most = (self.tree.len() as f32 * view::ROW - h).max(0.0);
+        let (list, tree) = (view::list_row(self), view::tree_row(self));
+        self.folds.iter_mut().enumerate().for_each(|(n, f)| f.row = Some(if n == TREE { tree } else { list }));
+        let (w, h) = view::part_rect(self, view::Part::Tree).map_or((0.0, 0.0), |r| (r.w, r.h - 8.0));
+        let most = (self.tree.len() as f32 * tree - h).max(0.0);
         let s = &mut self.tree_scroll;
         (s.at, s.to) = (s.at.clamp(0.0, most), s.to.clamp(0.0, most));
+        // Room for the scroll bar at the right.
+        let most = (self.tree_wide.get() + 14.0 - w).max(0.0);
+        self.tree_aside.to = self.tree_aside.to.clamp(0.0, most);
     }
     /// Bring a row into sight.
     fn reveal(&mut self, i: usize) {
@@ -1438,18 +1448,21 @@ impl Model {
 }
 
 /// The colours of the bar on a darker ground: this window is not glass, and full of small text.
-fn deep(pal: Palette) -> Palette {
+/// At night it is a dark blue, and only the words are warm.
+fn deep(pal: Palette, night: bool) -> Palette {
     if !pal.dark {
         return pal;
     }
     let (h, s, l) = pal.solid.hsl();
     let white = |a: f32| Color::WHITE.alpha(a);
-    Palette { solid: Color::from_hsl(h, s, l * 0.5), dim: white(0.74), faint: white(0.52), raised: white(0.2), line: white(0.11), ..pal }
+    let solid = if night { smooth_core::color::rgb(0x0a1228) } else { Color::from_hsl(h, s, l * 0.5) };
+    Palette { solid, dim: white(0.74), faint: white(0.52), raised: white(0.2), line: white(0.11), ..pal }
 }
 
 /// A window full of made-up files, for pictures.
 pub fn sample(name: &str, pal: Palette, w: f32, h: f32) -> Model {
-    let pal = deep(pal);
+    let night = name.contains("night");
+    let pal = deep(if night { pal.warm() } else { pal }, night);
     let e = |dir: &str, n: &str, size: u64, day: i64| {
         Rc::new(Entry { name: n.into(), path: join(dir, n), folder: size == 0, size, modified: 1_798_000_000 - day * 86_400 - size as i64 % 40_000, hidden: n.starts_with('.') })
     };
@@ -1461,6 +1474,9 @@ pub fn sample(name: &str, pal: Palette, w: f32, h: f32) -> Model {
         vec![SavedTab { path: join(work, "SOURCE"), grid: name.contains("grid"), ..Default::default() }],
     ];
     s.contrast = !name.contains("plain");
+    if name.contains("large") {
+        (s.list_text, s.tree_text) = (1.5, 1.4);
+    }
     s.folders = if name.contains("accent") {
         Folders::Accent
     } else if name.contains("grey") {
@@ -1472,6 +1488,9 @@ pub fn sample(name: &str, pal: Palette, w: f32, h: f32) -> Model {
     s.favourites = Some(["", r"F:\WORK", r"F:\WORK\DEMO", r"D:\ARCHIVE", r"D:\REFERENCES"].map(|p| Fav { name: name_of(p).into(), path: p.into(), set: None }).into());
     let mut m = Model::new(s, pal);
     (m.w, m.h) = (w, h);
+    if name.contains("aside") {
+        m.tree_aside.put(46.0);
+    }
     m.drives = [("C:\\", "", 212u64, 930u64), ("D:\\", "Archive", 310, 7450), ("F:\\", "Work", 1210, 3725)]
         .map(|(p, l, f, t)| Drive { path: p.into(), label: l.into(), free: f << 30, total: t << 30 })
         .into();
@@ -1650,7 +1669,8 @@ mod tests {
     fn groups_have_room_for_their_headings() {
         let mut m = model();
         m.tab_mut().group = Group::Kind;
-        for grid in [false, true] {
+        for (grid, text) in [(false, 1.0), (true, 1.0), (false, 0.8), (false, 1.7)] {
+            m.saved.list_text = text;
             m.tab_mut().grid = grid;
             m.rebuild_all();
             let tab = m.tab();

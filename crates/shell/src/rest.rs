@@ -45,6 +45,11 @@ pub fn face(st: &crate::state::State) -> Face {
 static OPEN: AtomicBool = AtomicBool::new(false);
 static FACE: Mutex<Option<Face>> = Mutex::new(None);
 
+/// Whether somebody is watching something without touching the computer. Our own wish to stay awake asks
+/// for the screen as well and says nothing about that.
+pub fn watched(wanted: bool, awake: bool) -> bool {
+    wanted && !awake
+}
 pub fn open() -> bool {
     OPEN.load(SeqCst)
 }
@@ -209,4 +214,13 @@ pub fn paint(c: &mut Canvas, f: &Face, on: Rect, minute: i64) -> Result<()> {
         }
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn staying_awake_does_not_keep_the_clock_away() {
+        use super::watched;
+        assert!(!watched(true, true) && !watched(false, true) && !watched(false, false) && watched(true, false));
+    }
 }

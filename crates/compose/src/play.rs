@@ -9,6 +9,7 @@ use smooth_shapes::color::Color;
 use smooth_shapes::Rect;
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::UI::Composition::*;
@@ -118,10 +119,14 @@ fn light(c: &Compositor, col: Color) -> Result<CompositionRadialGradientBrush> {
     Ok(b)
 }
 
+/// Whether the screen mixes colours in linear light, see `linear_light` of the platform.
+pub static LINEAR: AtomicBool = AtomicBool::new(false);
+
 /// Light that lies on a piece of glass, around something. It fills its rectangle with an ellipse.
 /// Painted and not a gradient of the compositor: that one has corners where its stops are, and so
 /// few shades in the dark that its steps can be counted.
 pub struct Glow {
+    linear: bool,
     pub visual: SpriteVisual,
     pub color: Color,
     pub at: Shape,
@@ -130,17 +135,18 @@ pub struct Glow {
 impl Glow {
     pub fn new(gfx: &Rc<Gfx>, color: Color, at: Shape, time: Duration) -> Result<Glow> {
         let (w, h) = (at.rect.w.max(1.0) as u32, at.rect.h.max(1.0) as u32);
-        let b = Bitmap::new(w, h, soft_light(color, w, h));
+        let linear = LINEAR.load(Relaxed);
+        let b = Bitmap::new(w, h, soft_light(color, w, h, linear));
         let layer = gfx.layer()?;
         layer.paint(w as f32, h as f32, 1.0, |p| p.image(&b, p.area(), 0.0, 1.0))?;
         let visual = layer.visual.clone();
         visual.SetOffset(Vector3 { X: at.rect.x.round(), Y: at.rect.y.round(), Z: 0.0 })?;
         fade(&visual, Some(0.0), 1.0, time, Duration::ZERO)?;
-        Ok(Glow { visual, color, at, layer })
+        Ok(Glow { linear, visual, color, at, layer })
     }
     /// Whether it can stay as it is and only move there.
     pub fn fits(&self, color: Color, at: Shape) -> bool {
-        self.color == color && (self.at.rect.w - at.rect.w).abs() < 1.0 && (self.at.rect.h - at.rect.h).abs() < 1.0 && !self.layer.stale()
+        self.linear == LINEAR.load(Relaxed) && self.color == color && (self.at.rect.w - at.rect.w).abs() < 1.0 && (self.at.rect.h - at.rect.h).abs() < 1.0 && !self.layer.stale()
     }
     pub fn go(&mut self, at: Shape, on: Option<Spring>) -> Result<()> {
         self.at = at;
@@ -148,7 +154,19 @@ impl Glow {
     }
 }
 /// An ellipse of light without any edge, in premultiplied BGRA. Noise finer than one shade hides the steps.
-fn soft_light(c: Color, w: u32, h: u32) -> Vec<u8> {
+fn soft_light(c: Color, w: u32, h: u32, linear: bool) -> Vec<u8> {
+    // How much of it has to be there to look the same over dark glass when light is added up as light.
+    let top = c.r.max(c.g).max(c.b).max(0.01);
+    let same = |k: f32| {
+        const GROUND: f32 = 0.09;
+        let light = |v: f32| v.powf(2.2);
+        let over = light(top) - light(GROUND);
+        if over <= 0.0 {
+            k
+        } else {
+            ((light(top * k + GROUND * (1.0 - k)) - light(GROUND)) / over).clamp(0.0, k)
+        }
+    };
     let mut out = Vec::with_capacity((w * h * 4) as usize);
     let mut seed = 0x9e3779b9u32;
     let mut dice = || {
@@ -162,6 +180,7 @@ fn soft_light(c: Color, w: u32, h: u32) -> Vec<u8> {
         for x in 0..w {
             let d = (dip(x, w) + dip(y, h)).sqrt().min(1.0);
             let k = (0.5 + 0.5 * (d * std::f32::consts::PI).cos()).powf(1.6) * c.a;
+            let k = if linear { same(k) } else { k };
             let n = if k > 0.0 { dice() } else { 0.0 };
             out.extend([c.b, c.g, c.r, 1.0].map(|v| (v * k * 255.0 + n) as u8));
         }

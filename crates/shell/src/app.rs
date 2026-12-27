@@ -1215,6 +1215,7 @@ impl App {
             reduced: !sys.animations,
         };
         self.warm = cfg.look.warm(util::local_now());
+        smooth_compose::play::LINEAR.store(power::linear_light(), Relaxed);
         let p = Palette::new(dark, accent, cfg.look.tint);
         self.st.pal = if self.warm { p.warm() } else { p };
         let c = self.st.pal.accent;
@@ -1275,6 +1276,8 @@ impl App {
     }
     /// Screens came, went or changed size.
     fn rebuild(&mut self) {
+        smooth_compose::play::LINEAR.store(power::linear_light(), Relaxed);
+        self.dirty |= topic::PILL;
         let same = {
             let now = self.monitors();
             now.len() == self.screens.len() && now.iter().zip(&self.screens).all(|(a, b)| *a == b.m)
@@ -1601,7 +1604,8 @@ impl App {
     /// The clock covers the screen when nobody has been there for a while and nothing is being watched.
     fn nobody(&mut self) {
         let n = self.st.cfg.tools.rest;
-        let film = power::screen_wanted() && !self.st.awake;
+        // Staying awake keeps the screen on by itself; that is no film.
+        let film = crate::rest::watched(power::screen_wanted(), self.st.awake);
         if n > 0 && self.visible && !self.game && !film && self.covered.is_empty() && self.st.recording.is_none() && !self.run.trial && util::idle_seconds() >= n * 60 {
             crate::rest::start(self.face());
         }

@@ -113,13 +113,20 @@ fn below(r: Rect, y: f32) -> Rect {
     let top = r.y.max(y);
     rect(r.x, top, r.w, (r.bottom() - top).max(0.0))
 }
+/// How high the rows of a list are, and those of the tree.
+pub fn list_row(m: &Model) -> f32 {
+    (ROW * m.saved.list_text).round()
+}
+pub fn tree_row(m: &Model) -> f32 {
+    (ROW * m.saved.tree_text).round()
+}
 /// How many are in one line of a list, and how high that is.
 fn lines(m: &Model, tab: &Tab, w: f32) -> (usize, f32) {
     if tab.grid {
         let (n, _, ch) = cells(m, w);
         (n, ch)
     } else {
-        (1, ROW)
+        (1, list_row(m))
     }
 }
 /// The runs of rows without a heading between them: from, to, and where the first one of them is.
@@ -150,7 +157,7 @@ pub fn place(m: &Model, tab: &Tab, i: usize, w: f32) -> Rect {
     }
     let i = i - from;
     if !tab.grid {
-        return rect(6.0, y + i as f32 * ROW, w - 12.0, ROW);
+        return rect(6.0, y + i as f32 * high, w - 12.0, high);
     }
     let cw = cells(m, w).1;
     rect(8.0 + (i % per) as f32 * cw, y + (i / per) as f32 * high, cw, high).inset(3.0, 3.0)
@@ -181,11 +188,12 @@ pub fn row_at(m: &Model, tab: &Tab, w: f32, y: f32) -> usize {
 }
 /// Size, kind and date, from the right; the narrower the list, the fewer of them.
 pub fn columns(m: &Model, tab: &Tab, w: f32) -> Vec<(Col, f32)> {
-    let c = m.saved.columns;
+    let z = m.saved.list_text;
+    let c = m.saved.columns.map(|c| c * z);
     // What films say about themselves only where there are some.
     let (film, sound) = if m.saved.films { tab.films } else { (false, false) };
-    let all = [(Col::Size, c[0], true), (Col::Length, 72.0, sound), (Col::Frame, 98.0, film), (Col::Fps, 58.0, film), (Col::Kind, c[1], true), (Col::Date, c[2], true)];
-    let mut left = w - 190.0;
+    let all = [(Col::Size, c[0], true), (Col::Length, 72.0 * z, sound), (Col::Frame, 98.0 * z, film), (Col::Fps, 58.0 * z, film), (Col::Kind, c[1], true), (Col::Date, c[2], true)];
+    let mut left = w - 190.0 * z;
     let mut out = vec![];
     for k in [Col::Size, Col::Date, Col::Length, Col::Frame, Col::Fps, Col::Kind] {
         let Some(x) = all.iter().find(|x| x.0 == k && x.2) else { continue };
@@ -205,6 +213,8 @@ pub struct Ink<'a, 'b> {
     pub p: &'a mut Painter<'b>,
     pub m: &'a Model,
     pub spots: Vec<(Rect, Hit)>,
+    /// How large the words are.
+    pub z: f32,
 }
 
 fn st(size: f32, weight: u16, color: Color, align: Align) -> TextStyle {
@@ -213,7 +223,7 @@ fn st(size: f32, weight: u16, color: Color, align: Align) -> TextStyle {
 
 impl Ink<'_, '_> {
     pub fn text(&self, s: &str, r: Rect, col: Color) {
-        self.p.text(s, r, st(FONT, 400, col, Align::Left));
+        self.p.text(s, r, st(FONT * self.z, 400, col, Align::Left));
     }
     /// Mark parts of a name before it is written.
     fn hits(&self, s: &str, r: Rect, size: f32, v: &[(usize, usize)], centred: bool) {
@@ -232,7 +242,7 @@ impl Ink<'_, '_> {
         }
     }
     pub fn small(&self, s: &str, r: Rect, col: Color, align: Align) {
-        self.p.text(s, r, st(12.0, 400, col, align));
+        self.p.text(s, r, st(12.0 * self.z, 400, col, align));
     }
     pub fn spot(&mut self, r: Rect, h: Hit) -> bool {
         let over = self.m.hover.as_ref() == Some(&h);
@@ -483,7 +493,7 @@ pub fn thumb(body: Rect, total: f32, at: f32) -> Rect {
 }
 
 pub fn draw(part: Part, m: &Model, p: &mut Painter, r: Rect) -> Vec<(Rect, Hit)> {
-    let mut i = Ink { p, m, spots: vec![] };
+    let mut i = Ink { p, m, spots: vec![], z: 1.0 };
     match part {
         Part::Top => top(&mut i, r.w),
         Part::Tree => tree(&mut i, r.w, r.h),
@@ -495,7 +505,7 @@ pub fn draw(part: Part, m: &Model, p: &mut Painter, r: Rect) -> Vec<(Rect, Hit)>
 }
 
 pub fn far(m: &Model, p: &mut Painter, w: f32, h: f32) {
-    panels::far(&mut Ink { p, m, spots: vec![] }, w, h);
+    panels::far(&mut Ink { p, m, spots: vec![], z: 1.0 }, w, h);
 }
 
 fn top(i: &mut Ink, w: f32) {
@@ -607,27 +617,31 @@ fn top(i: &mut Ink, w: f32) {
 fn tree(i: &mut Ink, w: f32, h: f32) {
     let m = i.m;
     let pal = m.pal;
+    let (row, z) = (tree_row(m), m.saved.tree_text);
+    let aside = m.tree_aside.at;
+    let mut wide = 0.0f32;
     i.card(w, h);
+    i.z = z;
     let body = rect(0.0, 4.0, w, h - 8.0);
     i.spots.push((rect(0.0, 0.0, w, h), Hit::TreeBody));
     let here = &m.tab().path;
     i.p.clip(body);
     let rows = m.lines(TREE);
     let shifts = m.folds[TREE].shifts(&rows);
-    let top = (m.tree_scroll.at / ROW).floor().max(0.0) as usize;
-    let (from, to) = shifts.seen(top, top + (body.h / ROW) as usize + 2, rows.len());
+    let top = (m.tree_scroll.at / row).floor().max(0.0) as usize;
+    let (from, to) = shifts.seen(top, top + (body.h / row) as usize + 2, rows.len());
     let mut under = None;
     // Far inside, the steps get smaller, so that there is room for the names.
-    let deep = m.tree.iter().skip(top).take((body.h / ROW) as usize + 2).map(|r| r.depth).max().unwrap_or(0);
-    let step = ((w * 0.4) / deep.max(1) as f32).clamp(4.0, 14.0);
-    let place = |n: usize| body.y + n as f32 * ROW - m.tree_scroll.at + shifts.of(n);
+    let deep = m.tree.iter().skip(top).take((body.h / row) as usize + 2).map(|r| r.depth).max().unwrap_or(0);
+    let step = ((w * 0.4) / deep.max(1) as f32).clamp(4.0, 14.0) * z;
+    let place = |n: usize| body.y + n as f32 * row - m.tree_scroll.at + shifts.of(n);
     for (n, r) in m.tree.iter().enumerate().take(to).skip(from) {
         let y = place(n);
-        let hide = i.come_out(&mut under, shifts.under(n), |k| place(k) + ROW, body);
-        if y + ROW <= hide || y >= body.bottom() {
+        let hide = i.come_out(&mut under, shifts.under(n), |k| place(k) + row, body);
+        if y + row <= hide || y >= body.bottom() {
             continue;
         }
-        let a = rect(4.0, y, w - 8.0, ROW);
+        let a = rect(4.0, y, w - 8.0, row);
         let lit = i.lit(below(a, hide), Hit::Tree(n));
         let on = r.path.eq_ignore_ascii_case(here);
         let to = m.drop == Some(Hit::Tree(n));
@@ -644,17 +658,17 @@ fn tree(i: &mut Ink, w: f32, h: f32) {
                 },
             );
         }
-        let x = a.x + 4.0 + r.depth as f32 * step;
+        let x = a.x + 4.0 + r.depth as f32 * step - aside;
         if r.kids {
-            let c = rect(x, y, 18.0, ROW);
+            let c = rect(x, y, 18.0 * z, row);
             let over = i.spot(below(c, hide), Hit::TreeArrow(n));
             i.turning(TREE, &r.path, r.open, c, over);
         }
-        let ic = rect(x + 20.0, y, 18.0, ROW).center(18.0, 16.0);
+        let ic = rect(x + 20.0 * z, y, 18.0 * z, row).center(18.0 * z, 16.0 * z);
         if smooth_core::files::is_root(&r.path) {
-            i.drive(&r.path, ic, 1.0);
+            i.drive(&r.path, ic, z);
         } else if r.path.is_empty() {
-            i.computer(ic, 1.0);
+            i.computer(ic, z);
             // What is pinned stands apart from the computer.
             if n > 0 {
                 i.p.fill(rect(a.x + 6.0, y - 0.5, a.w - 12.0, 1.0), 0.0, pal.line);
@@ -662,19 +676,26 @@ fn tree(i: &mut Ink, w: f32, h: f32) {
         } else if let Some(home) = m.home(&r.path) {
             i.home(home, &r.path, ic);
         } else {
-            i.folder(ic, 1.0, if r.hidden { 0.5 } else { 1.0 });
+            i.folder(ic, z, if r.hidden { 0.5 } else { 1.0 });
         }
         let pin = r.depth == 0 && !r.path.is_empty() && m.home(&r.path).is_none();
-        i.text(&r.name, rect(x + 43.0, y, a.right() - x - if pin { 101.0 } else { 47.0 }, ROW), if r.hidden { pal.faint } else { pal.text });
-        if pin {
-            i.p.icon('\u{E718}', rect(a.right() - 58.0, y, 18.0, ROW), 10.0, pal.faint);
+        // Moved aside, a name is written out; otherwise it ends where the tree does.
+        let left = x + 43.0 * z;
+        let full = i.p.measure(&r.name, FONT * z, 400) + 6.0;
+        wide = wide.max(left + aside + full);
+        let room = if aside > 0.5 { full } else { a.right() - left - if pin { 58.0 } else { 4.0 } };
+        i.text(&r.name, rect(left, y, room, row), if r.hidden { pal.faint } else { pal.text });
+        if pin && aside <= 0.5 {
+            i.p.icon('\u{E718}', rect(a.right() - 58.0, y, 18.0, row), 10.0, pal.faint);
         }
     }
     if under.is_some() {
         i.p.unclip();
     }
     i.p.unclip();
-    i.scrollbar(body, m.tree.len() as f32 * ROW, m.tree_scroll.at, Hit::TreeBar);
+    i.scrollbar(body, m.tree.len() as f32 * row, m.tree_scroll.at, Hit::TreeBar);
+    m.tree_wide.set(wide);
+    i.z = 1.0;
     // Stays in its corner while the tree scrolls below it.
     if m.branches() {
         let r = rect(w - 42.0, body.y + 2.0, 28.0, ROW - 4.0);
@@ -909,6 +930,9 @@ fn pane(i: &mut Ink, n: usize, w: f32, h: f32) {
         let x = r.x + tw + cw + 28.0;
         i.p.fill(rect(x, r.cy() + 1.5, (r.right() - 8.0 - x).max(0.0), 1.0), 0.0, pal.line);
     }
+    let z = if tab.grid { 1.0 } else { m.saved.list_text };
+    let high = list_row(m);
+    i.z = z;
     for k in from..to {
         let row = &tab.rows[k];
         let a = spot(k);
@@ -989,24 +1013,24 @@ fn pane(i: &mut Ink, n: usize, w: f32, h: f32) {
             }
             continue;
         }
-        let x = a.x + 4.0 + row.depth as f32 * 18.0;
+        let x = a.x + 4.0 + row.depth as f32 * 18.0 * z;
         if row.e.folder && tab.found.is_none() {
-            let c = rect(x, a.y, 18.0, ROW);
+            let c = rect(x, a.y, 18.0 * z, high);
             let over = i.spot(below(c, hide), Hit::Arrow(n, k));
             i.turning(n, &row.e.path, row.open, c, over);
         }
-        i.icon(&row.e, rect(x + 20.0, a.y, 18.0, ROW).center(18.0, 18.0), faded);
-        let mut nr = rect(x + 45.0, a.y, name_right - x - 51.0, ROW);
+        i.icon(&row.e, rect(x + 20.0 * z, a.y, 18.0 * z, high).center(18.0 * z, 18.0 * z), faded);
+        let mut nr = rect(x + 45.0 * z, a.y, name_right - x - 45.0 * z - 6.0, high);
         if let Some(d) = differs {
             differ(i, nr.cut_right(20.0), d);
         }
         if editing {
-            i.field(rect(nr.x - 8.0, nr.y + 2.0, nr.w + 10.0, ROW - 4.0), &field, "", "");
+            i.field(rect(nr.x - 8.0, nr.y + 2.0, nr.w + 10.0, high - 4.0), &field, "", "");
         } else {
-            i.hits(&row.e.name, nr, FONT, &m.hits(n, &row.e.name), false);
+            i.hits(&row.e.name, nr, FONT * z, &m.hits(n, &row.e.name), false);
             i.text(&row.e.name, nr, col);
             if tab.found.is_some() {
-                let used = i.p.measure(&row.e.name, FONT, 400) + 14.0;
+                let used = i.p.measure(&row.e.name, FONT * z, 400) + 14.0;
                 // Where it is, from the folder that was searched.
                 let dir = smooth_core::files::parent(&row.e.path);
                 let dir = dir.get(tab.path.len()..).unwrap_or("").trim_start_matches('\\');
@@ -1019,14 +1043,14 @@ fn pane(i: &mut Ink, n: usize, w: f32, h: f32) {
             let bar = rect(name_right + 8.0, a.cy() - 3.0, (first - 14.0).max(0.0), 6.0);
             full(i, d, bar);
             let s = format!("{} {} {}", size_text(d.free, m.ru), t("free of", "свободно из"), size_text(d.total, m.ru));
-            i.small(&s, rect(name_right + first + 8.0, a.y, (rest - 10.0).max(0.0), ROW), pal.dim, Align::Left);
+            i.small(&s, rect(name_right + first + 8.0, a.y, (rest - 10.0).max(0.0), high), pal.dim, Align::Left);
             continue;
         }
         let mut cx = name_right;
         let film = cols.iter().any(|c| matches!(c.0, Col::Length | Col::Frame | Col::Fps)) && is_media(&row.e.name) && !row.e.folder;
         let film = if film { m.film(&row.e) } else { None };
         for (c, cw) in cols.iter().copied() {
-            let r = rect(cx + 8.0, a.y, cw - 14.0, ROW);
+            let r = rect(cx + 8.0, a.y, cw - 14.0, high);
             cx += cw;
             match c {
                 Col::Size if row.e.folder => match m.facts.sizes.get(&row.e.path) {
@@ -1051,6 +1075,7 @@ fn pane(i: &mut Ink, n: usize, w: f32, h: f32) {
             }
         }
     }
+    i.z = 1.0;
     if under.is_some() {
         i.p.unclip();
     }

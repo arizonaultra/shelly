@@ -590,6 +590,9 @@ pub struct Saved {
     /// Size, kind, date.
     pub columns: [f32; 3],
     pub cell: f32,
+    /// How large the words are in the lists, and in the tree; 1 is usual.
+    pub list_text: f32,
+    pub tree_text: f32,
     pub hidden: bool,
     pub folders: Folders,
     /// A second colour for arrows, bars and edges.
@@ -634,6 +637,8 @@ impl Default for Saved {
             split: 0.5,
             columns: [84.0, 96.0, 128.0],
             cell: 140.0,
+            list_text: 1.0,
+            tree_text: 1.0,
             hidden: false,
             folders: Folders::Usual,
             contrast: true,

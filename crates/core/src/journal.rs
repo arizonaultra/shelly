@@ -17,6 +17,8 @@ pub struct Span {
 #[serde(transparent)]
 pub struct Journal(pub Vec<Span>);
 
+/// A glance at another window is not worth a line of its own; there would be thousands of them.
+const GLANCE: i64 = 20;
 /// A shorter break does not divide the same work.
 const JOIN: i64 = 90;
 const KEEP: i64 = 60 * 86400;
@@ -25,6 +27,10 @@ impl Journal {
     pub fn add(&mut self, s: Span) {
         if s.to <= s.from {
             return;
+        }
+        // Going back to the same work after a glance goes on with it.
+        if self.0.last().is_some_and(|l| l.to - l.from < GLANCE && s.from > l.to - 2 && (l.app != s.app || l.project != s.project)) {
+            self.0.pop();
         }
         match self.0.last_mut() {
             Some(l) if l.app == s.app && l.project == s.project && s.from - l.to <= JOIN && s.from >= l.from && s.to.div_euclid(86400) == l.from.div_euclid(86400) => l.to = l.to.max(s.to),
@@ -98,7 +104,7 @@ mod tests {
     fn work_that_goes_on_is_one_piece() {
         let s = |from, to, app: &str, project: &str| Span { from, to, app: app.into(), project: project.into() };
         let mut j = Journal::default();
-        for x in [s(100, 160, "a", "x"), s(170, 230, "a", "x"), s(230, 290, "b", "x"), s(290, 300, "b", ""), s(900, 960, "b", ""), s(960, 950, "b", "")] {
+        for x in [s(100, 160, "a", "x"), s(170, 230, "a", "x"), s(230, 290, "b", "x"), s(290, 330, "b", ""), s(900, 960, "b", ""), s(960, 950, "b", "")] {
             j.add(x);
         }
         assert_eq!(j.0.len(), 4);
@@ -107,5 +113,11 @@ mod tests {
         assert_eq!(j.projects(day), [("x", 190)]);
         j.add(s(KEEP + 500, KEEP + 600, "c", ""));
         assert_eq!(j.0[0].from, 900);
+        // Looked at something else for a moment.
+        let mut j = Journal::default();
+        for x in [s(0, 300, "a", "x"), s(300, 306, "b", ""), s(306, 309, "c", ""), s(309, 600, "a", "x")] {
+            j.add(x);
+        }
+        assert_eq!(j.0, [s(0, 600, "a", "x")]);
     }
 }

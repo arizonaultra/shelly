@@ -250,6 +250,25 @@ static REFUSED: AtomicBool = AtomicBool::new(false);
 fn header<T>(kind: i32, t: &DISPLAYCONFIG_PATH_TARGET_INFO) -> DISPLAYCONFIG_DEVICE_INFO_HEADER {
     DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: DISPLAYCONFIG_DEVICE_INFO_TYPE(kind), size: size_of::<T>() as u32, adapterId: t.adapterId, id: t.id }
 }
+/// Whether Windows mixes the picture in linear light, as it does for HDR and when it looks after the
+/// colours by itself. What lets the ground through is brighter there than anywhere else, screenshots included.
+pub fn linear_light() -> bool {
+    unsafe {
+        let (mut n, mut k) = (0, 0);
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut n, &mut k) != ERROR_SUCCESS {
+            return false;
+        }
+        let (mut paths, mut modes) = (vec![DISPLAYCONFIG_PATH_INFO::default(); n as usize], vec![DISPLAYCONFIG_MODE_INFO::default(); k as usize]);
+        if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut n, paths.as_mut_ptr(), &mut k, modes.as_mut_ptr(), None) != ERROR_SUCCESS {
+            return false;
+        }
+        paths[..n as usize].iter().any(|p| {
+            let kind = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO.0;
+            let mut c = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO { header: header::<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>(kind, &p.targetInfo), ..Default::default() };
+            DisplayConfigGetDeviceInfo(&mut c.header) == 0 && c.Anonymous.value & 2 != 0
+        })
+    }
+}
 /// Whether a target shows HDR right now. Versions of Windows without the newer question only know "advanced colour".
 fn shows_hdr(t: &DISPLAYCONFIG_PATH_TARGET_INFO) -> bool {
     unsafe {

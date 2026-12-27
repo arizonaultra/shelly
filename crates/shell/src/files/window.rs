@@ -243,7 +243,8 @@ fn look() -> Palette {
     };
     let accent = Color::parse(&cfg.look.accent).unwrap_or(smooth_core::color::rgb(0xa78bfa));
     let p = Palette::new(dark, accent, cfg.look.tint);
-    deep(if cfg.look.warm(util::local_now()) { p.warm() } else { p })
+    let night = cfg.look.warm(util::local_now());
+    deep(if night { p.warm() } else { p }, night)
 }
 
 impl App {
@@ -336,6 +337,7 @@ impl App {
             || self.m.folds.iter().any(|f| f.moving())
             || self.m.panes.iter().any(|p| p.moving())
             || far(&self.m.tree_scroll)
+            || far(&self.m.tree_aside)
             || far(&self.m.panes[0].tab().scroll)
             || (self.m.saved.dual && far(&self.m.panes[1].tab().scroll))
     }
@@ -369,6 +371,7 @@ impl App {
                 }
             };
             step(&mut self.m.tree_scroll);
+            step(&mut self.m.tree_aside);
             for p in &mut self.m.panes {
                 step(&mut p.tabs[p.active].scroll);
                 p.step(dt);
@@ -606,9 +609,10 @@ impl App {
         if let Some(i) = self.m.tree.iter().position(|r| r.path.eq_ignore_ascii_case(path)) {
             self.tree_to = None;
             let h = view::part_rect(&self.m, Part::Tree).map_or(0.0, |r| r.h);
-            let y = i as f32 * view::ROW;
+            let row = view::tree_row(&self.m);
+            let y = i as f32 * row;
             let s = &mut self.m.tree_scroll;
-            if y < s.to || y + view::ROW * 2.0 > s.to + h {
+            if y < s.to || y + row * 2.0 > s.to + h {
                 s.to = y - h * 0.4;
             }
             self.m.clamp();
@@ -720,7 +724,7 @@ impl App {
             let y = y.clamp(r.y, r.bottom() - 1.0) - r.y + at;
             let to = match s.pane {
                 Some(n) => view::row_at(&self.m, self.m.panes[n].tab(), r.w, y),
-                None => (y / view::ROW).max(0.0) as usize,
+                None => (y / view::tree_row(&self.m)).max(0.0) as usize,
             };
             let rows: Vec<(&str, Option<bool>)> = match s.pane {
                 Some(n) => self.m.panes[n].tab().rows.iter().map(|r| (r.e.path.as_str(), r.e.folder.then_some(r.open))).collect(),
@@ -1472,11 +1476,7 @@ impl App {
                 self.m.saved.hidden ^= true;
                 self.m.rebuild_all();
             }
-            Cmd::Bigger | Cmd::Smaller => {
-                let by = if c == Cmd::Bigger { 28.0 } else { -28.0 };
-                self.m.saved.cell = (self.m.saved.cell + by).clamp(84.0, 336.0);
-                self.m.clamp();
-            }
+            Cmd::Bigger | Cmd::Smaller => self.larger(Part::Pane(self.m.active), c == Cmd::Bigger),
             Cmd::Look => self.look_at(true),
             Cmd::Second => self.show_far(self.second.is_none()),
             Cmd::Help => self.dialog(Some(Dialog::Help)),
@@ -2024,7 +2024,7 @@ impl App {
             Grab::TreeBar(off) => {
                 if let Some(r) = view::part_rect(&self.m, Part::Tree) {
                     let b = rect(r.x, r.y + 4.0, r.w, r.h - 8.0);
-                    let total = self.m.tree.len() as f32 * view::ROW;
+                    let total = self.m.tree.len() as f32 * view::tree_row(&self.m);
                     let h = view::thumb(b, total, 0.0).h;
                     self.m.tree_scroll.put((y - off - b.y) / (b.h - h).max(1.0) * (total - b.h));
                     self.m.clamp();
@@ -2056,7 +2056,7 @@ impl App {
                 } else {
                     2
                 };
-                self.m.saved.columns[i] = (was + from - x).clamp(50.0, 320.0);
+                self.m.saved.columns[i] = (was + (from - x) / self.m.saved.list_text).clamp(50.0, 320.0);
                 self.lists();
                 true
             }
@@ -2319,7 +2319,7 @@ impl App {
             }
             Hit::TreeBar => {
                 if let Some(r) = view::part_rect(&self.m, Part::Tree) {
-                    let r = view::thumb(rect(r.x, r.y + 4.0, r.w, r.h - 8.0), self.m.tree.len() as f32 * view::ROW, self.m.tree_scroll.at);
+                    let r = view::thumb(rect(r.x, r.y + 4.0, r.w, r.h - 8.0), self.m.tree.len() as f32 * view::tree_row(&self.m), self.m.tree_scroll.at);
                     let off = if y >= r.y && y < r.bottom() { y - r.y } else { r.h / 2.0 };
                     self.grab = Some(Grab::TreeBar(off));
                     self.moved(x, y);
@@ -2604,10 +2604,14 @@ impl App {
             return;
         }
         if self.mods() & C != 0 {
-            return self.run(if by > 0 { Cmd::Bigger } else { Cmd::Smaller });
+            if let Some(p @ (Part::Tree | Part::Pane(_))) = self.part_of(x, y) {
+                self.larger(p, by > 0);
+            }
+            return;
         }
         let d = -by as f32 / 120.0 * view::ROW * 3.0;
         match self.part_of(x, y) {
+            Some(Part::Tree) if self.mods() & S != 0 => self.m.tree_aside.to += d,
             Some(Part::Tree) => self.m.tree_scroll.to += d,
             Some(Part::Pane(n)) => {
                 let p = &mut self.m.panes[n];
@@ -2620,6 +2624,37 @@ impl App {
             self.stepped = Instant::now();
         }
         self.m.clamp();
+    }
+
+    /// Larger words, or pictures where there are some. The row at the top stays there.
+    fn larger(&mut self, p: Part, up: bool) {
+        let text = |v: f32| ((v * 10.0).round() + if up { 1.0 } else { -1.0 }).clamp(8.0, 20.0) / 10.0;
+        match p {
+            Part::Tree => {
+                let was = view::tree_row(&self.m);
+                self.m.saved.tree_text = text(self.m.saved.tree_text);
+                let at = self.m.tree_scroll.at * view::tree_row(&self.m) / was;
+                self.m.tree_scroll.put(at);
+                self.touch(Part::Tree);
+            }
+            Part::Pane(n) if self.m.panes[n].tab().grid => {
+                self.m.saved.cell = (self.m.saved.cell + if up { 28.0 } else { -28.0 }).clamp(84.0, 336.0);
+            }
+            _ => {
+                let was = view::list_row(&self.m);
+                self.m.saved.list_text = text(self.m.saved.list_text);
+                let k = view::list_row(&self.m) / was;
+                for p in &mut self.m.panes {
+                    let t = &mut p.tabs[p.active];
+                    if !t.grid {
+                        t.scroll.put(t.scroll.at * k);
+                    }
+                }
+            }
+        }
+        self.hush();
+        self.m.clamp();
+        self.lists();
     }
 
     // ---- The keyboard ----
@@ -2657,7 +2692,7 @@ impl App {
                 let (n, _, ch) = view::cells(&self.m, b.w);
                 (n as isize, ((b.h / ch) as isize).max(1) * n as isize)
             } else {
-                (1, (b.h / view::ROW) as isize - 1)
+                (1, (b.h / view::list_row(&self.m)) as isize - 1)
             }
         });
         if mods & A == 0 {
@@ -3336,6 +3371,20 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     a.run(if w.0 >> 16 & 1 != 0 { Cmd::Back } else { Cmd::Forward });
                 });
                 return LRESULT(1);
+            }
+            // A wheel that tips, or two fingers.
+            WM_MOUSEHWHEEL => {
+                with(|a| {
+                    let (x, y) = screen(a);
+                    if a.m.dialog.is_none() && !a.m.big && a.part_of(x, y) == Some(Part::Tree) {
+                        a.m.tree_aside.to += (w.0 >> 16) as i16 as f32 / 120.0 * view::ROW * 3.0;
+                        if !a.moving() {
+                            a.stepped = Instant::now();
+                        }
+                        a.m.clamp();
+                    }
+                });
+                return LRESULT(0);
             }
             WM_MOUSEWHEEL => {
                 with(|a| {

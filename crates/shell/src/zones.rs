@@ -40,9 +40,30 @@ pub fn windows_bar(ours: bool) {
     if ours {
         if util::reg_u32(HKEY_CURRENT_USER, ADVANCED, "EnableSnapBar") != Some(0) && std::fs::write(&mark, "").is_ok() {
             let _ = util::reg_set_u32(HKEY_CURRENT_USER, ADVANCED, "EnableSnapBar", 0);
+            changed();
         }
     } else if mark.exists() && util::reg_set_u32(HKEY_CURRENT_USER, ADVANCED, "EnableSnapBar", 1).is_ok() {
         let _ = std::fs::remove_file(mark);
+        changed();
+    }
+}
+/// Explorer has read its settings long ago; ask it to do so again.
+fn changed() {
+    let about = w!("TraySettings");
+    unsafe {
+        SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(about.as_ptr() as isize)).ok();
+    }
+}
+/// It may still bring its own bar until the next start of Windows. That one is put away as soon as it comes.
+fn put_away() {
+    let mut last = None;
+    while let Ok(h) = unsafe { FindWindowExW(None, last, w!("XamlExplorerHostIslandWindow"), None) } {
+        last = Some(h);
+        unsafe {
+            if IsWindowVisible(h).as_bool() {
+                let _ = ShowWindowAsync(h, SW_HIDE);
+            }
+        }
     }
 }
 
@@ -166,6 +187,7 @@ impl Tools {
             d.open = Open::new(m, y);
         }
         let Some(o) = &mut d.open else { return Ok(()) };
+        put_away();
         o.at = o.cells().into_iter().find(|(_, r)| r.contains(x, y)).map(|(n, _)| n);
         o.paint(self.windows)
     }
