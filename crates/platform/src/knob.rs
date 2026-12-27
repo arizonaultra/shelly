@@ -84,7 +84,11 @@ fn read(p: &IUIAutomationRangeValuePattern) -> Option<Knob> {
 pub fn start(post: Post<Knob>) -> Sender<Cmd> {
     let (tx, rx) = channel();
     crate::util::thread("knob", move || unsafe {
-        let Ok(a) = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_ALL) else { return };
+        let Ok(a) = CoCreateInstance::<_, IUIAutomation2>(&CUIAutomation8, None, CLSCTX_ALL) else { return };
+        // Otherwise every change takes the focus for a moment, and the panel with the slider closes.
+        if a.SetAutoSetFocus(false).is_err() {
+            return;
+        }
         let (mut at, mut watch, mut last, mut misses) = (None, false, Knob::Unknown, 0);
         loop {
             let mut next = match if watch { rx.recv_timeout(Duration::from_millis(300)) } else { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) } {
