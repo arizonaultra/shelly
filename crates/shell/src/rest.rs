@@ -2,7 +2,7 @@
 //! the work is. Any key or movement ends it.
 use crate::area::class;
 use crate::canvas::{edges, Canvas, Ink};
-use smooth_core::color::Color;
+use smooth_core::color::{rgb, Color};
 use smooth_core::{rect, Rect};
 use smooth_platform::image::Pixels;
 use smooth_platform::util;
@@ -24,14 +24,17 @@ pub struct Face {
     pub title: String,
     pub artist: String,
     pub tint: Color,
+    /// Everything is red then.
+    pub night: bool,
     /// How far something is that takes long, from 0 to 1, and what it is.
     pub progress: Option<(f32, String)>,
 }
 /// What there is to show at the moment.
-pub fn face(st: &crate::state::State) -> Face {
+pub fn face(st: &crate::state::State, night: bool) -> Face {
     let t = st.track.as_ref().filter(|t| t.playing);
     let far = st.progress.iter().filter(|p| !p.1 .1).max_by(|a, b| a.1 .0.total_cmp(&b.1 .0));
     Face {
+        night,
         time: st.clock(smooth_core::date::minutes(st.now)),
         date: smooth_core::i18n::capital(&smooth_core::i18n::long_date(st.today())),
         weather: st.weather.as_ref().map_or(String::new(), |w| crate::views::widgets::outside(st, w)),
@@ -149,27 +152,37 @@ fn show() -> Result<()> {
     }
 }
 
-/// Darkness with a little light from below, in the colour of the music. So dark a slope shows its steps
-/// unless some noise breaks them up.
-fn light(c: &mut Canvas, tint: Color, on: Rect, aside: f32) {
+/// Light in the corners: where from and how far it goes, as parts of the screen, its colour and strength.
+type Glow = ([f32; 4], u32, f32);
+const DAY: &[Glow] = &[([0.1, 1.05, 0.62, 1.05], 0x3b2a8c, 0.42), ([0.9, -0.05, 0.6, 1.0], 0x0f4a78, 0.42), ([0.6, 1.2, 0.5, 0.7], 0x6a1f6e, 0.3)];
+const NIGHT: &[Glow] = &[([0.12, 1.05, 0.6, 1.0], 0x5a1410, 0.42), ([0.85, -0.05, 0.6, 0.9], 0x3a0a14, 0.45)];
+
+/// Black, with a little light from the corners. So dark a slope shows its steps unless some noise
+/// breaks them up.
+fn light(c: &mut Canvas, glows: &[Glow], on: Rect, aside: f32) {
     let w = c.w as usize;
-    let dark = [6.9f32, 5.1, 5.1];
-    let lit = [tint.b, tint.g, tint.r].map(|v| v * 255.0);
+    let glows: Vec<_> = glows.iter().map(|g| (g.0, [0, 8, 16].map(|s| (g.1 >> s & 0xff) as f32 * g.2))).collect();
     let mut seed = 0x9e37_79b9u32;
     for (n, p) in c.bytes().as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let (x, y) = ((n % w) as f32, (n / w) as f32);
-        let mut a = 0.0;
+        let mut v = [0.0f32; 3];
         if on.contains(x, y) {
-            let (dx, dy) = ((x - on.cx()) / (on.w * 0.66) - aside, (y - on.bottom()) / (on.h * 0.8));
-            let far = (dx * dx + dy * dy).sqrt().min(1.0);
-            a = (0.5 + 0.5 * (far * std::f32::consts::PI).cos()).powf(1.35) * 0.27;
+            let (x, y) = ((x - on.x) / on.w + aside, (y - on.y) / on.h);
+            for ([gx, gy, rx, ry], col) in &glows {
+                let far = ((x - gx) / rx).powi(2) + ((y - gy) / ry).powi(2);
+                if far < 1.0 {
+                    let a = (0.5 + 0.5 * (far.sqrt() * std::f32::consts::PI).cos()).powf(1.5);
+                    (0..3).for_each(|i| v[i] += col[i] * a);
+                }
+            }
         }
         seed ^= seed << 13;
         seed ^= seed >> 17;
         seed ^= seed << 5;
         let noise = ((seed & 0xffff) as f32 - (seed >> 16) as f32) / 65536.0;
         for i in 0..3 {
-            p[i] = (dark[i] + (lit[i] - dark[i]) * a + noise + 0.5).clamp(0.0, 255.0) as u8;
+            // Where no light falls the screen stays off.
+            p[i] = if v[i] > 0.0 { (v[i] + noise + 0.5).clamp(0.0, 255.0) as u8 } else { 0 };
         }
         p[3] = 255;
     }
@@ -177,23 +190,31 @@ fn light(c: &mut Canvas, tint: Color, on: Rect, aside: f32) {
 
 /// `minute` moves everything a little, so that nothing burns in.
 pub fn paint(c: &mut Canvas, f: &Face, on: Rect, minute: i64) -> Result<()> {
-    light(c, f.tint, on, (minute % 7 - 3) as f32 * 0.02);
+    light(c, if f.night { NIGHT } else { DAY }, on, (minute % 7 - 3) as f32 * 0.01);
     c.draw(|c| unsafe {
-        let k = on.h / 1080.0;
+        let k = on.h.min(on.w * 0.75) / 1080.0;
         let (dx, dy) = ((minute % 7 - 3) as f32 * 9.0 * k, (minute % 5 - 2) as f32 * 9.0 * k);
         let a = on.offset(dx, dy);
-        let ink = |size: f32, weight: u16, alpha: f32| Ink { size: size * k, weight, color: Color::WHITE.alpha(alpha), center: true };
-        let mid = a.y + a.h * 0.36;
-        c.words(&f.time, rect(a.x, mid - 160.0 * k, a.w, 260.0 * k), ink(200.0, 300, 0.95))?;
-        c.words(&f.date, rect(a.x, mid + 96.0 * k, a.w, 44.0 * k), ink(29.0, 400, 0.72))?;
-        c.words(&f.weather, rect(a.x, mid + 142.0 * k, a.w, 36.0 * k), ink(21.0, 400, 0.5))?;
+        // Red does not wake the eyes in the dark.
+        let main = rgb(if f.night { 0xd8402c } else { 0xf4f4f8 });
+        let ink = |size: f32, weight: u16, alpha: f32| Ink { size: size * k, weight, color: main.alpha(alpha), center: true };
+        // With something below it the clock makes room.
+        let more = f.progress.is_some() || !f.title.is_empty();
+        let (size, mid, line) = if more { (500.0, 0.36, 0.655) } else { (620.0, 0.46, 0.88) };
+        let mut big = ink(size, 600, 1.0);
+        big.size *= (on.w * 0.84 / c.width(&f.time, big)?.max(1.0)).min(1.0);
+        // Digits sit a little below the middle of their line.
+        let (cy, high) = (a.y + a.h * mid - big.size * 0.064, big.size * 1.4);
+        c.words(&f.time, rect(a.x, cy - high / 2.0, a.w, high), big)?;
+        let under = [&f.date, &f.weather].into_iter().filter(|s| !s.is_empty()).map(|s| s.as_str()).collect::<Vec<_>>().join("  ·  ");
+        c.words(&under, rect(a.x, a.y + a.h * line - 24.0 * k, a.w, 48.0 * k), ink(32.0, 400, 0.62))?;
         let mut low = a.y + a.h * 0.78;
         if let Some((v, what)) = &f.progress {
-            let r = rect(a.cx() - 230.0 * k, low - 84.0 * k, 460.0 * k, 6.0 * k);
-            c.fill(r, 3.0 * k, Color::WHITE.alpha(0.13))?;
-            c.fill(rect(r.x, r.y, (r.w * v.clamp(0.0, 1.0)).max(r.h), r.h), 3.0 * k, f.tint)?;
-            c.words(&if what.is_empty() { format!("{:.0} %", v * 100.0) } else { format!("{what} · {:.0} %", v * 100.0) }, rect(a.x, r.y - 38.0 * k, a.w, 30.0 * k), ink(18.0, 400, 0.6))?;
-            low += 20.0 * k;
+            let r = rect(a.cx() - 230.0 * k, a.y + a.h * 0.79, 460.0 * k, 6.0 * k);
+            c.fill(r, 3.0 * k, main.alpha(0.16))?;
+            c.fill(rect(r.x, r.y, (r.w * v.clamp(0.0, 1.0)).max(r.h), r.h), 3.0 * k, if f.night { main } else { f.tint })?;
+            c.words(&if what.is_empty() { format!("{:.0} %", v * 100.0) } else { format!("{what} · {:.0} %", v * 100.0) }, rect(a.x, r.y - 40.0 * k, a.w, 30.0 * k), ink(20.0, 400, 0.6))?;
+            low = r.bottom() + 42.0 * k;
         }
         if !f.title.is_empty() {
             let size = 92.0 * k;
@@ -205,6 +226,7 @@ pub fn paint(c: &mut Canvas, f: &Face, on: Rect, minute: i64) -> Result<()> {
                 let b = c.bitmap(p)?;
                 let r = rect(x, low, size, size);
                 let brush = c.on.CreateBitmapBrush(&b, None, None)?;
+                brush.SetOpacity(if f.night { 0.45 } else { 1.0 });
                 brush.SetTransform(&windows_numerics::Matrix3x2 { M11: r.w / p.w as f32, M12: 0.0, M21: 0.0, M22: r.h / p.h as f32, M31: r.x, M32: r.y });
                 c.on.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: edges(r), radiusX: 16.0 * k, radiusY: 16.0 * k }, &brush);
                 x += size + 24.0 * k;

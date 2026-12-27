@@ -66,13 +66,17 @@ pub fn run(args: &[String]) -> Result<()> {
             };
             return layers(&gfx, staged, icons, &dir, &names, scale);
         }
-        if name == "rest" || name == "zones" {
+        if name.starts_with("rest") || name == "zones" {
             let (w, h) = (1720, 720);
             let mut c = crate::canvas::Canvas::new(w, h)?;
             let on = rect(0.0, 0.0, w as f32, h as f32);
-            if name == "rest" {
-                st.progress.insert(11, (0.64, false));
-                crate::rest::paint(&mut c, &crate::rest::face(&st), on, 3)?;
+            if name != "zones" {
+                if name.contains("quiet") {
+                    st.track = None;
+                } else {
+                    st.progress.insert(11, (0.64, false));
+                }
+                crate::rest::paint(&mut c, &crate::rest::face(&st, name.contains("night")), on, 3)?;
             } else {
                 crate::zones::sample(&c, on)?;
             }

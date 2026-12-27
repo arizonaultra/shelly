@@ -65,6 +65,7 @@ fn apart() {
     let _ = std::fs::remove_file(file);
 
     let face = rest::Face {
+        night: false,
         time: "12:34".into(),
         date: "d".into(),
         weather: String::new(),

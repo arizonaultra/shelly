@@ -1611,7 +1611,7 @@ impl App {
         }
     }
     pub fn face(&self) -> crate::rest::Face {
-        crate::rest::face(&self.st)
+        crate::rest::face(&self.st, self.warm)
     }
     /// A film of that part of the screen, until somebody ends it.
     fn record(&mut self, area: [i32; 4], gif: bool) {

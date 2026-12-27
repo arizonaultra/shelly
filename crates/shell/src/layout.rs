@@ -374,9 +374,16 @@ mod tests {
             st.tasks = (0..40).map(|n| smooth_core::tasks::Task { id: n.to_string(), windows: vec![n + 1], ..Default::default() }).collect();
             for n in [40, 5] {
                 st.tasks.truncate(n);
-                let v = islands(&st, &sh, &mut ctx, None);
-                let r = v.iter().find(|i| i.0 == Island::Tasks).unwrap().1;
-                assert!(v.iter().all(|i| matches!(i.0, Island::Tasks | Island::Apps) || i.1.right() <= r.x || i.1.x >= r.right()), "{v:?}");
+                // The words in the pill change with the hour, and with them the room there is.
+                for hour in 0..24 {
+                    st.now = hour * 3600;
+                    let v = islands(&st, &sh, &mut ctx, None);
+                    let Some(r) = v.iter().find(|i| i.0 == Island::Tasks).map(|i| i.1) else {
+                        assert!(w < 1200.0, "no room on {w} at {hour}");
+                        continue;
+                    };
+                    assert!(v.iter().all(|i| matches!(i.0, Island::Tasks | Island::Apps) || i.1.right() <= r.x || i.1.x >= r.right()), "{v:?}");
+                }
             }
             st.cfg.bar.hide = Hide::Never;
             assert!(islands(&st, &sh, &mut ctx, None).iter().all(|i| i.0 != Island::Tasks));
