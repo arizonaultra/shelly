@@ -335,6 +335,7 @@ impl App {
         if !self.shots.accept(id, now) {
             return;
         }
+        self.chime(smooth_platform::chime::Chime::Shot);
         self.stop_flight();
         let b = Bitmap::new(p.w, p.h, p.bgra);
         self.st.icons.borrow_mut().insert(format!("{BIG}{path}"), Some(b.clone()));

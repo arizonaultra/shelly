@@ -106,6 +106,7 @@ fn show() -> Result<()> {
         smooth_platform::wins::activate(util::id(win));
         let born = Instant::now();
         let mut seen = 0.0f32;
+        let still = !util::system_look().animations;
         let mut face: Option<Face> = None;
         let mut touched = None;
         loop {
@@ -135,7 +136,13 @@ fn show() -> Result<()> {
             let to = if open() { 1.0 } else { 0.0 };
             if seen != to {
                 // It comes slowly and goes at once.
-                seen = if to > seen { (seen + 0.03).min(1.0) } else { (seen - 0.14).max(0.0) };
+                seen = if still {
+                    to
+                } else if to > seen {
+                    (seen + 0.03).min(1.0)
+                } else {
+                    (seen - 0.14).max(0.0)
+                };
                 SetLayeredWindowAttributes(win, COLORREF(0), (seen * 255.0) as u8, LWA_ALPHA)?;
             }
             if !open() && seen == 0.0 {

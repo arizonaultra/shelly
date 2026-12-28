@@ -24,6 +24,12 @@ pub enum Key {
     Player,
     /// Win+E: the file manager.
     Files,
+    /// Keep the window in front on top, or no longer.
+    Above,
+    /// Let more through the window in front.
+    Thinner,
+    /// Win+Shift and a letter: one of the tiles in Quick settings.
+    Tile(char),
     /// Win+Alt+1…9, counted from 0: windows go where they were; with Ctrl instead of Alt that is written down.
     Layout(usize, bool),
     /// Alt+Tab pressed; true goes backwards.
@@ -44,6 +50,10 @@ pub static CLIPS: AtomicBool = AtomicBool::new(false);
 pub static PLAYER: AtomicBool = AtomicBool::new(false);
 pub static FILES: AtomicBool = AtomicBool::new(false);
 pub static LAYOUTS: AtomicBool = AtomicBool::new(false);
+/// Letters that Windows and its own tools leave free together with Win+Shift.
+pub const TILE_KEYS: &str = "ACDFNTWXZ";
+pub static TILES: AtomicBool = AtomicBool::new(false);
+pub static ABOVE: AtomicBool = AtomicBool::new(false);
 /// Set by the shell while the window switcher is open.
 pub static SWITCHING: AtomicBool = AtomicBool::new(false);
 static THREAD: AtomicU32 = AtomicU32::new(0);
@@ -91,6 +101,8 @@ struct On {
     player: bool,
     files: bool,
     layouts: bool,
+    above: bool,
+    tiles: bool,
     switching: bool,
 }
 
@@ -207,11 +219,16 @@ impl Machine {
                 self.alt_kept |= self.alt;
                 return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::Layout(vk as usize - 0x31, ctrl)) };
             }
+            if on.above && ctrl && !self.alt && vk == 0x54 {
+                self.kept = true;
+                return Verdict { swallow: true, mask: false, key: (down && !was).then_some(if self.shift { Key::Thinner } else { Key::Above }) };
+            }
             if !self.alt && !self.down[VK_LCONTROL.0 as usize] && !self.down[VK_RCONTROL.0 as usize] {
                 let k = match vk {
                     0x56 if on.clips && !self.shift => Some(Key::Clips),
                     0xC0 if on.player && !self.shift => Some(Key::Player),
                     0x45 if on.files && !self.shift => Some(Key::Files),
+                    0x41..=0x5A if on.tiles && self.shift && TILE_KEYS.contains(vk as u8 as char) => Some(Key::Tile(vk as u8 as char)),
                     _ if !on.win => None,
                     0x31..=0x39 => Some(Key::App(vk as usize - 0x31, self.shift)),
                     0x41 if !self.shift => Some(Key::Quick),
@@ -274,6 +291,8 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     player: PLAYER.load(Relaxed),
                     files: FILES.load(Relaxed),
                     layouts: LAYOUTS.load(Relaxed),
+                    above: ABOVE.load(Relaxed),
+                    tiles: TILES.load(Relaxed),
                     switching: SWITCHING.load(Relaxed),
                 };
                 let v = STATE.with_borrow_mut(|(m, post)| {
@@ -353,7 +372,7 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, player: true, files: false, layouts: true, switching: false };
+    const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, player: true, files: false, layouts: true, above: true, tiles: true, switching: false };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on)).collect()
     }
@@ -416,6 +435,36 @@ mod tests {
         assert_eq!(v[3], Verdict::default());
     }
     #[test]
+    fn tiles_have_letters() {
+        let shift = VK_LSHIFT.0;
+        let keys = |k: u16| [(LWIN, true), (shift, true), (k, true), (k, true), (k, false), (shift, false), (LWIN, false)];
+        let v = run(&mut Machine::default(), &On { win: false, ..ALL }, &keys(0x43));
+        assert_eq!(v[2], Verdict { swallow: true, mask: false, key: Some(Key::Tile('C')) });
+        assert_eq!((v[3].key, v[3].swallow, v[4].swallow), (None, true, true));
+        // Letting go of Win does not open Start.
+        assert_eq!((v[6].key, v[6].mask), (None, true));
+        // Win+Shift+S is a screenshot; and without Shift, or switched off, Windows has them all.
+        for (on, keys) in [(ALL, &keys(0x53)[..]), (ALL, &[(LWIN, true), (0x43, true)][..]), (On { tiles: false, ..ALL }, &keys(0x43)[..])] {
+            assert!(run(&mut Machine::default(), &on, keys).iter().all(|v| *v == Verdict::default()));
+        }
+    }
+    #[test]
+    fn a_window_on_top() {
+        const T: u16 = 0x54;
+        let (ctrl, shift) = (VK_LCONTROL.0, VK_LSHIFT.0);
+        let one = [(LWIN, true), (ctrl, true), (T, true), (T, true), (T, false), (ctrl, false), (LWIN, false)];
+        let v = run(&mut Machine::default(), &On { win: false, ..ALL }, &one);
+        assert_eq!(v[2], Verdict { swallow: true, mask: false, key: Some(Key::Above) });
+        assert_eq!((v[3].key, v[3].swallow, v[4].swallow), (None, true, true));
+        assert!(v[5].key.is_none() && v[6].key.is_none());
+        let v = run(&mut Machine::default(), &ALL, &[(LWIN, true), (ctrl, true), (shift, true), (T, true)]);
+        assert_eq!(v[3].key, Some(Key::Thinner));
+        // Win+T alone, or all of it switched off, stays with Windows.
+        for (on, keys) in [(ALL, &[(LWIN, true), (T, true), (T, false)][..]), (On { above: false, ..ALL }, &one[..5])] {
+            assert!(run(&mut Machine::default(), &on, keys).iter().all(|v| *v == Verdict::default()));
+        }
+    }
+    #[test]
     fn the_file_manager() {
         let press = [(LWIN, true), (0x45, true), (0x45, false), (LWIN, false)];
         for on in [On { files: true, ..ALL }, On { files: true, win: false, ..ALL }] {
@@ -476,7 +525,7 @@ mod tests {
     }
     #[test]
     fn everything_off_changes_nothing() {
-        let off = On { win: false, alt_tab: false, volume: false, clips: false, player: false, files: false, layouts: false, switching: false };
+        let off = On { win: false, alt_tab: false, volume: false, clips: false, player: false, files: false, layouts: false, above: false, tiles: false, switching: false };
         let v = run(&mut Machine::default(), &off, &[(LWIN, true), (0x31, true), (0x56, true), (LWIN, false), (ALT, true), (TAB, true), (ALT, false), (VK_VOLUME_UP.0, true)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
     }

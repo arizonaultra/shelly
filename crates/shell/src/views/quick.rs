@@ -115,6 +115,52 @@ pub fn mode_name(m: Mode) -> &'static str {
     }
 }
 
+struct Tile {
+    glyph: char,
+    name: &'static str,
+    on: Option<bool>,
+    act: Act,
+    /// The letter that goes with Win+Shift, or keys of Windows, written out.
+    keys: &'static str,
+}
+fn tiles(st: &State, dark: bool) -> [Tile; 12] {
+    let focus = st.timer.as_ref().is_some_and(|t| t.focus);
+    let theme = Act::Set(Rc::new(move |c| c.look.theme = if dark { smooth_core::config::Theme::Light } else { smooth_core::config::Theme::Dark }));
+    [
+        (g::EYE, tr("Stay awake"), Some(st.awake), Act::Awake, "A"),
+        (g::SCREEN, tr("Scenes"), None, Act::Open(What::Quick(Quick::Scenes)), "W"),
+        (g::TEXT, tr("Screen text"), None, Act::ReadScreen, "T"),
+        (g::NIGHT, tr("Night colours"), Some(st.cfg.look.warm(st.now)), Act::Night, "N"),
+        (g::BELL, tr("Quiet"), Some(st.cfg.alerts.do_not_disturb), Act::Set(Rc::new(|c| c.alerts.do_not_disturb ^= true)), "Z"),
+        (g::FOCUS, tr("Focus"), Some(focus), if focus { Act::TimerStop } else { Act::Focus }, "F"),
+        (g::BRUSH, if dark { tr("Dark") } else { tr("Light") }, Some(dark), theme, "D"),
+        (g::PICTURE, tr("Screenshot"), None, Act::Url("ms-screenclip:".into()), "Win+Shift+S"),
+        (g::PICKER, tr("Colour picker"), None, Act::ColorPicker, "C"),
+        (g::TOOLS, tr("Tools"), None, Act::Open(What::Quick(Quick::Tools)), "X"),
+        (g::CAST, tr("Cast"), None, Act::Url("ms-settings-connectabledevices:devicediscovery".into()), "Win+K"),
+        (g::ACCESS, tr("Accessibility"), None, Act::Url("ms-settings:easeofaccess".into()), "Win+U"),
+    ]
+    .map(|(glyph, name, on, act, keys)| Tile { glyph, name, on, act, keys })
+}
+/// What the tile with this letter does, its sign and name, and whether it is on.
+pub fn by_letter(st: &State, dark: bool, letter: char) -> Option<(Act, char, &'static str, Option<bool>)> {
+    tiles(st, dark).into_iter().find(|t| t.keys.len() == 1 && t.keys.starts_with(letter)).map(|t| (t.act, t.glyph, t.name, t.on))
+}
+/// Keys for what was drawn last, when the pointer rests on it.
+fn hint(ui: &mut Ui, name: &str, keys: &str) {
+    let ours = keys.len() == 1;
+    let g = &ui.st.cfg.general;
+    let keys = match keys {
+        "" => return,
+        _ if ours && !g.tile_keys => return,
+        k if ours => format!("Win+Shift+{k}"),
+        k => k.into(),
+    };
+    if let Some(s) = ui.out.spots.last_mut() {
+        s.tip = Some(format!("{name} · {keys}"));
+    }
+}
+
 fn main(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let n = &st.net;
@@ -167,29 +213,12 @@ fn main(ui: &mut Ui, mut a: Rect) {
     ui.slider(a.cut_top(38.0), if st.sound.muted { 0.0 } else { st.sound.volume }, Some(volume_glyph(st)), tr("Volume"), Slide::Volume);
     a.cut_top(10.0);
 
-    let focus = st.timer.as_ref().is_some_and(|t| t.focus);
-    let tiles: [(char, &str, Option<bool>, Act); 12] = [
-        (g::EYE, tr("Stay awake"), Some(st.awake), Act::Awake),
-        (g::SCREEN, tr("Scenes"), None, Act::Open(What::Quick(Quick::Scenes))),
-        (g::TEXT, tr("Screen text"), None, Act::ReadScreen),
-        (g::NIGHT, tr("Night colours"), Some(st.cfg.look.warm(st.now)), Act::Night),
-        (g::BELL, tr("Quiet"), Some(st.cfg.alerts.do_not_disturb), Act::Set(Rc::new(|c| c.alerts.do_not_disturb ^= true))),
-        (g::FOCUS, tr("Focus"), Some(focus), if focus { Act::TimerStop } else { Act::Focus }),
-        (g::BRUSH, if c.dark { tr("Dark") } else { tr("Light") }, Some(c.dark), {
-            let dark = c.dark;
-            Act::Set(Rc::new(move |c| c.look.theme = if dark { smooth_core::config::Theme::Light } else { smooth_core::config::Theme::Dark }))
-        }),
-        (g::PICTURE, tr("Screenshot"), None, Act::Url("ms-screenclip:".into())),
-        (g::PICKER, tr("Colour picker"), None, Act::ColorPicker),
-        (g::TOOLS, tr("Tools"), None, Act::Open(What::Quick(Quick::Tools))),
-        (g::CAST, tr("Cast"), None, Act::Url("ms-settings-connectabledevices:devicediscovery".into())),
-        (g::ACCESS, tr("Accessibility"), None, Act::Url("ms-settings:easeofaccess".into())),
-    ];
-    let mut it = tiles.into_iter();
+    let mut it = tiles(st, c.dark).into_iter();
     for _ in 0..3 {
         for r in a.cut_top(66.0).columns(4, 8.0) {
-            if let Some((gl, l, on, act)) = it.next() {
-                small(ui, r, gl, l, on, act);
+            if let Some(Tile { glyph, name, on, act, keys }) = it.next() {
+                small(ui, r, glyph, name, on, act);
+                hint(ui, name, keys);
             }
         }
         a.cut_top(8.0);
@@ -212,9 +241,10 @@ fn main(ui: &mut Ui, mut a: Rect) {
         a.cut_top(8.0);
     }
     let mut foot = a.cut_top(36.0);
-    ui.icon_button(foot.cut_right(36.0), g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power)));
-    ui.icon_button(foot.cut_right(36.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
+    ui.icon_button(foot.cut_right(36.0), g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power))).tip = Some(tr("Power").into());
+    ui.icon_button(foot.cut_right(36.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))).tip = Some(tr("Settings").into());
     ui.icon_button(foot.cut_right(36.0), g::LOCK, tr("Lock"), Act::Session(Session::Lock));
+    hint(ui, tr("Lock"), "Win+L");
     if let Some(b) = &st.battery {
         ui.p.icon(battery_glyph(b), foot.cut_left(24.0), 18.0, c.text);
         foot.cut_left(6.0);
@@ -280,6 +310,15 @@ fn tools(ui: &mut Ui, mut a: Rect) {
     for row in tiles.chunks(4) {
         for ((gl, l, on, act), r) in row.iter().zip(a.cut_top(66.0).columns(4, 8.0)) {
             small(ui, r, *gl, l, *on, act.clone());
+            hint(
+                ui,
+                l,
+                match act {
+                    Act::ColorPicker => "C",
+                    Act::ReadScreen => "T",
+                    _ => "",
+                },
+            );
         }
         a.cut_top(8.0);
     }

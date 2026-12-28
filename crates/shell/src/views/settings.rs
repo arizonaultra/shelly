@@ -239,6 +239,8 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Scroll long titles"), "", cfg.look.marquee, |c| c.look.marquee ^= true);
             l.toggle(tr("Colour from the album cover"), "", cfg.look.album_colour, |c| c.look.album_colour ^= true);
             l.toggle(tr("Light from the music"), tr("A soft glow around it on the bar, in the colour of the cover"), cfg.look.album_glow, |c| c.look.album_glow ^= true);
+            l.toggle(tr("Cover as a record"), tr("It turns while the music plays"), cfg.look.vinyl, |c| c.look.vinyl ^= true);
+            l.toggle(tr("Line around the window in front"), tr("Thin, in the accent colour"), cfg.look.edge, |c| c.look.edge ^= true);
             if !st.look.animations {
                 l.note(tr("Animation effects are switched off in Windows, so everything appears at once here too."));
             }
@@ -285,6 +287,9 @@ fn rows(l: &mut List, p: Page) {
                 l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
             }
             l.section(tr("Apps"));
+            if cfg.bar.shape == Shape::Mac || cfg.bar.shape == Shape::Islands {
+                l.toggle(tr("Backing under the apps"), tr("Without it only the icons are left"), cfg.bar.backing, |c| c.bar.backing ^= true);
+            }
             l.toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
             l.toggle(tr("Show names while pointing"), "", cfg.bar.labels, |c| c.bar.labels ^= true);
             for id in &cfg.bar.hidden_apps {
@@ -324,6 +329,7 @@ fn rows(l: &mut List, p: Page) {
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; &format!("4 {}", smooth_core::i18n::unit("s")) => 4, &format!("6 {}", smooth_core::i18n::unit("s")) => 6, &format!("10 {}", smooth_core::i18n::unit("s")) => 10, &format!("20 {}", smooth_core::i18n::unit("s")) => 20));
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
             l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment: click to draw on them, or drag them where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
+            l.toggle(tr("Sounds"), tr("Quiet ones for screenshots, long copies and timers"), cfg.alerts.sounds, |c| c.alerts.sounds ^= true);
             l.pick(tr("Remind me of breaks"), tr("Not during films, games and renders"), picks!(cfg.alerts.breaks, alerts.breaks; tr("Off") => 0, &format!("45 {}", smooth_core::i18n::unit("min")) => 45, &format!("60 {}", smooth_core::i18n::unit("min")) => 60, &format!("90 {}", smooth_core::i18n::unit("min")) => 90));
             l.section(tr("Finished renders"));
             for p in &cfg.alerts.renders {
@@ -363,6 +369,8 @@ fn rows(l: &mut List, p: Page) {
             );
             l.toggle("Win+`", tr("A small player; ` is the key below Esc"), cfg.general.player_key, |c| c.general.player_key ^= true);
             l.toggle("Win+E", tr("Shelly Files, also for folders that other programs open"), cfg.general.files_key, |c| c.general.files_key ^= true);
+            l.toggle("Win+Ctrl+T", tr("Keeps a window on top; with Shift it becomes see-through"), cfg.general.top_key, |c| c.general.top_key ^= true);
+            l.toggle(tr("Win+Shift+letter"), tr("The tiles of Quick settings; point at one to see its letter"), cfg.general.tile_keys, |c| c.general.tile_keys ^= true);
             l.toggle(tr("Window layouts"), tr("Win+Ctrl+1–9 remembers where windows are, Win+Alt+1–9 brings them back"), cfg.general.layout_keys, |c| c.general.layout_keys ^= true);
             for (n, v) in &st.layouts {
                 let mut names: Vec<&str> = v.iter().map(|k| k.name.as_str()).collect();
@@ -379,6 +387,8 @@ fn rows(l: &mut List, p: Page) {
                 ("Win + V", tr("What you copied")),
                 ("Win + `", tr("Player")),
                 ("Win + E", "Shelly Files"),
+                ("Win + Ctrl + T", tr("Window on top of others")),
+                ("Win + Ctrl + Shift + T", tr("See-through window")),
                 ("Win + Ctrl + 1…9", tr("Remember where windows are")),
                 ("Win + Alt + 1…9", tr("Bring windows back")),
                 ("Alt + Tab", tr("Switch windows")),

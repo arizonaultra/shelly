@@ -113,6 +113,10 @@ pub enum Cmd {
     Films,
     Verify,
     Project,
+    /// What was changed yesterday and today, on all disks.
+    Recent,
+    /// A few words to keep with a file.
+    Note,
     Jump,
     SaveSet,
     /// Make the two lists alike.
@@ -218,6 +222,8 @@ const KEYS: &[(u8, VIRTUAL_KEY, Cmd)] = &[
     (0, VK_F11, Cmd::Second),
     (C, VK_P, Cmd::Jump),
     (C | S, VK_P, Cmd::Project),
+    (C, VK_R, Cmd::Recent),
+    (C, VK_M, Cmd::Note),
     (C, VK_J, Cmd::Convert),
     (0, VK_F9, Cmd::Compare),
     (S, VK_F9, Cmd::Sync),
@@ -309,6 +315,8 @@ impl Cmd {
             Cmd::Films => t("Columns for films", "Колонки для видео"),
             Cmd::Verify => t("Check copies with the original", "Сверять копии с оригиналом"),
             Cmd::Project => t("New project from a template…", "Новый проект по шаблону…"),
+            Cmd::Recent => t("Changed lately on all disks", "Недавние файлы на всех дисках"),
+            Cmd::Note => t("Note…", "Заметка…"),
             Cmd::Jump => t("Go to a recent folder", "Перейти в недавнюю папку"),
             Cmd::SaveSet => t("Save these tabs as a set…", "Сохранить вкладки как набор…"),
             Cmd::Label(id) => label_name(id),
@@ -374,6 +382,7 @@ pub enum Field {
     Folder(usize),
     Jump,
     Project,
+    Note,
     SetName,
     Words,
 }
@@ -557,6 +566,8 @@ pub enum Kind {
     Twins,
     Biggest,
     Flat,
+    /// Changed lately, on all disks.
+    Recent,
 }
 pub struct Found {
     token: u64,
@@ -701,6 +712,10 @@ pub enum Dialog {
         bad: bool,
     },
     SetName,
+    /// What to keep with these files.
+    Note {
+        paths: Vec<String>,
+    },
     Sync {
         way: Way,
         exact: bool,
@@ -760,6 +775,7 @@ pub struct Model {
     asked: RefCell<HashSet<String>>,
     films_wanted: RefCell<Vec<(String, String)>>,
     labels: Labels,
+    notes: Notes,
     weighing: HashSet<String>,
     panes: [Pane; 2],
     active: usize,
@@ -792,6 +808,8 @@ pub struct Model {
     comparing: Option<u64>,
     /// One file is shown as big as the window.
     big: bool,
+    /// And the window covers the whole screen for it.
+    cover: bool,
     scrub: Option<Scrub>,
     drop: Option<Hit>,
     band: Option<(usize, Rect)>,
@@ -841,6 +859,7 @@ impl Model {
             homes: Default::default(),
             films_wanted: Default::default(),
             labels: Labels::default(),
+            notes: Notes::default(),
             weighing: HashSet::new(),
             panes: Default::default(),
             active: 0,
@@ -866,6 +885,7 @@ impl Model {
             diff: None,
             comparing: None,
             big: false,
+            cover: false,
             scrub: None,
             drop: None,
             band: None,
@@ -901,6 +921,7 @@ impl Model {
                 Kind::Search => format!("{}: {}", t("Search", "Поиск"), tab.filter),
                 Kind::Twins => format!("{}: {}", t("Doubles", "Дубликаты"), name_of(&tab.path)),
                 Kind::Flat => format!("{}: {}", t("All of", "Всё из"), name_of(&tab.path)),
+                Kind::Recent => t("Changed lately", "Недавние").into(),
                 Kind::Biggest => format!("{}: {}", t("Biggest", "Большие"), name_of(&tab.path)),
             };
         }
@@ -1053,6 +1074,8 @@ impl Model {
                 }
                 if matches!(f.kind, Kind::Search | Kind::Flat) || f.sorted {
                     files::order(&mut v, tab.sort, &self.facts);
+                } else if f.kind == Kind::Recent {
+                    v.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.path.cmp(&b.path)));
                 }
                 v.into_iter().map(|e| Row { e, depth: 0, open: false }).collect()
             }
@@ -1072,7 +1095,7 @@ impl Model {
         };
         let twins = tab.found.as_ref().is_some_and(|f| f.kind == Kind::Twins);
         let (rows, heads) = match tab.group {
-            _ if tab.path.is_empty() || twins => (rows, vec![]),
+            _ if tab.path.is_empty() && tab.found.is_none() || twins => (rows, vec![]),
             Group::None => (rows, vec![]),
             Group::Date => {
                 let now = smooth_platform::util::local_now();
@@ -1265,6 +1288,23 @@ impl Model {
     fn set_drives(&mut self) {
         let items = self.drives.iter().map(|d| Rc::new(Entry { name: self.drive_name(&d.path).unwrap_or_default(), path: d.path.clone(), folder: true, ..Default::default() })).collect();
         self.dirs.insert(String::new(), Dir { items, error: None });
+    }
+    /// Whether a folder that was read again looks as it did. Some change all the time, and the window
+    /// is not painted for that.
+    fn nothing_new(&self, path: &str, new: &Dir) -> bool {
+        let Some(old) = self.dirs.get(path) else { return false };
+        if old.error != new.error || self.panes.iter().any(|p| p.tabs.iter().any(|t| !t.want.is_empty())) {
+            return false;
+        }
+        let listed = |t: &Tab| t.path.eq_ignore_ascii_case(path) || t.rows.iter().any(|r| r.open && r.e.path.eq_ignore_ascii_case(path));
+        if self.panes.iter().any(|p| p.tabs.iter().any(listed)) {
+            return old.items == new.items;
+        }
+        // The tree only shows the names of folders.
+        fn folders(d: &Dir) -> impl Iterator<Item = (&String, bool)> {
+            d.items.iter().filter(|e| e.folder).map(|e| (&e.name, e.hidden))
+        }
+        folders(old).eq(folders(new))
     }
     /// Folders that are on the screen or lead to one that is.
     fn used(&self) -> Vec<String> {
@@ -1631,6 +1671,28 @@ pub fn sample(name: &str, pal: Palette, w: f32, h: f32) -> Model {
         let c = card::sample(&m, &if name.contains("inner") { join(work, "SOURCE") } else { work.into() });
         m.tip = Some((card::Tip::Card(Box::new(c)), 420.0, 190.0));
     }
+    if name.contains("note") {
+        m.notes.set(&join(work, "demo cut v3.mp4"), "финал, отправлено клиенту");
+        m.notes.set(&join(work, "cover 10.png"), "ждёт согласования");
+    }
+    if name.contains("write") {
+        m.dialog = Some(Dialog::Note { paths: vec![join(work, "demo cut v3.mp4")] });
+        m.edit = Some((Field::Note, TextBox::new("финал, отправлено клиенту")));
+    }
+    if name.contains("recent") {
+        let mut items = m.dirs[work].items.clone();
+        items.extend(m.dirs[&join(work, "SOURCE")].items.clone());
+        items.retain(|e| !e.folder);
+        let tab = m.tab_mut();
+        tab.path.clear();
+        (tab.grid, tab.group) = (!name.contains("list"), Group::Date);
+        tab.found = Some(Found { kind: Kind::Recent, items, running: false, ..Found::new(1) });
+        m.rebuild_all();
+    }
+    if name.contains("scrub") {
+        let shot = Bitmap::new(16, 9, (0..144).flat_map(|k: u32| [90 + (k % 16) as u8 * 8, 60, 120, 255]).collect());
+        m.scrub = Some(Scrub { path: join(work, "demo cut v3.mp4"), k: 9, shots: HashMap::from([(9, Some(shot))]) });
+    }
     m.big = name.contains("big");
     if name.contains("help") {
         m.dialog = Some(Dialog::Help);
@@ -1864,6 +1926,28 @@ mod tests {
         m.rebuild_all();
         assert_eq!(m.tab().index(&m.tab().focus), Some(i));
         assert!(m.tab().sel.is_empty());
+    }
+    #[test]
+    fn only_what_is_seen_is_painted() {
+        let m = sample("files", Palette::new(true, smooth_core::color::rgb(0xc084fc), 0.6), 1400.0, 800.0);
+        let (shown, aside) = (r"F:\WORK\DEMO", r"F:\WORK");
+        let with = |p: &str, name: &str, folder: bool| {
+            let mut d = m.dirs[p].clone();
+            d.items.push(Rc::new(Entry { name: name.into(), path: join(p, name), folder, ..Default::default() }));
+            d
+        };
+        assert!(m.nothing_new(shown, &m.dirs[shown].clone()) && m.nothing_new(aside, &m.dirs[aside].clone()));
+        assert!(!m.nothing_new(shown, &with(shown, "x.txt", false)));
+        // There is only the tree for this one.
+        assert!(m.panes.iter().all(|p| p.tabs.iter().all(|t| t.path != aside)) == m.nothing_new(aside, &with(aside, "x.txt", false)));
+        assert!(!m.nothing_new(aside, &with(aside, "NEW", true)) && !m.nothing_new(r"F:\ELSEWHERE", &Dir::default()));
+    }
+    #[test]
+    fn what_changed_lately_comes_first() {
+        let m = sample("files-recent", Palette::new(true, smooth_core::color::rgb(0xc084fc), 0.6), 1400.0, 800.0);
+        let v: Vec<i64> = m.tab().rows.iter().map(|r| r.e.modified).collect();
+        assert!(v.len() > 10 && v.is_sorted_by(|a, b| a >= b));
+        assert!(m.tab().heads.len() > 1, "by days");
     }
     #[test]
     fn all_branches_close() {

@@ -93,6 +93,9 @@ pub fn paint(i: &mut Ink, c: &Peek, (x, y): (f32, f32), (w, h): (f32, f32), shee
     if c.e.modified > 0 {
         lines.push((t("Changed", "Изменён"), date_text(c.e.modified)));
     }
+    if let Some(s) = m.notes.of(&c.e.path) {
+        lines.push((t("Note", "Заметка"), s.into()));
+    }
     let inside = match &c.error {
         Some(e) => e.clone(),
         None if !c.e.folder => String::new(),

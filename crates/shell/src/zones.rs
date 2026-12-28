@@ -85,11 +85,18 @@ struct Open {
     since: Instant,
     at: Option<(usize, usize)>,
     painted: Option<(u8, Option<(usize, usize)>)>,
+    /// When another place was chosen.
+    chosen: Instant,
+    still: bool,
+    /// How bright the shade is.
+    shone: u8,
 }
 struct Tools {
     drag: Option<Drag>,
     /// The choice, and the shade over the place that is chosen.
     windows: [HWND; 2],
+    /// Since when both go out, and how bright they were.
+    going: Option<(Instant, u8)>,
 }
 thread_local!(static ME: RefCell<Option<Tools>> = const { RefCell::new(None) });
 
@@ -98,7 +105,7 @@ fn watch() -> Result<()> {
         let me = class(w!("ShellyZones"), Some(proc), IDC_ARROW)?;
         let ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
         let new = || CreateWindowExW(ex, w!("ShellyZones"), w!(""), WS_POPUP, 0, 0, 1, 1, None, None, Some(me), None);
-        ME.set(Some(Tools { drag: None, windows: [new()?, new()?] }));
+        ME.set(Some(Tools { drag: None, windows: [new()?, new()?], going: None }));
         SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, None, Some(moved), 0, 0, WINEVENT_OUTOFCONTEXT);
         run_messages();
         Ok(())
@@ -152,12 +159,10 @@ fn by_the_title(h: HWND) -> bool {
 impl Tools {
     fn end(&mut self) -> Option<(isize, Rect)> {
         unsafe {
-            let _ = KillTimer(Some(self.windows[0]), 1);
-            for w in self.windows {
-                let _ = ShowWindow(w, SW_HIDE);
-            }
+            let _ = ShowWindow(self.windows[1], SW_HIDE);
         }
         let d = self.drag.take()?;
+        self.out(d.open.as_ref());
         // Still held down: it was Esc, and the window goes back.
         if util::pressed(VK_LBUTTON) {
             return None;
@@ -166,7 +171,29 @@ impl Tools {
         let (i, j) = o.at?;
         Some((d.win, o.target(i, j)))
     }
+    /// The choice goes out where it is.
+    fn out(&mut self, o: Option<&Open>) {
+        let was = o.filter(|o| !o.still).and_then(|o| o.painted).map_or(0, |p| p.0);
+        self.going = Some((Instant::now(), was));
+    }
+    fn fade(&mut self) {
+        let Some((since, was)) = self.going else { return };
+        let t = since.elapsed().as_secs_f32() / 0.1;
+        unsafe {
+            if t < 1.0 && was > 0 {
+                return dim(self.windows[0], (was as f32 * (1.0 - t)) as u8);
+            }
+            self.going = None;
+            for w in self.windows {
+                let _ = ShowWindow(w, SW_HIDE);
+            }
+            if self.drag.is_none() {
+                let _ = KillTimer(Some(self.windows[0]), 1);
+            }
+        }
+    }
     fn step(&mut self) -> Result<()> {
+        self.fade();
         let Some(d) = &mut self.drag else { return Ok(()) };
         if !util::pressed(VK_LBUTTON) && !util::pressed(windows::Win32::UI::Input::KeyboardAndMouse::VK_RBUTTON) {
             // Its end has not been heard of yet, or never will be.
@@ -176,15 +203,16 @@ impl Tools {
         let m = util::monitor_at(x, y);
         let (x, y) = (x as f32, y as f32);
         if d.open.as_ref().is_some_and(|o| o.monitor != m || !o.place.inset(-90.0 * o.k, -90.0 * o.k).contains(x, y) && y > o.work.y + 60.0 * o.k) {
-            d.open = None;
-            for w in self.windows {
-                unsafe {
-                    let _ = ShowWindow(w, SW_HIDE);
-                }
-            }
+            let was = d.open.take();
+            let _ = unsafe { ShowWindow(self.windows[1], SW_HIDE) };
+            self.out(was.as_ref());
+            return Ok(());
         }
         if d.open.is_none() {
             d.open = Open::new(m, y);
+            if d.open.is_some() {
+                self.going = None;
+            }
         }
         let Some(o) = &mut d.open else { return Ok(()) };
         put_away();
@@ -207,7 +235,19 @@ impl Open {
         }
         let n = ways.len() as f32;
         let (w, h) = ((2.0 * PAD + n * CARD.0 + (n - 1.0) * GAP) * k, (2.0 * PAD + CARD.1) * k);
-        Some(Open { monitor, work, k, place: rect((work.cx() - w / 2.0).round(), (work.y + 16.0 * k).round(), w.round(), h.round()), ways, since: Instant::now(), at: None, painted: None })
+        Some(Open {
+            monitor,
+            work,
+            k,
+            place: rect((work.cx() - w / 2.0).round(), (work.y + 16.0 * k).round(), w.round(), h.round()),
+            ways,
+            since: Instant::now(),
+            at: None,
+            painted: None,
+            chosen: Instant::now(),
+            still: !util::system_look().animations,
+            shone: 0,
+        })
     }
     /// The parts on the desktop, by way and number.
     fn cells(&self) -> Vec<((usize, usize), Rect)> {
@@ -240,9 +280,14 @@ impl Open {
         Ok(())
     }
     fn paint(&mut self, [choice, shade]: [HWND; 2]) -> Result<()> {
-        let t = (self.since.elapsed().as_secs_f32() / 0.14).min(1.0);
+        let part = |since: Instant| if self.still { 1.0 } else { (since.elapsed().as_secs_f32() / 0.14).min(1.0) };
+        let (t, lit) = (part(self.since), part(self.chosen));
         let see = ((1.0 - (1.0 - t).powi(3)) * 255.0) as u8;
         if self.painted == Some((see, self.at)) {
+            if self.at.is_some() && self.shone < 255 {
+                self.shone = (lit * 255.0) as u8;
+                dim(shade, self.shone);
+            }
             return Ok(());
         }
         let was = self.painted.replace((see, self.at));
@@ -263,7 +308,9 @@ impl Open {
                         unsafe { c.on.Clear(None) };
                         self.shade(c, rect(0.0, 0.0, r.w, r.h), accent)
                     })?;
-                    show(shade, &c, (r.x, r.y), 255)?;
+                    self.chosen = Instant::now();
+                    self.shone = if self.still { 255 } else { 0 };
+                    show(shade, &c, (r.x, r.y), self.shone)?;
                     // The choice stays above it.
                     unsafe { SetWindowPos(choice, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)? };
                 }
@@ -274,6 +321,11 @@ impl Open {
         }
         Ok(())
     }
+}
+/// Only how bright it is changes.
+fn dim(win: HWND, see: u8) {
+    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: see, AlphaFormat: AC_SRC_ALPHA as u8 };
+    let _ = unsafe { UpdateLayeredWindow(win, None, None, None, None, None, COLORREF(0), Some(&blend), ULW_ALPHA) };
 }
 /// Put a picture into a layered window, and the window on the desktop.
 pub fn show(win: HWND, c: &Canvas, at: (f32, f32), see: u8) -> Result<()> {

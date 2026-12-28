@@ -4,9 +4,9 @@ use crate::state::{Field, State, What};
 use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui, PULSE};
 use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
-use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
+use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Record, Wave};
 use smooth_compose::play;
-use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
+use smooth_compose::{Bitmap, Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::Color;
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Spring};
@@ -229,6 +229,7 @@ pub struct Page {
     focus: Option<Frame>,
     caret: Option<Caret>,
     wave: Option<(Rect, Color, Wave)>,
+    record: Option<(Rect, Rc<Bitmap>, Record)>,
     marquee: Option<(Rect, String, Marquee)>,
     sprites: HashMap<String, Live>,
     /// On their way out: from where to take them, and when.
@@ -258,6 +259,7 @@ impl Page {
             focus: None,
             caret: None,
             wave: None,
+            record: None,
             marquee: None,
             sprites: HashMap::new(),
             gone: vec![],
@@ -386,6 +388,25 @@ impl Page {
             None => {
                 if let Some(w) = self.wave.take() {
                     self.drop_part(&w.2.visual);
+                }
+            }
+        }
+        match self.out.record.clone() {
+            Some((r, cover, on)) => {
+                let r = px(r, k);
+                if self.record.as_ref().is_none_or(|x| x.0 != r || !Rc::ptr_eq(&x.1, &cover) || x.2.stale()) {
+                    if let Some(x) = self.record.take() {
+                        self.drop_part(x.2.visual());
+                    }
+                    let x = Record::new(cx.gfx, r, k, &cover)?;
+                    kids.InsertAtTop(x.visual())?;
+                    self.record = Some((r, cover, x));
+                }
+                self.record.as_ref().unwrap().2.turn(on)?;
+            }
+            None => {
+                if let Some(x) = self.record.take() {
+                    self.drop_part(x.2.visual());
                 }
             }
         }

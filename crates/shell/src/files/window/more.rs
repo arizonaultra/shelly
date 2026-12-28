@@ -10,7 +10,51 @@ pub fn read_labels() -> Labels {
     smooth_core::store::load(&labels())
 }
 
+fn notes() -> std::path::PathBuf {
+    util::data_dir().join("notes.json")
+}
+pub fn read_notes() -> Notes {
+    smooth_core::store::load(&notes())
+}
+
 impl App {
+    fn keep_notes(&mut self, n: Notes) {
+        let ok = serde_json::to_string(&n).is_ok_and(|s| {
+            let _ = std::fs::create_dir_all(util::data_dir());
+            smooth_core::store::write_atomic(&notes(), s.as_bytes()).is_ok()
+        });
+        if !ok {
+            self.say(t("The note could not be saved", "Не получилось сохранить заметку"));
+        }
+        self.m.notes = n;
+        self.all();
+    }
+    pub(super) fn note(&mut self, v: &[String], s: &str) {
+        // Another window may have written some meanwhile.
+        let mut n = read_notes();
+        v.iter().for_each(|p| n.set(p, s));
+        self.keep_notes(n);
+    }
+    /// What was changed yesterday and today, in a tab of its own; the one that shows it already is asked again.
+    pub(super) fn recent(&mut self) {
+        let n = self.m.active;
+        let is = |t: &Tab| t.found.as_ref().is_some_and(|f| f.kind == Kind::Recent);
+        match self.m.panes[n].tabs.iter().position(is) {
+            Some(k) => self.show_tab(n, k),
+            None => {
+                self.new_tab(n, "");
+                let tab = self.m.tab_mut();
+                (tab.grid, tab.group) = (true, Group::Date);
+            }
+        }
+        let roots = self.m.drives.iter().map(|d| d.path.clone()).filter(|p| smooth_platform::bulk::fixed(p)).collect();
+        let since = (util::local_now().div_euclid(86_400) - 1) * 86_400;
+        let token = self.works.recent(roots, since);
+        self.m.tab_mut().found = Some(Found { kind: Kind::Recent, ..Found::new(token) });
+        self.m.rebuild_all();
+        self.all();
+        self.retitle();
+    }
     pub(super) fn only_reading(&mut self) {
         self.say(t("Archives can only be read here. Unpack it to change something", "Архив здесь только для чтения. Чтобы менять, распакуй его"));
     }
@@ -88,6 +132,10 @@ impl App {
             if l.moved(&moved) {
                 self.keep_labels(l);
             }
+            let mut n = read_notes();
+            if n.moved(&moved) {
+                self.keep_notes(n);
+            }
         }
         if let Some(s) = &out.broken {
             self.say(format!("{}: {s}", t("Not like the original", "Копия не совпала с оригиналом")));
@@ -152,7 +200,9 @@ impl App {
         if std::mem::take(&mut self.closing) {
             self.later.push(Later::Show(SW_SHOW));
         }
-        self.m.big = false;
+        if self.m.big {
+            self.look_at(false);
+        }
         let answers = vec![Answer::Both; plan.clashes.len()];
         self.dialog(Some(Dialog::Clash { plan, answers, first: 0 }));
     }
@@ -530,6 +580,7 @@ impl App {
         }
         self.m.big = on;
         self.m.tip = None;
+        self.cover(on && self.m.saved.look_full);
         let _ = fade(&self.layers[5].visual, Some(0.0), 1.0, Duration::from_millis(120), Duration::ZERO);
         self.all();
         if on {
@@ -541,11 +592,22 @@ impl App {
             let _ = self.place_film(r);
         }
     }
+    fn cover(&mut self, on: bool) {
+        if self.m.cover != on {
+            self.m.cover = on;
+            self.later.push(Later::Cover(on));
+        }
+    }
     /// Keys while a file is looked at.
     pub(super) fn look_key(&mut self, k: VIRTUAL_KEY) {
         let film = self.m.shown().is_some_and(|e| is_media(&e.name));
         match k {
             VK_SPACE if film => self.film(),
+            VK_F => {
+                self.m.saved.look_full ^= true;
+                self.save();
+                self.cover(self.m.saved.look_full);
+            }
             VK_SPACE | VK_ESCAPE => self.look_at(false),
             VK_RETURN => {
                 self.look_at(false);
@@ -564,12 +626,19 @@ impl App {
 
     pub(super) fn scrub(&mut self, h: Option<&Hit>, x: f32) {
         let over = h.and_then(|h| {
+            // The preview shows them, too, as long as the film does not run there.
+            if *h == Hit::Play && !self.m.big && self.player.is_none() {
+                let e = self.m.shown().filter(|e| is_film(&e.name))?;
+                let v = view::part_rect(&self.m, Part::View)?;
+                let r = view::stage(v.w, v.h).offset(v.x, 0.0);
+                return Some((Part::View, e.path.clone(), (((x - r.x) / r.w).clamp(0.0, 0.999) * FRAMES as f32) as usize));
+            }
             let Hit::Row(n, i) = h else { return None };
             let tab = self.m.panes[*n].tab();
             let e = &tab.rows.get(*i).filter(|r| tab.grid && is_film(&r.e.name))?.e;
             let b = self.m.body(*n)?;
             let r = view::place(&self.m, tab, *i, b.w).offset(b.x, 0.0).inset(6.0, 0.0);
-            Some((*n, e.path.clone(), (((x - r.x) / r.w).clamp(0.0, 0.999) * FRAMES as f32) as usize))
+            Some((Part::Pane(*n), e.path.clone(), (((x - r.x) / r.w).clamp(0.0, 0.999) * FRAMES as f32) as usize))
         });
         let Some((n, path, k)) = over else {
             if self.m.scrub.take().is_some() {
@@ -589,6 +658,6 @@ impl App {
             self.works.frame(path, k);
         }
         self.m.scrub = Some(s);
-        self.touch(Part::Pane(n));
+        self.touch(n);
     }
 }

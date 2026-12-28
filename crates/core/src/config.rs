@@ -215,6 +215,10 @@ pub struct General {
     pub files_key: bool,
     /// Win+Ctrl+1…9 keeps where the windows are, Win+Alt+1…9 brings them back.
     pub layout_keys: bool,
+    /// Win+Ctrl+T keeps a window on top, with Shift it lets through what is behind.
+    pub top_key: bool,
+    /// Win+Shift and a letter for what is in Quick settings.
+    pub tile_keys: bool,
     pub clock: Clock,
     pub week_starts_monday: bool,
     pub welcomed: bool,
@@ -240,6 +244,10 @@ pub struct Look {
     pub album_colour: bool,
     /// Light in the colour of the cover on the bar around the music.
     pub album_glow: bool,
+    /// The cover turns like a record while the music plays.
+    pub vinyl: bool,
+    /// A line in the accent colour around the window in front.
+    pub edge: bool,
     pub night: Night,
     /// The hour it begins.
     pub night_from: u32,
@@ -280,6 +288,8 @@ pub struct Bar {
     /// Only while the bar never hides.
     pub reserve_space: bool,
     pub magnify: bool,
+    /// Glass under the apps, where they have a piece of their own.
+    pub backing: bool,
     pub arrive: Arrive,
     pub labels: bool,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
@@ -328,6 +338,8 @@ pub struct Alerts {
     pub agents: Agents,
     /// Screenshots wait in the pill for a moment, to be dragged somewhere.
     pub shots: bool,
+    /// Quiet sounds of our own for screenshots, copied files and timers.
+    pub sounds: bool,
     /// After how many minutes at the computer to speak of a break; 0: never.
     pub breaks: u32,
     /// Folders where finished films are looked for, in those called RENDER.
@@ -381,6 +393,8 @@ impl Default for General {
             player_key: true,
             files_key: true,
             layout_keys: true,
+            top_key: true,
+            tile_keys: true,
             clock: Clock::Auto,
             week_starts_monday: true,
             welcomed: false,
@@ -402,6 +416,8 @@ impl Default for Look {
             marquee: true,
             album_colour: true,
             album_glow: true,
+            vinyl: true,
+            edge: true,
             night: Night::Evening,
             night_from: 21,
             night_until: 0,
@@ -420,6 +436,7 @@ impl Default for Bar {
             hide: Hide::Never,
             reserve_space: true,
             magnify: true,
+            backing: true,
             arrive: Arrive::Fly,
             labels: true,
             pins: None,
@@ -446,7 +463,7 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, breaks: 60, renders: vec![], muted: vec![] }
+        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, sounds: true, breaks: 60, renders: vec![], muted: vec![] }
     }
 }
 impl Default for Games {

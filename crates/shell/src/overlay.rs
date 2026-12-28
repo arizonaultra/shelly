@@ -559,7 +559,8 @@ impl Overlay {
     /// message on it or without the rest of the bar, and what is being dragged.
     fn bare(&self, st: &State, motion: Motion, held: Option<Island>) -> Result<()> {
         for (i, s) in &self.bar {
-            let on = layout::joined(st) && self.side != Side::Pill && held != Some(*i) && s.rect.h <= views::bar::height(st, *i) && !(views::bar::mac(st) && *i == Island::Apps);
+            let plain = *i == Island::Apps && !st.cfg.bar.backing && held != Some(*i);
+            let on = plain || layout::joined(st) && self.side != Side::Pill && held != Some(*i) && s.rect.h <= views::bar::height(st, *i) && !(views::bar::mac(st) && *i == Island::Apps);
             s.glass.bare(on, motion.popover())?;
         }
         Ok(())

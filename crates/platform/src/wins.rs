@@ -655,6 +655,80 @@ pub fn watch(post: Post<Change>) {
     });
 }
 
+/// Windows that let through what is behind them, and whether they could before.
+static THIN: std::sync::Mutex<Vec<(isize, bool)>> = std::sync::Mutex::new(vec![]);
+
+/// The window in front, unless that is the desktop or a bar.
+pub fn in_front() -> Option<isize> {
+    let h = root_owner(foreground());
+    (h != 0 && !matches!(class(hwnd(h)).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")).then_some(h)
+}
+/// Keep a window on top of the others, or no longer. Says how it is now; nothing if Windows does not allow it.
+pub fn above(h: isize) -> Option<bool> {
+    unsafe {
+        let on = GetWindowLongW(hwnd(h), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 == 0;
+        let place = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        if IsHungAppWindow(hwnd(h)).as_bool() {
+            return None;
+        }
+        // While another program is in front Windows says yes to this and does nothing, unless the last
+        // input was ours; and that takes a moment to be known.
+        for _ in 0..15 {
+            crate::util::earn_foreground();
+            SetWindowPos(hwnd(h), Some(place), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE).ok()?;
+            if (GetWindowLongW(hwnd(h), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0) == on {
+                return Some(on);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        None
+    }
+}
+/// One step thinner; after the last one it is solid again. Says how solid it is now, in per cent.
+pub fn thinner(h: isize) -> Option<u32> {
+    unsafe {
+        let w = hwnd(h);
+        let ex = GetWindowLongW(w, GWL_EXSTYLE);
+        let layered = ex as u32 & WS_EX_LAYERED.0 != 0;
+        let mut a = 255u8;
+        let mut how = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+        let mut key = COLORREF(0);
+        if layered && (GetLayeredWindowAttributes(w, Some(&mut key), Some(&mut a), Some(&mut how)).is_err() || how.0 & LWA_COLORKEY.0 != 0) {
+            // It draws its own edges that way.
+            return None;
+        }
+        let now = if how.0 & LWA_ALPHA.0 != 0 { (a as u32 * 100 + 127) / 255 } else { 100 };
+        let next = [85, 70, 50].into_iter().find(|n| *n < now).unwrap_or(100);
+        let mut thin = THIN.lock().unwrap();
+        if next == 100 {
+            solid(h, thin.iter().position(|t| t.0 == h).is_some_and(|i| thin.remove(i).1));
+            return Some(100);
+        }
+        if !layered && SetWindowLongW(w, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as i32) == 0 && ex != 0 {
+            return None;
+        }
+        SetLayeredWindowAttributes(w, COLORREF(0), (next * 255 / 100) as u8, LWA_ALPHA).ok()?;
+        if !thin.iter().any(|t| t.0 == h) {
+            thin.push((h, layered));
+        }
+        Some(next)
+    }
+}
+fn solid(h: isize, stays: bool) {
+    unsafe {
+        let _ = SetLayeredWindowAttributes(hwnd(h), COLORREF(0), 255, LWA_ALPHA);
+        if !stays {
+            SetWindowLongW(hwnd(h), GWL_EXSTYLE, GetWindowLongW(hwnd(h), GWL_EXSTYLE) & !(WS_EX_LAYERED.0 as i32));
+        }
+    }
+}
+/// Nobody would be there to make them solid again.
+pub fn all_solid() {
+    for (h, stays) in std::mem::take(&mut *THIN.lock().unwrap()) {
+        solid(h, stays);
+    }
+}
+
 /// A readable name for a program without one: its file description, else the file name.
 pub fn describe(exe: &str) -> String {
     use windows::Win32::Storage::FileSystem::*;
@@ -685,6 +759,24 @@ pub fn describe(exe: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_window_gets_thinner_and_solid_again() {
+        unsafe {
+            let h = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), w!("thin"), WS_POPUP, 0, 0, 10, 10, None, None, None, None).unwrap();
+            let flags = || GetWindowLongW(h, GWL_EXSTYLE) as u32;
+            let was = flags();
+            assert_eq!([0; 4].map(|_| thinner(id(h)).unwrap()), [85, 70, 50, 100]);
+            assert_eq!(flags(), was);
+            assert_eq!(thinner(id(h)), Some(85));
+            solid(id(h), false);
+            assert_eq!(flags(), was);
+            assert_eq!(above(id(h)), Some(true));
+            assert!(flags() & WS_EX_TOPMOST.0 != 0);
+            assert_eq!(above(id(h)), Some(false));
+            assert_eq!(flags(), was);
+            let _ = DestroyWindow(h);
+        }
+    }
     #[test]
     fn a_signed_window_says_whose_it_is() {
         unsafe {

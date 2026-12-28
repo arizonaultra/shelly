@@ -153,15 +153,17 @@ pub struct Plan {
     swept: Vec<String>,
 }
 pub fn entry(path: &str) -> Option<Entry> {
-    let m = std::fs::metadata(path).ok()?;
-    Some(Entry {
+    Some(told(path, &std::fs::metadata(path).ok()?))
+}
+fn told(path: &str, m: &std::fs::Metadata) -> Entry {
+    Entry {
         name: name_of(path).into(),
         path: path.into(),
         folder: m.is_dir(),
         size: m.file_size(),
         modified: crate::util::to_local(m.last_write_time() as i64 / 10_000_000 - 11_644_473_600),
         hidden: false,
-    })
+    }
 }
 /// Looks for names that are taken where these files go. Folders of the same name are mixed.
 pub fn plan(from: &[String], dir: &str, cut: bool) -> Plan {
@@ -501,6 +503,51 @@ pub fn biggest(root: &str, n: usize, stop: &dyn Fn() -> bool) -> Option<Vec<Entr
     cut(&mut v);
     whole.then_some(v)
 }
+/// Files changed since then (local seconds), as they are found. What Windows and programs keep for themselves is left out.
+pub fn recent(root: &str, since: i64, stop: &dyn Fn() -> bool, f: &mut dyn FnMut(Entry)) {
+    const THEIRS: [&str; 7] = ["windows", "program files", "program files (x86)", "programdata", "perflogs", "recovery", "node_modules"];
+    const NOT: u32 = FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0 | FILE_ATTRIBUTE_REPARSE_POINT.0;
+    /// So many of one folder: frames of a film or somebody's cache, not work done by hand.
+    const EACH: usize = 60;
+    // A little early: the clock may have been changed for the winter since. Those found are looked at again.
+    let early = (since - (crate::util::local_now() - crate::util::now()) - 7200 + 11_644_473_600).max(0) as u64 * 10_000_000;
+    let mut left = vec![std::path::PathBuf::from(root)];
+    while let Some(d) = left.pop() {
+        if stop() {
+            return;
+        }
+        let Ok(v) = std::fs::read_dir(&d) else { continue };
+        let (mut dirs, mut files) = (vec![], vec![]);
+        // All of this comes with the list; no file is opened for it.
+        for e in v.flatten() {
+            let Ok(m) = e.metadata() else { continue };
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if m.file_attributes() & NOT != 0 || name.starts_with(['.', '$']) {
+                continue;
+            }
+            if m.is_dir() {
+                if !THEIRS.iter().any(|t| name.eq_ignore_ascii_case(t)) {
+                    dirs.push(e.path());
+                }
+            } else if name == "CACHEDIR.TAG" {
+                // How folders say that all in them can be made again.
+                (dirs, files) = (vec![], vec![]);
+                break;
+            } else if m.last_write_time() >= early {
+                files.push((m.last_write_time(), e.path(), m));
+            }
+        }
+        left.extend(dirs);
+        files.sort_unstable_by_key(|x| std::cmp::Reverse(x.0));
+        files.truncate(EACH);
+        files.iter().map(|(_, p, m)| told(&p.to_string_lossy(), m)).filter(|e| e.modified >= since).for_each(&mut *f);
+    }
+}
+/// Whether it is a disk in this computer, and not one of the network.
+pub fn fixed(root: &str) -> bool {
+    unsafe { GetDriveTypeW(&HSTRING::from(root)) == 3 }
+}
 /// The beginning, the middle and the end: enough to tell most files apart.
 fn taste(e: &Entry) -> Option<u64> {
     use std::hash::Hasher;
@@ -659,6 +706,22 @@ pub fn tree(dir: &str, max: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn what_was_changed_lately_is_found() {
+        let dir = std::env::temp_dir().join(format!("shelly-recent-{}", std::process::id()));
+        for d in ["a/b", "made", ".git", "Node_Modules"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        for f in ["a/b/new.txt", "a/old.txt", "made/CACHEDIR.TAG", "made/x.o", ".git/x", "Node_Modules/x.js"] {
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        let old = std::time::SystemTime::now() - Duration::from_secs(3 * 86_400);
+        File::options().write(true).open(dir.join("a/old.txt")).unwrap().set_modified(old).unwrap();
+        let mut v = vec![];
+        recent(&dir.to_string_lossy(), crate::util::local_now() - 86_400, &|| false, &mut |e| v.push(e.name));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(v, ["new.txt"]);
+    }
     use crate::disk::run;
     use windows::Win32::System::Ole::OleInitialize;
     fn place(name: &str) -> String {

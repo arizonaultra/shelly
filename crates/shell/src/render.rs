@@ -114,10 +114,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
-        "bar-strip" | "bar-full" | "bar-mac" | "bar-mac-low" | "bar-mac-away" => {
+        "bar-strip" | "bar-full" | "bar-mac" | "bar-mac-low" | "bar-mac-away" | "bar-mac-plain" => {
+            st.cfg.bar.backing = name != "bar-mac-plain";
             st.cfg.bar.shape = match name {
                 "bar-full" => Shape::Full,
-                "bar-mac" | "bar-mac-low" | "bar-mac-away" => Shape::Mac,
+                "bar-mac" | "bar-mac-low" | "bar-mac-away" | "bar-mac-plain" => Shape::Mac,
                 _ => Shape::Strip,
             };
             if name == "bar-mac-away" {
@@ -460,6 +461,9 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
         for s in &out.sprites {
             draw_sprite(p, &st.pal, &s.draw, s.r);
         }
+        if let Some((r, cover, _)) = &out.record {
+            smooth_compose::parts::record(p, *r, cover);
+        }
         if let Some((r, c)) = out.wave {
             let step = r.w / smooth_compose::parts::BARS as f32;
             for i in 0..smooth_compose::parts::BARS {
@@ -527,7 +531,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
                 for (i, r) in all.into_iter().filter(|i| !(away && i.0 == Island::Apps)) {
                     let r = r.offset(0.0, h - ctx.h);
                     let what = What::Island(i);
-                    if slab.is_none_or(|s| r.h > s.0.h) {
+                    if slab.is_none_or(|s| r.h > s.0.h) && (st.cfg.bar.backing || i != Island::Apps) {
                         glass(p, st, r, views::radius(&what, r.h));
                     }
                     view(p, st, ctx, &what, r);

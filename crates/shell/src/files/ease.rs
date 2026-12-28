@@ -6,6 +6,7 @@ use super::Hit;
 const GLOW: f32 = 0.11;
 const SETTLE: f32 = 0.14;
 const SLIDE: f32 = 0.16;
+const LIGHT: f32 = 0.18;
 
 fn out(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
@@ -19,6 +20,8 @@ pub struct Ease {
     fresh: [f32; 2],
     /// How far a part of the window has come: the tree, the second list, the preview.
     slides: [Option<f32>; 3],
+    /// Pictures that have just come, and how much of them is there.
+    born: Vec<(String, f32)>,
 }
 
 impl Ease {
@@ -60,11 +63,21 @@ impl Ease {
     pub fn sliding(&self) -> bool {
         self.slides.iter().any(|s| s.is_some())
     }
+    pub fn born(&mut self, picture: &str) {
+        self.born.push((picture.into(), 0.0));
+    }
+    pub fn seen(&self, picture: &str) -> f32 {
+        self.born.iter().find(|b| b.0 == picture).map_or(1.0, |b| out(b.1))
+    }
+    /// Whether one of them is in the preview.
+    pub fn lights(&self) -> bool {
+        self.born.iter().any(|b| b.0.starts_with("v:"))
+    }
     pub fn glowing(&self) -> bool {
         !self.glows.is_empty()
     }
     pub fn moving(&self) -> bool {
-        self.glowing() || self.sliding() || self.fresh.iter().any(|f| *f > 0.0)
+        self.glowing() || self.sliding() || !self.born.is_empty() || self.fresh.iter().any(|f| *f > 0.0)
     }
     pub fn step(&mut self, dt: f32, hover: Option<&Hit>) {
         self.glows.retain_mut(|g| {
@@ -77,6 +90,10 @@ impl Ease {
             }
         });
         self.fresh.iter_mut().for_each(|f| *f = (*f - dt / SETTLE).max(0.0));
+        self.born.retain_mut(|b| {
+            b.1 += dt / LIGHT;
+            b.1 < 1.0
+        });
         for s in &mut self.slides {
             *s = s.map(|t| t + dt / SLIDE).filter(|t| *t < 1.0);
         }
@@ -94,6 +111,8 @@ mod tests {
         e.hover(Some(&a), Some(&b));
         e.slide(0);
         e.settle(1);
+        e.born("v:1");
+        assert!(e.lights() && e.seen("v:1") == 0.0 && e.seen("v:2") == 1.0);
         e.hover(Some(&a), Some(&b));
         e.step(0.05, Some(&b));
         assert!(e.glow(&b, true) < 1.0 && e.glow(&a, false) > 0.0);

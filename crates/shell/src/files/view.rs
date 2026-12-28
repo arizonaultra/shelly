@@ -539,6 +539,11 @@ fn top(i: &mut Ink, w: f32) {
             x += i.button(x, y, h, g, if wide { word } else { "" }, c, able);
         }
     }
+    for (g, c, able) in [('\u{E821}', Cmd::Project, !tab.path.is_empty() && tab.found.is_none()), ('\u{E823}', Cmd::Recent, true)] {
+        if x + 32.0 < right {
+            x += i.button(x, y, h, g, "", c, able);
+        }
+    }
     if m.saved.dual && x + 74.0 < right {
         x += 7.0;
         x += i.button(x, y, h, '\u{F413}', "", Cmd::CopyTo, any && real);
@@ -990,9 +995,10 @@ fn pane(i: &mut Ink, n: usize, w: f32, h: f32) {
             }
             let shot = (!row.e.folder).then(|| m.picture(format!("t:{}:{}", row.e.modified, row.e.path), &row.e.path)).flatten();
             let scrub = m.scrub.as_ref().filter(|s| s.path == row.e.path);
+            let there = if scrub.is_some() { faded } else { faded * m.ease.seen(&format!("t:{}:{}", row.e.modified, row.e.path)) };
             match scrub.and_then(|s| s.shot().cloned()).or(shot) {
                 // Small ones are signs, not pictures; they are not blown up.
-                Some(s) => i.p.image_fit(&s, if s.w.max(s.h) < 200 { pic.center(48.0, 48.0) } else { pic }, faded),
+                Some(s) => i.p.image_fit(&s, if s.w.max(s.h) < 200 { pic.center(48.0, 48.0) } else { pic }, there),
                 None if row.e.folder => i.icon(&row.e, pic.center(62.0, 62.0), faded),
                 None => i.icon(&row.e, pic.center(40.0, 40.0), faded * 0.6),
             }
@@ -1000,6 +1006,11 @@ fn pane(i: &mut Ink, n: usize, w: f32, h: f32) {
                 let bar = rect(pic.x, pic.bottom() - 3.0, pic.w, 3.0);
                 i.p.fill(bar, 1.5, Color::BLACK.alpha(0.5));
                 i.p.fill(rect(bar.x, bar.y, bar.w * (s.k + 1) as f32 / FRAMES as f32, bar.h), 1.5, i.mark());
+            }
+            if m.notes.of(&row.e.path).is_some() {
+                let c = rect(a.right() - 26.0, a.y + 6.0, 20.0, 20.0);
+                i.p.fill(c, 10.0, i.mark());
+                i.p.icon(NOTE, c, 10.0, pal.on_accent);
             }
             if let Some(d) = differs {
                 differ(i, rect(a.x + 4.0, a.y + 4.0, 16.0, 16.0), d);
@@ -1029,8 +1040,15 @@ fn pane(i: &mut Ink, n: usize, w: f32, h: f32) {
         } else {
             i.hits(&row.e.name, nr, FONT * z, &m.hits(n, &row.e.name), false);
             i.text(&row.e.name, nr, col);
-            if tab.found.is_some() {
-                let used = i.p.measure(&row.e.name, FONT * z, 400) + 14.0;
+            let note = m.notes.of(&row.e.path);
+            let mut used = if tab.found.is_some() || note.is_some() { i.p.measure(&row.e.name, FONT * z, 400) + 14.0 } else { 0.0 };
+            if let Some(s) = note.filter(|_| used + 30.0 < nr.w) {
+                i.p.icon(NOTE, rect(nr.x + used, nr.y, 14.0, nr.h), 11.0, i.mark());
+                used += 19.0;
+                i.small(s, rect(nr.x + used, nr.y, nr.w - used, nr.h), pal.dim, Align::Left);
+                used += i.p.measure(s, 12.0, 400) + 14.0;
+            }
+            if tab.found.is_some() && used < nr.w {
                 // Where it is, from the folder that was searched.
                 let dir = smooth_core::files::parent(&row.e.path);
                 let dir = dir.get(tab.path.len()..).unwrap_or("").trim_start_matches('\\');
@@ -1159,14 +1177,21 @@ fn preview(i: &mut Ink, w: f32, h: f32) {
         i.icon(&e, s.center(110.0, 110.0), 1.0);
     } else {
         i.p.fill(s, 8.0, pal.well);
-        match m.picture(format!("v:{}:{}", e.modified, e.path), &e.path) {
-            Some(b) if b.w.max(b.h) < 280 => i.p.image_fit(&b, s.center(b.w.min(128) as f32, b.h.min(128) as f32), 1.0),
-            Some(b) => i.p.image_fit(&b, s.inset(4.0, 4.0), 1.0),
+        let still = m.picture(format!("v:{}:{}", e.modified, e.path), &e.path);
+        let scrub = m.scrub.as_ref().filter(|x| x.path == e.path && m.play.is_none());
+        let there = if scrub.is_some() { 1.0 } else { m.ease.seen(&format!("v:{}:{}", e.modified, e.path)) };
+        match scrub.and_then(|x| x.shot().cloned()).or(still) {
+            Some(b) if scrub.is_none() && b.w.max(b.h) < 280 => i.p.image_fit(&b, s.center(b.w.min(128) as f32, b.h.min(128) as f32), there),
+            Some(b) => i.p.image_fit(&b, s.inset(4.0, 4.0), there),
             None => i.icon(&e, s.center(64.0, 64.0), 0.7),
         }
         if media {
             i.spots.push((s, Hit::Play));
-            if m.play.is_none_or(|x| !x.2) {
+            if let Some(x) = scrub.filter(|x| x.shots.values().any(|b| b.is_some())) {
+                let bar = rect(s.x + 8.0, s.bottom() - 9.0, s.w - 16.0, 3.0);
+                i.p.fill(bar, 1.5, Color::BLACK.alpha(0.5));
+                i.p.fill(rect(bar.x, bar.y, bar.w * (x.k + 1) as f32 / FRAMES as f32, bar.h), 1.5, i.mark());
+            } else if m.play.is_none_or(|x| !x.2) {
                 let c = s.center(54.0, 54.0);
                 i.p.fill(c, 27.0, Color::BLACK.alpha(if m.hover == Some(Hit::Play) { 0.72 } else { 0.5 }));
                 i.p.icon('\u{E768}', c.offset(1.5, 0.0), 20.0, Color::WHITE);
@@ -1192,6 +1217,17 @@ fn preview(i: &mut Ink, w: f32, h: f32) {
     i.p.text(&e.name, nr, TextStyle { size: 14.0, weight: 600, align: Align::Left, color: pal.text, wrap: true });
     i.p.unclip();
     y += nh + 4.0;
+    if let Some(s) = m.notes.of(&e.path) {
+        let lh = i.p.height(s, 12.5, 400, w - 66.0).min(68.0);
+        let c = rect(14.0, y + 2.0, w - 28.0, lh + 14.0);
+        i.p.fill(c, 8.0, i.mark().alpha(0.16));
+        i.p.icon(NOTE, rect(c.x + 8.0, c.y + 7.0, 14.0, 16.0), 11.0, i.mark());
+        let r = rect(c.x + 28.0, c.y + 7.0, c.w - 38.0, lh);
+        i.p.clip(r);
+        i.p.text(s, r, TextStyle { size: 12.5, weight: 400, align: Align::Left, color: pal.text, wrap: true });
+        i.p.unclip();
+        y = c.bottom() + 8.0;
+    }
     let mut lines = vec![];
     if let Some(x) = info {
         if !x.kind.is_empty() {
@@ -1217,6 +1253,7 @@ fn preview(i: &mut Ink, w: f32, h: f32) {
     }
 }
 
+const NOTE: char = '\u{E70B}';
 /// How much of a drive is taken.
 fn full(i: &Ink, d: &Drive, bar: Rect) {
     let part = (1.0 - d.free as f32 / d.total as f32).clamp(0.0, 1.0);
@@ -1263,6 +1300,7 @@ fn over(i: &mut Ink, w: f32, h: f32) {
         Dialog::Search { .. } => (640.0, 310.0),
         Dialog::Convert { .. } => (520.0, 270.0),
         Dialog::Pattern | Dialog::SetName => (420.0, 150.0),
+        Dialog::Note { .. } => (520.0, 176.0),
         Dialog::Clash { plan, .. } => panels::clash_size(plan.clashes.len()),
         Dialog::Jump { found, .. } => (620.0, 116.0 + found.len().clamp(1, panels::PLACES) as f32 * 32.0),
         Dialog::Project { .. } => (520.0, 420.0),
@@ -1285,6 +1323,10 @@ fn over(i: &mut Ink, w: f32, h: f32) {
         Dialog::SetName => t("Save the tabs as a set", "Сохранить вкладки как набор").into(),
         Dialog::Clash { plan, .. } => format!("{}: {}", t("Such names are there already", "Такие имена там уже есть"), plan.clashes.len()),
         Dialog::Jump { .. } => Cmd::Jump.name().into(),
+        Dialog::Note { paths } => match paths.as_slice() {
+            [one] => format!("{}: {}", t("Note", "Заметка"), smooth_core::files::name_of(one)),
+            v => format!("{}: {}", t("Note for files", "Заметка к файлам"), v.len()),
+        },
         Dialog::Project { .. } => t("New project", "Новый проект").into(),
     };
     i.p.text(&head, r.cut_top(28.0), st(17.0, 600, pal.text, Align::Left));
@@ -1307,6 +1349,12 @@ fn over(i: &mut Ink, w: f32, h: f32) {
         Dialog::SetName => {
             let f = r.cut_top(32.0);
             i.field(f, &Field::SetName, "", t("Name", "Имя"));
+        }
+        Dialog::Note { .. } => {
+            let f = r.cut_top(32.0);
+            i.field(f, &Field::Note, "", t("final, sent to the client", "финал, отправлено клиенту"));
+            r.cut_top(4.0);
+            i.small(t("Seen in the list and under the pointer. Empty takes it away", "Видна в списке и при наведении. Пустая убирает заметку"), r.cut_top(20.0), pal.dim, Align::Left);
         }
         Dialog::Clash { plan, answers, first } => panels::clash(i, &mut r, plan, answers, *first),
         Dialog::Jump { found, at } => return panels::jump(i, &mut r, found, *at),

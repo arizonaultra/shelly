@@ -25,6 +25,7 @@ use smooth_core::usage::{self, Turn};
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
+use smooth_platform::chime::Chime;
 use smooth_platform::{audio, keys, knob, media, net, notify, power, taskbar, tray, util, wins};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -887,6 +888,7 @@ impl App {
     }
     /// Another window came to the front.
     fn activated(&mut self) {
+        self.edge();
         let h = wins::root_owner(wins::foreground());
         if self.screens.iter().any(|s| s.input == h) || h == 0 {
             return;
@@ -1242,6 +1244,7 @@ impl App {
             let _ = s.restyle(&self.st, self.motion, solid, wall);
         }
         self.dirty = topic::ALL;
+        self.edge();
     }
     pub fn wallpaper(&self) {
         let v = if self.wallpaper_glass() { self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect() } else { vec![] };
@@ -1330,13 +1333,15 @@ impl App {
             crate::install::folders(g.files_key);
         }
         keys::LAYOUTS.store(on && g.layout_keys, Relaxed);
+        keys::ABOVE.store(on && g.top_key, Relaxed);
+        keys::TILES.store(on && g.tile_keys, Relaxed);
         self.to.renders.set(&self.st.cfg.alerts.renders);
         let t = &self.st.cfg.tools;
         crate::zones::set(on && t.zones && !self.game, &t.ways);
         if on {
             crate::zones::windows_bar(t.zones);
         }
-        if on && !self.game && (g.win_key || g.alt_tab || g.media_keys || g.player_key || g.files_key || g.layout_keys || clips) {
+        if on && !self.game && (g.win_key || g.alt_tab || g.media_keys || g.player_key || g.files_key || g.layout_keys || g.top_key || clips) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
@@ -1649,9 +1654,51 @@ impl App {
         if self.quiet() {
             return;
         }
+        self.chime(Chime::Done);
         self.notice(g::CHECK, title, &format!("{body} → {}", smooth_core::files::name_of(&smooth_core::files::parent(&path))));
         if let Some(t) = &mut self.st.toast {
             t.to = To::File(path);
+        }
+    }
+    pub fn chime(&self, c: Chime) {
+        if self.st.cfg.alerts.sounds && !self.run.trial && !self.game {
+            smooth_platform::chime::play(c);
+        }
+    }
+    /// The window in front wears the accent colour.
+    fn edge(&self) {
+        use smooth_platform::edge;
+        if self.run.trial {
+            return;
+        }
+        if !self.st.cfg.look.edge || self.game {
+            return edge::off();
+        }
+        let h = wins::foreground();
+        if h != 0 && !self.screens.iter().any(|s| s.input == h) {
+            let c = self.st.pal.accent;
+            edge::front(h, [c.r, c.g, c.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8));
+        }
+    }
+    /// The window that a key is about; not one of ours without a title.
+    fn meant(&self) -> Option<isize> {
+        wins::in_front().filter(|h| !self.screens.iter().any(|s| s.input == *h))
+    }
+    pub fn above(&mut self) {
+        let Some(h) = self.meant() else { return };
+        let title = wins::title(h);
+        match wins::above(h) {
+            Some(true) => self.notice(g::PIN, tr("On top of other windows"), &title),
+            Some(false) => self.notice(g::UNPIN, tr("No longer on top"), &title),
+            None => self.notice(g::PIN, tr("Windows does not allow it for this window"), &title),
+        }
+    }
+    pub fn thinner(&mut self) {
+        let Some(h) = self.meant() else { return };
+        let title = wins::title(h);
+        match wins::thinner(h) {
+            Some(n) => self.notice(g::EYE, &tr("Window: {} % solid").replace("{}", &n.to_string()), &title),
+            None => self.notice(g::EYE, tr("Windows does not allow it for this window"), &title),
         }
     }
     /// Something of our own with a sign that says what it is about.
@@ -2185,8 +2232,12 @@ impl App {
 
     fn timer_done(&mut self) {
         let Some(t) = self.st.timer.take() else { return };
-        unsafe {
-            let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK);
+        if self.st.cfg.alerts.sounds {
+            self.chime(Chime::Timer);
+        } else {
+            unsafe {
+                let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK);
+            }
         }
         let len = smooth_core::date::exact(t.total);
         self.notice(g::TIMER, if t.focus { tr("Focus is over") } else { tr("Time is up") }, &len);
@@ -2226,7 +2277,7 @@ impl App {
         }
         let g = |c: &Config| {
             let g = &c.general;
-            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, g.player_key, g.layout_keys, c.bar.reserve_space, c.bar.hide)
+            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, g.player_key, (g.layout_keys, g.top_key), c.bar.reserve_space, c.bar.hide)
         };
         if g(&was) != g(&now) {
             self.take_over();
@@ -2234,6 +2285,9 @@ impl App {
         }
         if !now.alerts.shots || !now.feeds.clipboard {
             self.drop_shot();
+        }
+        if was.look.edge != now.look.edge {
+            self.edge();
         }
         if was.alerts.renders != now.alerts.renders {
             self.to.renders.set(&now.alerts.renders);
@@ -2309,6 +2363,8 @@ impl App {
         audio::stop_listening();
         crate::rest::close();
         if !self.run.trial {
+            smooth_platform::edge::off();
+            wins::all_solid();
             crate::zones::windows_bar(false);
         }
         if let Some(r) = self.st.recording.take() {

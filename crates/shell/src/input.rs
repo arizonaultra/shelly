@@ -1172,6 +1172,30 @@ impl App {
             Key::Clips => toggle(self, What::Clips),
             Key::Player => toggle(self, What::Player),
             Key::Files => crate::files::summon(),
+            Key::Above => self.above(),
+            Key::Thinner => self.thinner(),
+            Key::Tile(c) => {
+                use crate::views::quick::by_letter;
+                let Some((act, ..)) = by_letter(&self.st, self.st.pal.dark, c) else { return };
+                if let Act::Open(w) = act {
+                    return toggle(self, w);
+                }
+                // Staying awake speaks for itself.
+                let speaks = matches!(act, Act::Awake);
+                self.act(act, self.keyboard());
+                let seen = matches!(self.panel(), Some(What::Quick(_)));
+                if let Some((_, sign, name, Some(on))) = by_letter(&self.st, self.st.pal.dark, c).filter(|_| !seen && !speaks) {
+                    // This one is named after what it is now.
+                    let now = if c == 'D' {
+                        ""
+                    } else if on {
+                        tr("On")
+                    } else {
+                        tr("Off")
+                    };
+                    self.notice(sign, name, now);
+                }
+            }
             Key::Layout(n, true) => self.keep_layout(n),
             Key::Layout(n, false) => self.bring_layout(n),
             Key::Quick => toggle(self, What::Quick(Quick::Main)),

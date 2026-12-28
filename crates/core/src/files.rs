@@ -284,17 +284,68 @@ impl Labels {
     }
     /// Files have other paths now: from, to. What is in a folder goes along. Says whether that changed anything.
     pub fn moved(&mut self, v: &[(String, String)]) -> bool {
-        let mut new = vec![];
-        self.0.retain(|p, id| {
-            let Some((from, to)) = v.iter().find(|x| within(p, &x.0)) else { return true };
-            let rest = p.get(from.to_lowercase().len()..).unwrap_or("");
-            new.push((format!("{}{rest}", to.to_lowercase()), *id));
-            false
-        });
-        let any = !new.is_empty();
-        self.0.extend(new);
-        any
+        follow(&mut self.0, v)
     }
+}
+fn follow<T: Clone>(map: &mut std::collections::BTreeMap<String, T>, v: &[(String, String)]) -> bool {
+    let mut new = vec![];
+    map.retain(|p, x| {
+        let Some((from, to)) = v.iter().find(|x| within(p, &x.0)) else { return true };
+        let rest = p.get(from.to_lowercase().len()..).unwrap_or("");
+        new.push((format!("{}{rest}", to.to_lowercase()), x.clone()));
+        false
+    });
+    let any = !new.is_empty();
+    map.extend(new);
+    any
+}
+/// A few words people keep with files, by their paths.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Notes(std::collections::BTreeMap<String, String>);
+impl Notes {
+    pub fn of(&self, p: &str) -> Option<&str> {
+        if self.0.is_empty() {
+            return None;
+        }
+        self.0.get(&p.to_lowercase()).map(|s| s.as_str())
+    }
+    /// Nothing but spaces takes the note away.
+    pub fn set(&mut self, p: &str, s: &str) {
+        let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+        if s.is_empty() {
+            self.0.remove(&p.to_lowercase());
+        } else {
+            self.0.insert(p.to_lowercase(), s);
+        }
+    }
+    pub fn moved(&mut self, v: &[(String, String)]) -> bool {
+        follow(&mut self.0, v)
+    }
+}
+
+/// How the name of the next project begins, where at least two are numbered already: after `AB-011-ONE`
+/// and `AB-012-TWO` comes `AB-013-`. Where there are several such rows, the longest counts.
+pub fn next_number<'a>(names: impl Iterator<Item = &'a str>) -> Option<String> {
+    // By what stands before the number: how many there are, the highest, how it is written, what follows.
+    let mut rows: std::collections::BTreeMap<String, (usize, u64, usize, &str, &str)> = Default::default();
+    for n in names {
+        let Some(at) = n.find(|c: char| c.is_ascii_digit()) else { continue };
+        let len = n[at..].bytes().take_while(|b| b.is_ascii_digit()).count();
+        if at == 0 || !(2..=5).contains(&len) {
+            continue;
+        }
+        let Ok(k) = n[at..at + len].parse() else { continue };
+        let rest = &n[at + len..];
+        let after = if rest.starts_with(['-', '_', ' ']) { &rest[..1] } else { "" };
+        let r = rows.entry(n[..at].to_lowercase()).or_insert((0, 0, len, &n[..at], after));
+        r.0 += 1;
+        if k >= r.1 {
+            (r.1, r.2, r.3, r.4) = (k, len, &n[..at], after);
+        }
+    }
+    let (_, k, len, before, after) = rows.into_values().filter(|r| r.0 > 1).max_by_key(|r| r.0)?;
+    Some(format!("{before}{:0len$}{after}", k + 1))
 }
 
 /// Folders for a few typed letters. Those whose own name begins so come first, then those that have
@@ -604,6 +655,8 @@ pub struct Saved {
     /// Compare every copy with its original.
     pub verify: bool,
     pub templates: Vec<Template>,
+    /// What is looked at fills the screen.
+    pub look_full: bool,
     /// How folders are shown, by their paths in small letters, the last changed one at the end.
     pub shapes: Vec<(String, Shape)>,
     /// How all the others are.
@@ -645,6 +698,7 @@ impl Default for Saved {
             films: true,
             versions: true,
             verify: false,
+            look_full: true,
             templates: vec![Template { name: "Video".into(), folders: ["SOURCE", "RENDER", "PROJECT"].map(String::from).into() }],
             shapes: vec![],
             usual: Shape::default(),
@@ -665,6 +719,25 @@ impl Default for Saved {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_next_project_has_the_next_number() {
+        let n = |v: &[&str]| next_number(v.iter().copied());
+        assert_eq!(n(&["AB-011-ONE", "AB-012-TWO", "AB-009-OLD", "notes"]).as_deref(), Some("AB-013-"));
+        assert_eq!(n(&["Clip 98", "clip 99"]).as_deref(), Some("clip 100"));
+        assert_eq!(n(&["A_01_x", "B-1", "B-2", "2026-01", "Фильм_07", "фильм_08_б"]).as_deref(), Some("фильм_09_"));
+        assert_eq!(n(&["A-01"]), None);
+        assert_eq!(n(&[]), None);
+    }
+    #[test]
+    fn notes_go_with_their_files() {
+        let mut n = Notes::default();
+        n.set(r"C:\A\film.mov", "  sent to\n the client ");
+        assert_eq!(n.of(r"c:\a\FILM.mov"), Some("sent to the client"));
+        assert!(n.moved(&[(r"C:\A".into(), r"D:\B".into())]));
+        assert_eq!((n.of(r"C:\A\film.mov"), n.of(r"D:\B\film.mov")), (None, Some("sent to the client")));
+        n.set(r"D:\B\film.mov", " ");
+        assert_eq!(n, Notes::default());
+    }
     fn e(path: &str, folder: bool, size: u64) -> Rc<Entry> {
         Rc::new(Entry { name: name_of(path).into(), path: path.into(), folder, size, ..Default::default() })
     }

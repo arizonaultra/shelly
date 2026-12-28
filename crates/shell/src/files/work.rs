@@ -60,6 +60,8 @@ pub enum Msg {
 }
 /// More files than this are not shown in one list.
 pub const MOST: usize = 50_000;
+/// So many files changed lately are enough.
+const RECENT: usize = 500;
 
 #[derive(Clone)]
 pub struct Link {
@@ -307,6 +309,37 @@ impl Works {
                 link.send(Msg::Found(me, v, true));
             }
         });
+        me
+    }
+    /// What was changed on these disks since then, each disk on a thread of its own.
+    pub fn recent(&self, roots: Vec<String>, since: i64) -> u64 {
+        let me = self.search.fetch_add(1, Relaxed) + 1;
+        let left = Arc::new(AtomicU64::new(roots.len() as u64));
+        if roots.is_empty() {
+            self.link.send(Msg::Found(me, vec![], true));
+        }
+        for root in roots {
+            let (link, now, left) = (self.link.clone(), self.search.clone(), left.clone());
+            thread("recent", move || {
+                let mut found = vec![];
+                // A disk full of what programs write does not push out what is on the others.
+                let newest = |v: &mut Vec<Entry>| {
+                    v.sort_by_key(|e| std::cmp::Reverse(e.modified));
+                    v.truncate(RECENT);
+                };
+                bulk::recent(&root, since, &|| now.load(Relaxed) != me, &mut |e| {
+                    found.push(e);
+                    if found.len() > RECENT * 8 {
+                        newest(&mut found);
+                    }
+                });
+                newest(&mut found);
+                let last = left.fetch_sub(1, Relaxed) == 1;
+                if now.load(Relaxed) == me {
+                    link.send(Msg::Found(me, found, last));
+                }
+            });
+        }
         me
     }
     pub fn template(&self, dir: String) {

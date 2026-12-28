@@ -304,6 +304,7 @@ fn media(ui: &mut Ui, card: Rect, r: Rect) {
         ui.out.wave = Some((rect(a.x + 14.0, r.y + 8.0, a.w - 14.0, r.h - 16.0), tint.alpha(0.17)));
     }
     match &st.cover {
+        Some(k) if st.cfg.look.vinyl && st.look.animations => ui.out.record = Some((cover, k.1.clone(), t.playing)),
         Some(k) => ui.p.image(&k.1, cover, 13.0, 1.0),
         None => {
             ui.p.fill(cover, 13.0, c.track);

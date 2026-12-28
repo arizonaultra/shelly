@@ -8,7 +8,7 @@ use super::work::{Link, Msg, Player, Works};
 use super::*;
 use smooth_compose::glass::{fade, ui_color};
 use smooth_compose::{Gfx, Layer};
-use smooth_core::config::{Config, Theme};
+use smooth_core::config::{Config, MotionSpeed, Theme};
 use smooth_platform::disk::{Line, Picked};
 use smooth_platform::util::{self, hwnd, id};
 use std::sync::mpsc::Receiver;
@@ -44,12 +44,18 @@ const PATIENCE: u32 = 150;
 
 /// Things that make Windows run a loop of its own, so they wait until the window's data is free.
 enum Later {
-    Menu { at: (i32, i32), lines: Vec<(Line, Act)>, paths: Vec<String> },
+    Menu {
+        at: (i32, i32),
+        lines: Vec<(Line, Act)>,
+        paths: Vec<String>,
+    },
     Drag(Vec<String>),
     Open(String),
     Properties(Vec<String>),
     Close,
     Show(SHOW_WINDOW_CMD),
+    /// Over the whole screen, or back to its place.
+    Cover(bool),
 }
 #[derive(Clone)]
 enum Act {
@@ -152,6 +158,8 @@ struct App {
     sync_next: bool,
     /// Whether the tree, the second list and the preview were there the last time.
     parts: [bool; 3],
+    /// How fast everything moves.
+    pace: f32,
     /// What each of the lists showed: the tab, its folder, and whether that is a search.
     lay: [(usize, String, bool); 2],
     /// Since when a list waits for the folder it went to.
@@ -214,9 +222,41 @@ fn run_later(l: Later) {
         Later::Close => unsafe {
             let _ = PostMessageW(Some(hwnd(win)), WM_CLOSE, WPARAM(0), LPARAM(0));
         },
+        Later::Cover(on) => cover(hwnd(win), on),
         Later::Show(c) => unsafe {
             let _ = ShowWindow(hwnd(win), c);
         },
+    }
+}
+
+thread_local!(static PLACE: std::cell::Cell<Option<WINDOWPLACEMENT>> = const { std::cell::Cell::new(None) });
+fn covers() -> bool {
+    PLACE.get().is_some()
+}
+/// Without a frame, on top of everything, and as big as the screen; and all of that taken back.
+fn cover(h: HWND, on: bool) {
+    // A window for tests does not come between anybody and the screen.
+    if on == covers() || on && std::env::var("SMOOTH_TEST").is_ok_and(|v| v != "cover") {
+        return;
+    }
+    unsafe {
+        let style = GetWindowLongPtrW(h, GWL_STYLE);
+        let frame = WS_OVERLAPPEDWINDOW.0 as isize;
+        if on {
+            let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            let at = util::monitor_of(id(h));
+            let Some(m) = util::monitors().into_iter().find(|m| m.id == at) else { return };
+            if GetWindowPlacement(h, &mut p).is_err() {
+                return;
+            }
+            PLACE.set(Some(p));
+            SetWindowLongPtrW(h, GWL_STYLE, style & !frame);
+            let _ = SetWindowPos(h, Some(HWND_TOPMOST), m.x, m.y, m.w, m.h, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        } else if let Some(p) = PLACE.take() {
+            SetWindowLongPtrW(h, GWL_STYLE, style | frame);
+            let _ = SetWindowPlacement(h, &p);
+            let _ = SetWindowPos(h, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        }
     }
 }
 
@@ -230,6 +270,14 @@ fn write(saved: &Saved) {
     if let Ok(s) = serde_json::to_string_pretty(saved) {
         let _ = std::fs::create_dir_all(util::data_dir());
         let _ = smooth_core::store::write_atomic(&store(), s.as_bytes());
+    }
+}
+/// As fast as the bar moves.
+fn pace() -> f32 {
+    match Config::load(&util::data_dir().join("config.toml")).look.speed {
+        MotionSpeed::Relaxed => 0.72,
+        MotionSpeed::Normal => 1.0,
+        MotionSpeed::Snappy => 1.4,
     }
 }
 /// The same colours as the bar.
@@ -362,6 +410,7 @@ impl App {
         if busy {
             // The first frame after a rest is not late, however long ago the last one was.
             let dt = if self.rolling { self.stepped.elapsed().as_secs_f32().min(0.05) } else { 1.0 / 60.0 };
+            let dt = dt * self.pace;
             self.m.folds.iter_mut().for_each(|f| f.step(dt));
             let k = 1.0 - (-dt * 20.0).exp();
             let step = |s: &mut Scroll| {
@@ -380,6 +429,9 @@ impl App {
                 self.all();
             } else if self.scrolling() || !self.m.ease.glowing() {
                 [Part::Tree, Part::Pane(0), Part::Pane(1)].into_iter().for_each(|p| self.touch(p));
+            }
+            if self.m.ease.lights() {
+                self.touch(Part::View);
             }
             for (i, v) in self.spots.iter().enumerate() {
                 self.dirty[i] |= v.iter().any(|s| self.m.ease.has(&s.1));
@@ -499,6 +551,7 @@ impl App {
     }
     fn restyle(&mut self) {
         self.m.still = !util::system_look().animations;
+        self.pace = pace();
         let pal = look();
         let key = format!("{pal:?}");
         if key == self.look {
@@ -915,6 +968,10 @@ impl App {
                 let s = self.m.title(self.m.tab());
                 self.begin(Field::SetName, &s);
             }
+            Some(Dialog::Note { paths }) => {
+                let s = paths.iter().find_map(|p| self.m.notes.of(p)).unwrap_or_default().to_string();
+                self.begin(Field::Note, &s);
+            }
             Some(Dialog::Jump { .. }) => {
                 self.begin(Field::Jump, "");
                 self.edited();
@@ -922,6 +979,10 @@ impl App {
             Some(Dialog::Project { name, .. }) => {
                 let s = name.clone();
                 self.begin(Field::Project, &s);
+                // After a number the rest is typed, instead of everything.
+                if let Some((_, b)) = self.m.edit.as_mut().filter(|_| !s.starts_with(t("New project", "Новый проект"))) {
+                    b.place(s.chars().count(), false);
+                }
                 self.edited();
             }
             Some(Dialog::Folders { dir, .. }) => {
@@ -1009,6 +1070,12 @@ impl App {
                     self.dialog(None);
                     self.op(op);
                 }
+            }
+            Some(Dialog::Note { paths }) => {
+                let v = paths.clone();
+                let s = self.m.edit.as_ref().map(|e| e.1.text.clone()).unwrap_or_default();
+                self.dialog(None);
+                self.note(&v, &s);
             }
             Some(Dialog::SetName) => {
                 let name = self.m.edit.as_ref().map(|e| e.1.text.trim().to_string()).unwrap_or_default();
@@ -1184,6 +1251,7 @@ impl App {
                 self.go(n, &p, true);
             }
             Cmd::Computer => self.go(n, "", true),
+            Cmd::Refresh if self.m.tab().found.as_ref().is_some_and(|f| f.kind == Kind::Recent) => self.recent(),
             Cmd::Refresh => {
                 self.works.drives();
                 for d in self.m.used() {
@@ -1311,11 +1379,21 @@ impl App {
             Cmd::Mark => self.mark_menu(),
             Cmd::Labelled => self.label_menu(),
             Cmd::Jump => self.dialog(Some(Dialog::Jump { found: vec![], at: 0 })),
+            Cmd::Recent => self.recent(),
+            Cmd::Note => {
+                let paths = self.paths();
+                if paths.is_empty() {
+                    return self.say(t("Choose a file first", "Сначала выбери файл"));
+                }
+                self.dialog(Some(Dialog::Note { paths }));
+            }
             Cmd::SaveSet => self.dialog(Some(Dialog::SetName)),
             Cmd::Project if here => {
-                let name = disk::free_name(&dir, t("New project", "Новый проект"), "");
+                let next = self.m.dirs.get(&dir).and_then(|d| files::next_number(d.items.iter().filter(|e| e.folder).map(|e| e.name.as_str())));
+                let name = next.unwrap_or_else(|| disk::free_name(&dir, t("New project", "Новый проект"), ""));
                 self.dialog(Some(Dialog::Project { dir, name, pick: 0, bad: false }));
             }
+            Cmd::Project => self.say(t("Open the folder where the project should be", "Открой папку, в которой создать проект")),
             Cmd::Versions => {
                 self.m.saved.versions ^= true;
                 self.m.rebuild_all();
@@ -1332,6 +1410,7 @@ impl App {
                 let flat = self.m.tab().found.as_ref().is_some_and(|f| f.kind == Kind::Flat);
                 let mut v = vec![
                     line(Cmd::Project),
+                    line(Cmd::Recent),
                     line(Cmd::Jump),
                     line(Cmd::SaveSet),
                     gap(),
@@ -1672,7 +1751,11 @@ impl App {
                         Ok(v) => Dir { items: v.into_iter().map(Rc::new).collect(), error: None },
                         Err(e) => Dir { items: vec![], error: Some(e) },
                     };
+                    let plain = self.m.nothing_new(&p, &d);
                     self.m.dirs.insert(p, d);
+                    if plain && !self.name_next && self.tree_to.is_none() {
+                        continue;
+                    }
                     self.m.rebuild_all();
                     self.tree_there();
                     self.all();
@@ -1706,6 +1789,9 @@ impl App {
                     }
                     // Folders and drives are all over the window.
                     let everywhere = k.starts_with("i:") && !k.starts_with("i:.");
+                    if p.is_some() && !self.m.still && (k.starts_with("t:") || k.starts_with("v:")) {
+                        self.m.ease.born(&k);
+                    }
                     v.insert(k, p.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
                     drop(v);
                     if over {
@@ -2574,7 +2660,7 @@ impl App {
             }
             l.push(gap());
         }
-        l.extend([line(Cmd::Mark), gap()]);
+        l.extend([line(Cmd::Mark), line(Cmd::Note), gap()]);
         if self.m.saved.dual {
             l.extend([line(Cmd::CopyTo), line(Cmd::MoveTo)]);
         }
@@ -3252,6 +3338,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 return LRESULT(0);
             }
             WM_ERASEBKGND => return LRESULT(1),
+            // All of it is ours then.
+            WM_NCCALCSIZE if covers() => return LRESULT(0),
+            WM_NCHITTEST if covers() => return LRESULT(HTCLIENT as isize),
             WM_NCCALCSIZE if w.0 != 0 => {
                 // The sides stay those of Windows, for pulling; the title is ours.
                 let p = &mut *(l.0 as *mut NCCALCSIZE_PARAMS);
@@ -3427,8 +3516,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_ACTIVATE => {
                 with(|a| {
                     a.m.focused = w.0 & 0xffff != WA_INACTIVE as usize;
+                    // Nobody wants it over the program they have gone to.
+                    if !a.m.focused && a.m.cover {
+                        a.look_at(false);
+                    }
                     if a.m.focused {
                         a.restyle();
+                        a.m.notes = more::read_notes();
                         let l = more::read_labels();
                         if l != a.m.labels {
                             a.m.labels = l;
@@ -3487,6 +3581,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 return LRESULT(0);
             }
             WM_CLOSE => {
+                // It is kept where it was before.
+                cover(h, false);
                 let busy = with(|a| {
                     a.keep_place();
                     a.save();
@@ -3641,12 +3737,14 @@ pub fn run(path: &str) -> Result<()> {
             known,
             sync_next: false,
             parts,
+            pace: pace(),
             lay: Default::default(),
             waits: [None; 2],
             above: false,
             second: None,
         };
         app.m.labels = more::read_labels();
+        app.m.notes = more::read_notes();
         app.m.homes = homes;
         app.restyle();
         app.works.drives();

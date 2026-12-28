@@ -20,6 +20,9 @@ struct Pinned {
     k: f32,
     see: u8,
     round: f32,
+    /// How much of it is there, and where that goes.
+    there: f32,
+    to: f32,
 }
 thread_local!(static ME: RefCell<Option<Pinned>> = const { RefCell::new(None) });
 
@@ -43,7 +46,7 @@ fn show(path: &str) -> Result<()> {
             all.push(l.shrink(l.w / 2, l.h / 2));
         }
         let (w, h) = (all[0].w as f32 * k, all[0].h as f32 * k);
-        ME.set(Some(Pinned { all, k, see: 255, round: 10.0 * m.scale }));
+        ME.set(Some(Pinned { all, k, see: 255, round: 10.0 * m.scale, there: if util::system_look().animations { 0.0 } else { 1.0 }, to: 1.0 }));
         let me = class(w!("ShellyPinned"), Some(proc), IDC_SIZEALL)?;
         let x = m.x + m.w - w as i32 - (32.0 * m.scale) as i32;
         let y = m.y + ((m.h as f32 - h) / 2.0) as i32;
@@ -63,12 +66,39 @@ fn show(path: &str) -> Result<()> {
         )?;
         ME.with_borrow(|p| p.as_ref().map_or(Ok(()), |p| p.paint(win, None)))?;
         let _ = ShowWindow(win, SW_SHOWNOACTIVATE);
+        SetTimer(Some(win), 1, 15, None);
         run_messages();
         Ok(())
     }
 }
 
+/// It goes out before it closes.
+fn leave(h: HWND) {
+    ME.with_borrow_mut(|p| p.as_mut().map(|p| p.to = 0.0));
+    unsafe { SetTimer(Some(h), 1, if util::system_look().animations { 15 } else { 1 }, None) };
+}
+/// One step of coming or going.
+fn step(h: HWND) {
+    let gone = ME.with_borrow_mut(|p| {
+        let p = p.as_mut()?;
+        p.there = if p.to > p.there { (p.there + 0.11).min(1.0) } else { (p.there - 0.16).max(0.0) };
+        unsafe {
+            let _ = UpdateLayeredWindow(h, None, None, None, None, None, COLORREF(0), Some(&p.blend()), ULW_ALPHA);
+            if p.there == p.to {
+                let _ = KillTimer(Some(h), 1);
+            }
+        }
+        Some(p.to == 0.0 && p.there == 0.0)
+    });
+    if gone == Some(true) {
+        let _ = unsafe { DestroyWindow(h) };
+    }
+}
+
 impl Pinned {
+    fn blend(&self) -> BLENDFUNCTION {
+        BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: (self.see as f32 * self.there) as u8, AlphaFormat: AC_SRC_ALPHA as u8 }
+    }
     fn size(&self, k: f32) -> (i32, i32) {
         ((self.all[0].w as f32 * k).round().max(1.0) as i32, (self.all[0].h as f32 * k).round().max(1.0) as i32)
     }
@@ -87,7 +117,7 @@ impl Pinned {
                 c.on.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: edges(r), radiusX: q, radiusY: q }, &brush);
                 c.stroke(r.inset(0.5, 0.5), q, 1.0, Color::WHITE.alpha(0.28))
             })?;
-            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: self.see, AlphaFormat: AC_SRC_ALPHA as u8 };
+            let blend = self.blend();
             let at = at.map(|(x, y)| POINT { x, y });
             UpdateLayeredWindow(win, None, at.as_ref().map(|p| p as *const _), Some(&SIZE { cx: w, cy: h }), Some(c.dc), Some(&POINT::default()), COLORREF(0), Some(&blend), ULW_ALPHA)
         }
@@ -120,9 +150,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         match m {
             // Taken anywhere, it moves.
             WM_NCHITTEST => return LRESULT(HTCAPTION as isize),
-            WM_NCLBUTTONDBLCLK => {
-                let _ = DestroyWindow(h);
-            }
+            WM_TIMER => step(h),
+            WM_NCLBUTTONDBLCLK => leave(h),
             WM_MOUSEWHEEL => {
                 let steps = (w.0 >> 16 & 0xffff) as i16 as f32 / 120.0;
                 if w.0 & 0x8 != 0 {
@@ -134,9 +163,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     resize(h, |k| k * 1.1f32.powf(steps), p);
                 }
             }
-            WM_KEYDOWN if w.0 as u16 == VK_ESCAPE.0 => {
-                let _ = DestroyWindow(h);
-            }
+            WM_KEYDOWN if w.0 as u16 == VK_ESCAPE.0 => leave(h),
             WM_NCRBUTTONUP => {
                 let Ok(menu) = CreatePopupMenu() else { return LRESULT(0) };
                 for (n, t) in [(1, "100 %".to_string()), (2, "75 %".into()), (3, "50 %".into()), (4, "25 %".into()), (0, String::new()), (5, tr("Original size").into()), (6, tr("Close").into())] {
@@ -151,9 +178,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                         None
                     }),
                     5 => resize(h, |_| 1.0, p),
-                    6 => {
-                        let _ = DestroyWindow(h);
-                    }
+                    6 => leave(h),
                     _ => {}
                 }
             }

@@ -2,7 +2,7 @@
 //! started they cost the program nothing. Sizes are physical pixels.
 use crate::gfx::{Gfx, Layer};
 use crate::glass::{fade, go, put, span, ui_color};
-use crate::painter::TextStyle;
+use crate::painter::{Bitmap, Painter, TextStyle};
 use smooth_motion::Spring;
 use smooth_shapes::color::Color;
 use smooth_shapes::{rect, Rect};
@@ -181,6 +181,59 @@ impl Wave {
             self.props.StartAnimation(n, &a)?;
         }
         Ok(())
+    }
+}
+
+/// A cover as the label of a record.
+pub fn record(p: &mut Painter, r: Rect, cover: &Bitmap) {
+    let q = r.w.min(r.h) / 2.0 - 1.0;
+    let (x, y) = (r.cx(), r.cy());
+    p.circle(x, y, q, Color::BLACK.alpha(0.88));
+    let label = q * 0.76;
+    for k in 1..5 {
+        let g = label + (q - label) * k as f32 / 5.0;
+        p.stroke(rect(x - g, y - g, 2.0 * g, 2.0 * g), g, 0.6, Color::WHITE.alpha(0.13));
+    }
+    p.image(cover, rect(x - label, y - label, 2.0 * label, 2.0 * label), label, 1.0);
+    p.circle(x, y, q * 0.13, Color::BLACK.alpha(0.88));
+    p.circle(x, y, q * 0.05, Color::WHITE.alpha(0.55));
+}
+/// It turns while the music plays, and runs out when that stops.
+pub struct Record {
+    layer: Layer,
+    on: Cell<bool>,
+}
+impl Record {
+    pub fn new(gfx: &Rc<Gfx>, r: Rect, scale: f32, cover: &Bitmap) -> Result<Record> {
+        let layer = gfx.layer()?;
+        layer.paint(r.w / scale, r.h / scale, scale, |p| record(p, p.area(), cover))?;
+        layer.visual.SetOffset(v3(r.x, r.y))?;
+        layer.visual.SetCenterPoint(v3(r.w / 2.0, r.h / 2.0))?;
+        Ok(Record { layer, on: Cell::new(false) })
+    }
+    pub fn visual(&self) -> &SpriteVisual {
+        &self.layer.visual
+    }
+    pub fn stale(&self) -> bool {
+        self.layer.stale()
+    }
+    pub fn turn(&self, on: bool) -> Result<()> {
+        if self.on.replace(on) == on {
+            return Ok(());
+        }
+        let c = self.layer.visual.Compositor()?;
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        if on {
+            a.InsertExpressionKeyFrameWithEasingFunction(1.0, h!("this.StartingValue + 360"), &c.CreateLinearEasingFunction()?)?;
+            a.SetDuration(span(Duration::from_secs(7)))?;
+            a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+        } else {
+            // It sets out as fast as it was turning.
+            let slow = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.33, Y: 1.0 }, Vector2 { X: 0.68, Y: 1.0 })?;
+            a.InsertExpressionKeyFrameWithEasingFunction(1.0, h!("this.StartingValue + 24"), &slow)?;
+            a.SetDuration(span(Duration::from_millis(1400)))?;
+        }
+        self.layer.visual.StartAnimation(h!("RotationAngleInDegrees"), &a)
     }
 }
 

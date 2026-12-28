@@ -360,7 +360,7 @@ impl Glass {
         if self.bare.replace(on) == on {
             return Ok(());
         }
-        let to = if on { 0.0 } else { 1.0 };
+        let to = if on || self.veiled.get() { 0.0 } else { 1.0 };
         for v in [&self.backdrop, &self.tint, &self.shadow] {
             fade(v, None, to, time, Duration::ZERO)?;
         }

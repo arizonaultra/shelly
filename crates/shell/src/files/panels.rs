@@ -218,7 +218,7 @@ pub fn far(i: &mut Ink, w: f32, h: f32) {
 pub fn look(i: &mut Ink, w: f32, h: f32) {
     let m = i.m;
     let pal = m.pal;
-    i.p.fill(rect(0.0, 0.0, w, h), 8.0, Color::BLACK.alpha(0.88));
+    i.p.fill(rect(0.0, 0.0, w, h), if m.cover { 0.0 } else { 8.0 }, Color::BLACK.alpha(if m.cover { 1.0 } else { 0.88 }));
     i.spots.push((rect(0.0, 0.0, w, h), Hit::Leave));
     let Some(e) = m.shown() else { return };
     let info = m.info.as_ref().filter(|x| x.path == e.path);
@@ -274,6 +274,7 @@ pub fn look(i: &mut Ink, w: f32, h: f32) {
     let tab = m.tab();
     if let Some(k) = tab.index(&tab.focus) {
         facts.push(format!("{} {} {}", k + 1, t("of", "из"), tab.rows.len()));
+        facts.push(if m.cover { t("F: in the window", "F: в окне") } else { t("F: full screen", "F: на весь экран") }.into());
     }
     i.small(&facts.join(" · "), foot.cut_top(20.0), white(0.6), Align::Center);
     let close = rect(w - 52.0, 8.0, 40.0, 32.0);
