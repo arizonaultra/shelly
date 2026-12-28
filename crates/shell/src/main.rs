@@ -17,6 +17,7 @@ mod layout;
 mod overlay;
 mod pick;
 mod pinned;
+mod pulse;
 mod render;
 mod rest;
 mod search;

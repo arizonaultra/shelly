@@ -404,6 +404,9 @@ impl App {
     }
 
     pub fn main_loop(&mut self) {
+        if !self.run.trial {
+            crate::pulse::start(self.host);
+        }
         while !self.quit {
             let next = self.settle();
             // The compositor sends what was changed from inside `GetMessageW`. Waiting in any
@@ -1687,7 +1690,7 @@ impl App {
     pub fn above(&mut self) {
         let Some(h) = self.meant() else { return };
         let title = wins::title(h);
-        match wins::above(h) {
+        match util::briefly(move || wins::above(h)) {
             Some(true) => self.notice(g::PIN, tr("On top of other windows"), &title),
             Some(false) => self.notice(g::UNPIN, tr("No longer on top"), &title),
             None => self.notice(g::PIN, tr("Windows does not allow it for this window"), &title),
@@ -1696,7 +1699,7 @@ impl App {
     pub fn thinner(&mut self) {
         let Some(h) = self.meant() else { return };
         let title = wins::title(h);
-        match wins::thinner(h) {
+        match util::briefly(move || wins::thinner(h)) {
             Some(n) => self.notice(g::EYE, &tr("Window: {} % solid").replace("{}", &n.to_string()), &title),
             None => self.notice(g::EYE, tr("Windows does not allow it for this window"), &title),
         }
@@ -2364,7 +2367,10 @@ impl App {
         crate::rest::close();
         if !self.run.trial {
             smooth_platform::edge::off();
-            wins::all_solid();
+            util::briefly(|| {
+                wins::all_solid();
+                Some(())
+            });
             crate::zones::windows_bar(false);
         }
         if let Some(r) = self.st.recording.take() {

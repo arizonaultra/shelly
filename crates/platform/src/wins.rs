@@ -671,11 +671,17 @@ pub fn above(h: isize) -> Option<bool> {
         if IsHungAppWindow(hwnd(h)).as_bool() {
             return None;
         }
-        // While another program is in front Windows says yes to this and does nothing, unless the last
-        // input was ours; and that takes a moment to be known.
+        // While another program is in front Windows says yes to this and does nothing, unless we share
+        // its input for that moment.
+        let me = GetCurrentThreadId();
         for _ in 0..15 {
-            crate::util::earn_foreground();
-            SetWindowPos(hwnd(h), Some(place), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE).ok()?;
+            let front = GetWindowThreadProcessId(GetForegroundWindow(), None);
+            let joined = front != me && AttachThreadInput(me, front, true).as_bool();
+            let r = SetWindowPos(hwnd(h), Some(place), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            if joined {
+                let _ = AttachThreadInput(me, front, false);
+            }
+            r.ok()?;
             if (GetWindowLongW(hwnd(h), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0) == on {
                 return Some(on);
             }
