@@ -191,6 +191,34 @@ pub enum Falls {
     /// Rain that is in a hurry.
     Storm,
     Snow,
+    /// Nothing falls: clouds go by. How many there are.
+    Clouds(u8),
+}
+/// A cloud going by, drawn on the ground of its own height.
+pub struct Cloud {
+    pub y: f32,
+    pub w: f32,
+    pub secs: f32,
+    pub phase: f32,
+}
+impl Cloud {
+    pub fn h(&self) -> f32 {
+        self.w * 0.58
+    }
+    /// What it is made of: places in it, and how round they are.
+    pub fn puffs(&self) -> [(Rect, f32); 3] {
+        let (w, h) = (self.w, self.h());
+        let ball = |x: f32, y: f32, q: f32| (rect(x - q, y - q, 2.0 * q, 2.0 * q), q);
+        let low = 0.34 * w;
+        [(rect(0.0, h - low, w, low), low / 2.0), ball(0.4 * w, 0.27 * w, 0.27 * w), ball(0.68 * w, 0.34 * w, 0.18 * w)]
+    }
+    pub fn x(&self, t: f32, wide: f32) -> f32 {
+        (wide - self.w) * t
+    }
+    /// It comes out of nothing at one end and goes into it at the other.
+    pub fn seen(&self, x: f32, wide: f32) -> f32 {
+        (x.min(wide - self.w - x) / (0.4 * self.w)).clamp(0.0, 1.0)
+    }
 }
 /// One of what falls: where it starts and how far aside it ends, its size, how long it takes and where
 /// on its way it is at first. The same every time, so that a picture of it can be drawn too.
@@ -203,12 +231,23 @@ pub struct Drop {
     pub phase: f32,
 }
 impl Falls {
+    pub fn clouds(self, r: Rect, k: f32) -> Vec<Cloud> {
+        let Falls::Clouds(n) = self else { return vec![] };
+        (0..n)
+            .map(|i| {
+                let (a, b) = ((i as f32 * 0.618_034 + 0.15).fract(), (i as f32 * 0.414_214).fract());
+                let w = (20.0 + 11.0 * a) * k;
+                Cloud { y: (r.h - w * 0.58).max(0.0) * b, w, secs: 13.0 + 6.0 * b, phase: (i as f32 + 0.35) / n as f32 }
+            })
+            .collect()
+    }
     /// `k`: the scale of the screen.
     pub fn drops(self, r: Rect, k: f32) -> Vec<Drop> {
         let (every, secs) = match self {
             Falls::Rain => (7.0, 0.95),
             Falls::Storm => (4.5, 0.6),
             Falls::Snow => (6.5, 5.2),
+            Falls::Clouds(_) => return vec![],
         };
         let n = (r.w / (every * k)).ceil() as usize;
         (0..n)
@@ -233,10 +272,48 @@ impl Drop {
 }
 /// Rain or snow behind the words, for as long as it is there.
 pub struct Fall {
-    pub visual: ShapeVisual,
+    pub visual: Visual,
 }
 impl Fall {
+    fn clouds(gfx: &Gfx, r: Rect, clouds: &[Cloud], col: Color) -> Result<Fall> {
+        let c = &gfx.compositor;
+        let all = c.CreateContainerVisual()?;
+        all.SetSize(v2(r.w, r.h))?;
+        all.SetOffset(v3(r.x, r.y))?;
+        all.SetClip(&c.CreateInsetClip()?)?;
+        // Its parts lie over one another, so they are solid and the whole of it lets light through.
+        let (brush, even) = (c.CreateColorBrushWithColor(ui_color(col.alpha(1.0)))?, c.CreateLinearEasingFunction()?);
+        for d in clouds {
+            let v = c.CreateShapeVisual()?;
+            v.SetSize(v2(d.w, d.h()))?;
+            v.SetOffset(v3(d.x(d.phase, r.w), d.y))?;
+            for (p, q) in d.puffs() {
+                let geo = c.CreateRoundedRectangleGeometry()?;
+                geo.SetOffset(v2(p.x, p.y))?;
+                geo.SetSize(v2(p.w, p.h))?;
+                geo.SetCornerRadius(v2(q, q))?;
+                let s = c.CreateSpriteShapeWithGeometry(&geo)?;
+                s.SetFillBrush(&brush)?;
+                v.Shapes()?.Append(&s)?;
+            }
+            let a = c.CreateScalarKeyFrameAnimation()?;
+            let left = 1.0 - d.phase;
+            for (t, at) in [(0.0, d.phase), (left, 1.0), ((left + 0.0001).min(1.0), 0.0), (1.0, d.phase)] {
+                a.InsertKeyFrameWithEasingFunction(t, d.x(at, r.w), &even)?;
+            }
+            a.SetDuration(span(Duration::from_secs_f32(d.secs)))?;
+            a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+            v.StartAnimation(h!("Offset.X"), &a)?;
+            let e = format!("{} * Clamp(Min(this.Target.Offset.X, {} - this.Target.Offset.X) / {}, 0.0, 1.0)", col.a, r.w - d.w, 0.4 * d.w);
+            v.StartAnimation(h!("Opacity"), &c.CreateExpressionAnimationWithExpression(&HSTRING::from(e))?)?;
+            all.Children()?.InsertAtTop(&v)?;
+        }
+        Ok(Fall { visual: all.cast()? })
+    }
     pub fn new(gfx: &Gfx, r: Rect, k: f32, what: Falls, col: Color) -> Result<Fall> {
+        if let Falls::Clouds(_) = what {
+            return Self::clouds(gfx, r, &what.clouds(r, k), col);
+        }
         let c = &gfx.compositor;
         // Nothing is drawn outside its size, so the drops come and go at the edges.
         let visual = c.CreateShapeVisual()?;
@@ -260,7 +337,7 @@ impl Fall {
             s.StartAnimation(h!("Offset"), &a)?;
             visual.Shapes()?.Append(&s)?;
         }
-        Ok(Fall { visual })
+        Ok(Fall { visual: visual.cast()? })
     }
 }
 

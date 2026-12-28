@@ -19,6 +19,11 @@ try {
     if ($LASTEXITCODE) { throw 'not published' }
 } finally { Remove-Item $file }
 # GitHub counts the sum itself, and that is what the program checks against.
-$there = gh api "repos/$repo/releases/tags/v$version" --jq '.assets[] | select(.name == "shelly.exe") | .digest'
+# It takes a moment.
+for ($i = 0; $i -lt 10; $i++) {
+    $there = gh api "repos/$repo/releases/tags/v$version" --jq '.assets[] | select(.name == "shelly.exe") | .digest'
+    if ($there) { break }
+    Start-Sleep 2
+}
 if ($there -ne "sha256:$sum") { throw "the file on GitHub differs: $there" }
 "published: $version $sum"

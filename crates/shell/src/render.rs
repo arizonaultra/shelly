@@ -250,9 +250,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "sound" => What::Quick(Quick::Sound),
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
-        "bar-snow" | "bar-rain" => {
+        "bar-snow" | "bar-rain" | "bar-clouds" => {
             if let Some(w) = &mut st.weather {
-                w.sky = if name == "bar-snow" { Sky::Snow } else { Sky::Rain };
+                w.sky = match name {
+                    "bar-snow" => Sky::Snow,
+                    "bar-rain" => Sky::Rain,
+                    _ => Sky::Cloudy,
+                };
             }
             What::Island(Island::Status)
         }
@@ -472,6 +476,12 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
             smooth_compose::parts::record(p, *r, cover);
         }
         if let Some((r, what, c)) = out.fall {
+            for d in what.clouds(r, 1.0) {
+                let x = d.x(d.phase, r.w);
+                p.veil(r, c.a * d.seen(x, r.w));
+                d.puffs().into_iter().for_each(|(a, q)| p.fill(a.offset(r.x + x, r.y + d.y), q, c.alpha(1.0)));
+                p.unveil();
+            }
             for d in what.drops(r, 1.0) {
                 let (x, y) = d.at(d.phase, r.h);
                 let q = rect(r.x + x, r.y + y, d.w, d.h);

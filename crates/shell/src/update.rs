@@ -204,3 +204,18 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[cfg(test)]
+mod public {
+    use super::*;
+    /// Asks GitHub, so it only runs when it is wanted: what somebody gets who never signed in there.
+    #[test]
+    #[ignore]
+    fn anybody_can_fetch_it() {
+        let text = web::get(&format!("https://api.github.com/repos/{REPO}/releases/latest")).map_err(|e| e.message()).unwrap();
+        let r = release::read(&text).unwrap();
+        let b = web::fetch(&r.url, LARGEST as usize, |_| ()).map_err(|e| e.message()).unwrap();
+        assert_eq!((b.len() as u64, sha256(&b)), (r.size, r.sum));
+        println!("fetched {}", r.version);
+    }
+}

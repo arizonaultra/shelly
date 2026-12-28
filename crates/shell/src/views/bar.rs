@@ -306,10 +306,17 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     Sky::Rain => Some(Falls::Rain),
                     Sky::Storm => Some(Falls::Storm),
                     Sky::Snow => Some(Falls::Snow),
-                    _ => None,
+                    Sky::Cloudy => Some(Falls::Clouds(3)),
+                    Sky::Partly => Some(Falls::Clouds(2)),
+                    Sky::Clear | Sky::Fog => None,
                 };
                 if let (Some(k), Some(ui)) = (falls.filter(|_| st.cfg.look.fx.fall), &mut f.ui) {
-                    ui.out.fall = Some((rect(from + 3.0, 2.0, f.x - from - 6.0, f.h - 4.0), k, c.text.alpha(if k == Falls::Snow { 0.5 } else { 0.3 })));
+                    let faint = match k {
+                        Falls::Snow => 0.5,
+                        Falls::Clouds(_) => 0.17,
+                        _ => 0.3,
+                    };
+                    ui.out.fall = Some((rect(from + 3.0, 2.0, f.x - from - 6.0, f.h - 4.0), k, c.text.alpha(faint)));
                 }
             }
             let now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));

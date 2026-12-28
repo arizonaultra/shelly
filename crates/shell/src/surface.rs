@@ -844,7 +844,7 @@ impl Page {
         Ok(motion.turn(order.len().saturating_sub(1), order.len()) + motion.landed())
     }
     fn spin(&self, cx: &Cx) -> Result<()> {
-        let time = cx.motion.hop().mul_f32(2.2);
+        let time = cx.motion.whirl();
         match self.sprites.values().find(|l| l.sprite.draw == Drawn::Mark).and_then(|l| l.pic.as_ref()) {
             Some((_, l)) if !cx.motion.reduced && !time.is_zero() => {
                 self.spun.set(self.spun.get() + 360.0);

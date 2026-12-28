@@ -240,6 +240,10 @@ impl Motion {
             self.time(520.0)
         }
     }
+    /// The mark turning once around. Also for those who like it calm: it is the answer to a click.
+    pub fn whirl(&self) -> Duration {
+        self.time(1100.0)
+    }
     /// Light spreading from a click.
     pub fn bloom(&self) -> Duration {
         self.time(420.0)
