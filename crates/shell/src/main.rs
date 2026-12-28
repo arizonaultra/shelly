@@ -21,6 +21,7 @@ mod pulse;
 mod render;
 mod rest;
 mod search;
+mod setup;
 mod state;
 mod surface;
 mod take;
@@ -42,6 +43,7 @@ const HELP: &str = "shelly [option]
   --files [folder]  open the file manager
   --quit        end the running copy
   --restore     bring the Windows taskbar back
+  --setup       install, after a few questions
   --install     copy to your programs, with a shortcut
   --uninstall   remove that copy
   --version";
@@ -66,6 +68,8 @@ fn main() {
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     smooth_core::i18n::set(util::system_look().tongue);
     match first {
+        // The same program under another name is its installer.
+        "" if setup::named() => setup::run(),
         "" | "--try" => run(first == "--try"),
         "--render" => {
             if let Err(e) = render::run(&args[1..]) {
@@ -85,7 +89,8 @@ fn main() {
                 guard::ended(pid, Duration::from_secs(10));
             }
         }
-        "--install" => end(install::install()),
+        "--install" => end(install::install(None)),
+        "--setup" => setup::run(),
         "--uninstall" => end(install::uninstall()),
         "--claude-statusline" => install::claude_line(),
         "--version" => println!("{} {}", smooth_core::APP, env!("CARGO_PKG_VERSION")),

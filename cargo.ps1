@@ -12,6 +12,8 @@ $env:LIB = "$vc\lib\x64;$sdk\b\c\um\x64;$sdk\b\c\ucrt\x64"
 $env:INCLUDE = "$vc\include;" + ((@('ucrt', 'um', 'shared', 'winrt') | ForEach-Object { "$sdk\a\c\Include\$kit\$_" }) -join ';')
 $env:RC_PATH = "$sdk\a\c\bin\$kit\x64\rc.exe"
 $env:PATH = "$vc\bin\HostX64\x64;$sdk\a\c\bin\$kit\x64;$env:USERPROFILE\.cargo\bin;$env:PATH"
+# Messages of the program name source files; where those lie on this computer is nobody's business.
+$env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE\.cargo=cargo --remap-path-prefix=$env:USERPROFILE\.rustup=rustup --remap-path-prefix=$PSScriptRoot=."
 Push-Location $PSScriptRoot
 try { & cargo @args } finally { Pop-Location }
 exit $LASTEXITCODE

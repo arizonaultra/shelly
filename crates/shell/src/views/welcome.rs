@@ -16,7 +16,7 @@ pub fn draw(ui: &mut Ui, step: u8) {
         let on = i == step;
         ui.p.fill(rect(foot.x + i as f32 * 14.0 + if i > step { 14.0 } else { 0.0 }, foot.cy() - 3.5, if on { 21.0 } else { 7.0 }, 7.0), 3.5, if on { c.accent } else { c.track });
     }
-    let next = foot.cut_right(140.0);
+    let next = foot.cut_right(160.0);
     match step {
         0 => {
             mark(ui, rect(a.x, a.y, 44.0, 44.0));
@@ -76,7 +76,7 @@ pub fn draw(ui: &mut Ui, step: u8) {
                 ui.toggle(r, pad, 16.0, on, t, act);
             }
             ui.button(foot.cut_right(110.0).inset(6.0, 0.0), None, tr("Back"), Kind::Quiet, Act::Open(What::Welcome(1)));
-            ui.button(next, None, tr("Start"), Kind::Primary, Act::Close);
+            ui.button(next, None, tr("Show me around"), Kind::Primary, Act::Open(What::Tour(0)));
         }
     }
 }

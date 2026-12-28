@@ -50,6 +50,8 @@ pub enum What {
     Tip(String),
     Settings(Page),
     Welcome(u8),
+    /// What is where, one thing at a time.
+    Tour(u8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

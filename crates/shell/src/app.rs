@@ -754,7 +754,7 @@ impl App {
                     return;
                 }
                 // Clicking anywhere else closes what is open.
-                if !on && !self.soft && self.shown.panel.is_some() && !matches!(self.panel(), Some(What::Switcher | What::Welcome(_))) {
+                if !on && !self.soft && self.shown.panel.is_some() && !matches!(self.panel(), Some(What::Switcher | What::Welcome(_) | What::Tour(_))) {
                     self.close(false);
                 } else if !on {
                     self.close_menu();
@@ -1779,6 +1779,21 @@ impl App {
             Some(p) => p.monitor,
             None => self.here(),
         });
+        let (what, from) = match what {
+            What::Tour(n) => {
+                if !self.st.cfg.general.welcomed {
+                    self.set(|c| c.general.welcomed = true);
+                }
+                // What is not on this bar is passed over, in the direction one is going.
+                let back = matches!(self.panel(), Some(What::Tour(m)) if n < *m);
+                let there = |n: u8| crate::views::tour::STOPS[n as usize].is_none() || self.screen(monitor).is_some_and(|s| s.stop(n).is_some());
+                let mut way: Vec<u8> = if back { (0..=n).rev().collect() } else { (n..=crate::views::tour::LAST).collect() };
+                way.push(crate::views::tour::LAST);
+                let n = way.into_iter().find(|n| there(*n)).unwrap_or(crate::views::tour::LAST);
+                (What::Tour(n), self.screen(monitor).and_then(|s| s.stop(n)))
+            }
+            w => (w, from),
+        };
         let island = match &what {
             What::Widget(i) => *i,
             What::Weather | What::Quick(_) => Island::Status,

@@ -172,16 +172,16 @@ mod tests {
     }
     #[test]
     fn one_part_of_a_path() {
-        let mut t = TextBox::new(r"F:\WORK\CH-AU-000 X\PROJECT");
+        let mut t = TextBox::new(r"F:\WORK\AB-CD-000 X\PROJECT");
         // Clicked at both of its ends and within.
         for at in [8, 12, 19] {
             t.place(at, false);
             t.pick();
-            assert_eq!(t.selected(), "CH-AU-000 X");
+            assert_eq!(t.selected(), "AB-CD-000 X");
         }
         t.go(Move::End, false);
         t.delete(Move::WordLeft);
-        assert_eq!(t.text, r"F:\WORK\CH-AU-000 X\");
+        assert_eq!(t.text, r"F:\WORK\AB-CD-000 X\");
         let mut t = TextBox::new("one two three");
         t.place(5, false);
         t.pick();

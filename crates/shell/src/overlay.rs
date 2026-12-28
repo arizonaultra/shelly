@@ -57,7 +57,7 @@ pub fn grows_from(st: &State, w: &What) -> Option<Island> {
     }
 }
 pub fn in_the_middle(w: &What) -> bool {
-    matches!(w, What::Settings(_) | What::Welcome(_) | What::Switcher) || glides(w)
+    matches!(w, What::Settings(_) | What::Welcome(_) | What::Switcher) || matches!(w, What::Tour(n) if views::tour::STOPS[*n as usize].is_none()) || glides(w)
 }
 /// The small ones close to the bar, that come from behind the edge of the screen.
 pub fn glides(w: &What) -> bool {
@@ -170,6 +170,8 @@ pub struct Overlay {
     /// The picture under the pointer, and the outline and the shade of the place the window goes to.
     cargo: Option<Surface>,
     target: Option<[Frame; 2]>,
+    /// Around what the guide is talking about.
+    shown: Option<[Frame; 2]>,
     leaving: Vec<(Surface, Option<Carrier>)>,
     /// Drag previews fading out after a drop, and when to remove them.
     fading_drags: Vec<(ContainerVisual, Instant)>,
@@ -241,6 +243,7 @@ impl Overlay {
             tip: None,
             cargo: None,
             target: None,
+            shown: None,
             leaving: vec![],
             fading_drags: vec![],
             shot_flight: None,
@@ -301,6 +304,7 @@ impl Overlay {
             }
         }
         self.target = None;
+        self.shown = None;
         Ok(())
     }
 
@@ -460,6 +464,7 @@ impl Overlay {
                 _ => layout::above(st, cx.ctx, p.from, s, 10.0),
             }
         };
+        let stop = panel.as_ref().and_then(|p| (matches!(p.what, What::Tour(_)) && !in_the_middle(&p.what)).then_some(p.from)).filter(|r| r.w > 0.0);
         // The player comes from behind the edge the bar is at, and goes back there.
         let beyond = |r: Rect| if bottom { cx.ctx.h - r.y + 8.0 } else { -r.bottom() - 8.0 } * self.scale;
         let from = |p: &Option<Panel>| p.as_ref().map_or((0.5, 0.5), |p| edge(&p.from));
@@ -509,11 +514,47 @@ impl Overlay {
                 (None, None) => {}
             }
         }
+        self.frame(st, motion, stop)?;
         self.haul(st, motion, shown.cargo.as_ref(), dirty)?;
         if self.cargo.is_none() {
             self.pictures(motion);
         }
         self.mask(st);
+        Ok(())
+    }
+
+    /// Where something of the guide is, if it is on this bar.
+    pub fn stop(&self, n: u8) -> Option<Rect> {
+        let (i, name) = views::tour::STOPS.get(n as usize)?.as_ref()?;
+        let at = self.island(*i)?;
+        let page = &self.bar.iter().find(|b| b.0 == *i)?.1.page;
+        if name.is_empty() {
+            return Some(at);
+        }
+        let s = page.spots().iter().find(|s| s.label == smooth_core::i18n::tr(name))?;
+        Some(s.r.offset(at.x, at.y))
+    }
+    /// A frame around that, which goes along from one thing to the next.
+    fn frame(&mut self, st: &State, motion: Motion, to: Option<Rect>) -> Result<()> {
+        let k = self.scale;
+        let Some(r) = to else {
+            for f in self.shown.iter().flatten() {
+                f.hide(motion.popover())?;
+            }
+            return Ok(());
+        };
+        if self.shown.is_none() {
+            let (size, accent) = ((self.m.w as f32, self.m.h as f32), st.pal.accent);
+            let f = [Frame::new(&self.gfx, size, (2.0 * k).round(), accent)?, Frame::new(&self.gfx, size, 0.0, accent.alpha(0.14))?];
+            for f in &f {
+                self.panels.Children()?.InsertAtBottom(&f.visual)?;
+            }
+            self.shown = Some(f);
+        }
+        let r = r.inset(-3.0, -3.0);
+        for f in self.shown.iter().flatten() {
+            f.go(px(r, k), (r.h / 2.0).min(24.0) * k, motion.panel(), motion.popover())?;
+        }
         Ok(())
     }
 

@@ -4,7 +4,7 @@ use crate::state::{Field, State, What};
 use crate::ui::{draw_sprite, Ctx, Drawn, Out, Role, Spot, Sprite, Ui, PULSE};
 use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
-use smooth_compose::parts::{glide, soft_edges, Caret, Digits, Frame, Lens, Marquee, Record, Wave};
+use smooth_compose::parts::{glide, soft_edges, Caret, Digits, Fall, Falls, Frame, Lens, Marquee, Record, Wave};
 use smooth_compose::play;
 use smooth_compose::{Bitmap, Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::Color;
@@ -273,6 +273,7 @@ pub struct Page {
     focus: Option<Frame>,
     caret: Option<Caret>,
     wave: Option<(Rect, Color, Wave)>,
+    fall: Option<((Rect, Falls, Color), Fall)>,
     record: Option<(Rect, Rc<Bitmap>, Record)>,
     marquee: Option<(Rect, String, Marquee)>,
     digits: Vec<(&'static str, Digits)>,
@@ -305,6 +306,7 @@ impl Page {
             focus: None,
             caret: None,
             wave: None,
+            fall: None,
             record: None,
             marquee: None,
             digits: vec![],
@@ -561,6 +563,17 @@ impl Page {
                 if let Some(w) = self.wave.take() {
                     self.drop_part(&w.2.visual);
                 }
+            }
+        }
+        let falls = self.out.fall.filter(|_| !cx.motion.reduced);
+        if self.fall.as_ref().map(|f| f.0) != falls {
+            if let Some(f) = self.fall.take() {
+                self.drop_part(&f.1.visual);
+            }
+            if let Some((r, what, col)) = falls {
+                let f = Fall::new(cx.gfx, px(r, k), k, what, col)?;
+                kids.InsertAtBottom(&f.visual)?;
+                self.fall = Some(((r, what, col), f));
             }
         }
         match self.out.record.clone() {
@@ -867,6 +880,9 @@ impl Page {
             return b.out.spots.iter().rposition(|s| s.r.contains(bx, by)).map(Place::Body);
         }
         self.out.spots.iter().rposition(|s| s.r.contains(x, y)).map(Place::Chrome)
+    }
+    pub fn spots(&self) -> &[Spot] {
+        &self.out.spots
     }
     pub fn spot(&self, p: Place) -> Option<&Spot> {
         match p {

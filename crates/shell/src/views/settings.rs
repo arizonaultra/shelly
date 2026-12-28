@@ -248,6 +248,7 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Buttons give way"), "", cfg.look.fx.press, |c| c.look.fx.press ^= true);
             l.toggle(tr("New colours spread from the click"), "", cfg.look.fx.tide, |c| c.look.fx.tide ^= true);
             l.toggle(tr("Greeting at the start"), tr("The bar puts itself together"), cfg.look.fx.hello, |c| c.look.fx.hello ^= true);
+            l.toggle(tr("Rain and snow on the bar"), tr("Behind the weather, while it rains or snows outside"), cfg.look.fx.fall, |c| c.look.fx.fall ^= true);
             if !st.look.animations {
                 l.note(tr("Animation effects are switched off in Windows, so everything appears at once here too."));
             }
@@ -506,6 +507,7 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::About => {
             l.section(smooth_core::APP);
+            l.button(tr("Guide"), tr("Shows what is where"), tr("Show"), Act::Open(What::Tour(0)));
             l.row(&format!("{} {}", tr("Version"), Version::own()), tr("Made from Smooth by fursonek"), 0.0);
             l.toggle(tr("Update by itself"), tr("New versions come from GitHub and are installed once you take a break"), cfg.general.updates, |c| c.general.updates ^= true);
             let u = &st.update;

@@ -2,6 +2,7 @@
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
+use smooth_compose::parts::Falls;
 use smooth_compose::Align;
 use smooth_core::agents::Phase;
 use smooth_core::color::{Color, Palette};
@@ -295,11 +296,21 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 }
             };
             if let Some(w) = &st.weather {
+                let from = f.x;
                 chunk(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), &mut |f| {
                     f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
                     f.gap(5.0);
                     f.text(&degrees(st, w.temp), 13.0, 600, c.text);
                 });
+                let falls = match w.sky {
+                    Sky::Rain => Some(Falls::Rain),
+                    Sky::Storm => Some(Falls::Storm),
+                    Sky::Snow => Some(Falls::Snow),
+                    _ => None,
+                };
+                if let (Some(k), Some(ui)) = (falls.filter(|_| st.cfg.look.fx.fall), &mut f.ui) {
+                    ui.out.fall = Some((rect(from + 3.0, 2.0, f.x - from - 6.0, f.h - 4.0), k, c.text.alpha(if k == Falls::Snow { 0.5 } else { 0.3 })));
+                }
             }
             let now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
             chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {

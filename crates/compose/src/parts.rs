@@ -184,6 +184,86 @@ impl Wave {
     }
 }
 
+/// What comes down from the sky.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Falls {
+    Rain,
+    /// Rain that is in a hurry.
+    Storm,
+    Snow,
+}
+/// One of what falls: where it starts and how far aside it ends, its size, how long it takes and where
+/// on its way it is at first. The same every time, so that a picture of it can be drawn too.
+pub struct Drop {
+    pub x: f32,
+    pub aside: f32,
+    pub w: f32,
+    pub h: f32,
+    pub secs: f32,
+    pub phase: f32,
+}
+impl Falls {
+    /// `k`: the scale of the screen.
+    pub fn drops(self, r: Rect, k: f32) -> Vec<Drop> {
+        let (every, secs) = match self {
+            Falls::Rain => (7.0, 0.95),
+            Falls::Storm => (4.5, 0.6),
+            Falls::Snow => (6.5, 5.2),
+        };
+        let n = (r.w / (every * k)).ceil() as usize;
+        (0..n)
+            .map(|i| {
+                // Two numbers that never line up look like chance.
+                let (a, b) = ((i as f32 * 0.618_034).fract(), (i as f32 * 0.414_214 + 0.2).fract());
+                let (w, h) = match self {
+                    Falls::Snow => (1.3 + 1.2 * b, 1.3 + 1.2 * b),
+                    _ => (1.0, 4.0 + 3.0 * b),
+                };
+                let aside = if self == Falls::Snow { (a - 0.5) * 9.0 } else { -3.0 };
+                Drop { x: (i as f32 + 0.2 + 0.6 * b) * r.w / n as f32, aside: aside * k, w: w * k, h: h * k, secs: secs * (0.8 + 0.5 * a), phase: a }
+            })
+            .collect()
+    }
+}
+impl Drop {
+    /// Where it is after a part of its way.
+    pub fn at(&self, t: f32, tall: f32) -> (f32, f32) {
+        (self.x + self.aside * t, -self.h + (tall + 2.0 * self.h) * t)
+    }
+}
+/// Rain or snow behind the words, for as long as it is there.
+pub struct Fall {
+    pub visual: ShapeVisual,
+}
+impl Fall {
+    pub fn new(gfx: &Gfx, r: Rect, k: f32, what: Falls, col: Color) -> Result<Fall> {
+        let c = &gfx.compositor;
+        // Nothing is drawn outside its size, so the drops come and go at the edges.
+        let visual = c.CreateShapeVisual()?;
+        visual.SetSize(v2(r.w, r.h))?;
+        visual.SetOffset(v3(r.x, r.y))?;
+        let (brush, even) = (c.CreateColorBrushWithColor(ui_color(col))?, c.CreateLinearEasingFunction()?);
+        for d in what.drops(r, k) {
+            let geo = c.CreateRoundedRectangleGeometry()?;
+            geo.SetSize(v2(d.w, d.h))?;
+            geo.SetCornerRadius(v2(d.w / 2.0, d.w / 2.0))?;
+            let s = c.CreateSpriteShapeWithGeometry(&geo)?;
+            s.SetFillBrush(&brush)?;
+            let a = c.CreateVector2KeyFrameAnimation()?;
+            let left = 1.0 - d.phase;
+            for (t, at) in [(0.0, d.phase), (left, 1.0), ((left + 0.0001).min(1.0), 0.0), (1.0, d.phase)] {
+                let (x, y) = d.at(at, r.h);
+                a.InsertKeyFrameWithEasingFunction(t, v2(x, y), &even)?;
+            }
+            a.SetDuration(span(Duration::from_secs_f32(d.secs)))?;
+            a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+            s.StartAnimation(h!("Offset"), &a)?;
+            visual.Shapes()?.Append(&s)?;
+        }
+        Ok(Fall { visual })
+    }
+}
+
 /// A cover as the label of a record.
 pub fn record(p: &mut Painter, r: Rect, cover: &Bitmap) {
     let q = r.w.min(r.h) / 2.0 - 1.0;

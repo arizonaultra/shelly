@@ -250,6 +250,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "sound" => What::Quick(Quick::Sound),
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
+        "bar-snow" | "bar-rain" => {
+            if let Some(w) = &mut st.weather {
+                w.sky = if name == "bar-snow" { Sky::Snow } else { Sky::Rain };
+            }
+            What::Island(Island::Status)
+        }
+        "tour0" | "tour1" | "tour2" | "tour3" | "tour4" | "tour5" => What::Tour(name.as_bytes()[4] - b'0'),
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
@@ -463,6 +470,15 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
         }
         if let Some((r, cover, _)) = &out.record {
             smooth_compose::parts::record(p, *r, cover);
+        }
+        if let Some((r, what, c)) = out.fall {
+            for d in what.drops(r, 1.0) {
+                let (x, y) = d.at(d.phase, r.h);
+                let q = rect(r.x + x, r.y + y, d.w, d.h);
+                if q.y >= r.y && q.bottom() <= r.bottom() {
+                    p.fill(q, d.w / 2.0, c);
+                }
+            }
         }
         if let Some((r, c)) = out.wave {
             let step = r.w / smooth_compose::parts::BARS as f32;

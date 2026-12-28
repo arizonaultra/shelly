@@ -50,16 +50,33 @@ pub fn set_autostart(on: bool) -> Done {
 fn folder(var: &str, rest: &str) -> PathBuf {
     PathBuf::from(std::env::var_os(var).unwrap_or_default()).join(rest)
 }
+/// A copy with a data folder of its own is a test: it installs into that folder, and leaves the rest
+/// of the computer alone.
+fn tried() -> Option<PathBuf> {
+    std::env::var_os("SMOOTH_HOME").map(PathBuf::from)
+}
 fn home() -> PathBuf {
-    folder("LOCALAPPDATA", r"Programs\Shelly")
+    tried().map_or_else(|| folder("LOCALAPPDATA", r"Programs\Shelly"), |d| d.join("Programs"))
+}
+fn menu(file: &str) -> PathBuf {
+    tried().unwrap_or_else(|| folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs")).join(file)
 }
 fn shortcut() -> PathBuf {
-    folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Shelly.lnk")
+    menu("Shelly.lnk")
+}
+/// The version that is installed, if any is.
+pub fn installed() -> Option<String> {
+    home().join("shelly.exe").exists().then(|| util::reg_text(HKEY_CURRENT_USER, REMOVE, "DisplayVersion").unwrap_or_default())
 }
 
 /// The file manager is found on its own.
 fn files_shortcut() -> PathBuf {
-    folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Shelly Files.lnk")
+    menu("Shelly Files.lnk")
+}
+fn write_files_shortcut(exe: &Path) -> Done {
+    // The copy that starts now draws its icon and tells the shortcut.
+    old_icons(None);
+    apps::write_link(&files_shortcut(), &exe.to_string_lossy(), "--files", "Shelly Files", FILES, None)
 }
 
 /// Ask the running copy to leave, and wait until its file is free.
@@ -79,10 +96,19 @@ fn stop(file: &Path) -> Done {
     Err(wrong(tr("Shelly is still running")))
 }
 
+/// What the installer asks.
+#[derive(Clone, Copy)]
+pub struct Wish {
+    pub autostart: bool,
+    /// The file manager takes the place of Explorer.
+    pub files: bool,
+}
+
 /// Copy this program to the user's programs, with a shortcut and an entry in Installed apps.
-pub fn install() -> Done {
-    // Shortcuts are written by a COM object.
-    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+/// `wish`: what was chosen in the window of the installer.
+pub fn install(wish: Option<Wish>) -> Done {
+    // Shortcuts are written by a COM object. On a thread that has it already this changes nothing.
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     let (from, to) = (exe(), home().join("shelly.exe"));
     if from != to {
         stop(&to)?;
@@ -91,9 +117,18 @@ pub fn install() -> Done {
     }
     let path = to.to_string_lossy();
     apps::write_link(&shortcut(), &path, "", tr("A shell for Windows 11"), "", None)?;
-    // The copy that starts now draws its icon and tells the shortcut.
-    old_icons(None);
-    apps::write_link(&files_shortcut(), &path, "--files", "Shelly Files", FILES, None)?;
+    let config = crate::app::file("config.toml");
+    let mut c = smooth_core::config::Config::load(&config);
+    if let Some(w) = wish.filter(|w| w.files != c.general.files_key) {
+        c.general.files_key = w.files;
+        std::fs::create_dir_all(util::data_dir()).and_then(|_| c.save(&config)).map_err(wrong)?;
+    }
+    if c.general.files_key {
+        write_files_shortcut(&to)?;
+    }
+    if tried().is_some() {
+        return if from == to { Ok(()) } else { Command::new(&to).arg("--try").spawn().map(drop).map_err(wrong) };
+    }
     let size = to.metadata().map(|m| m.len() / 1024).unwrap_or(0) as u32;
     for (k, v) in [
         ("DisplayName", APP),
@@ -110,7 +145,11 @@ pub fn install() -> Done {
     }
     if from != to {
         // From now on Windows starts the installed copy, not the downloaded one.
-        if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
+        let on = wish.map_or_else(|| util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some(), |w| w.autostart);
+        if wish.is_some() {
+            set_autostart(false)?;
+        }
+        if on {
             util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
         }
         Command::new(&to).spawn().map_err(wrong)?;
@@ -172,6 +211,10 @@ pub fn folders(on: bool) {
     // Not for a copy that is only being tried.
     if exe() == to && std::env::var_os("SMOOTH_HOME").is_none() {
         opens(&OPENS, &format!("\"{}\" --files \"%1\"", to.display()), on);
+        // Left out by the installer and wanted now.
+        if on && !files_shortcut().exists() && shortcut().exists() {
+            let _ = write_files_shortcut(&to);
+        }
     }
 }
 fn opens(keys: &[&str], line: &str, on: bool) {

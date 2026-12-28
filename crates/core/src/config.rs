@@ -272,10 +272,12 @@ pub struct Effects {
     pub tide: bool,
     /// The bar puts itself together when it starts.
     pub hello: bool,
+    /// Rain and snow fall behind the weather on the bar.
+    pub fall: bool,
 }
 impl Default for Effects {
     fn default() -> Self {
-        Self { flow: true, gleam: true, roll: true, press: true, tide: true, hello: true }
+        Self { flow: true, gleam: true, roll: true, press: true, tide: true, hello: true, fall: true }
     }
 }
 /// The hour the night ends.
