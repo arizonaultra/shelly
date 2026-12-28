@@ -75,6 +75,36 @@ impl Canvas {
         unsafe { self.on.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: edges(r), radiusX: radius, radiusY: radius }, &self.brush(c)?, width, None) };
         Ok(())
     }
+    /// The mark of the app.
+    pub fn mark(&self, r: Rect, accent: Color) -> Result<()> {
+        use smooth_core::color::{arcs, trio, RING};
+        unsafe {
+            let f = self.on.GetFactory()?;
+            let round = D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, ..Default::default() };
+            let style = f.CreateStrokeStyle(&round, None)?;
+            let q = r.h * RING.0;
+            let at = |t: f32| {
+                let (s, c) = (t * std::f32::consts::TAU).sin_cos();
+                windows_numerics::Vector2 { X: r.cx() + q * s, Y: r.cy() - q * c }
+            };
+            for ((from, to), col) in arcs().into_iter().zip(trio(accent)) {
+                let g = f.CreatePathGeometry()?;
+                let s = g.Open()?;
+                s.BeginFigure(at(from), D2D1_FIGURE_BEGIN_HOLLOW);
+                s.AddArc(&D2D1_ARC_SEGMENT {
+                    point: at(to),
+                    size: D2D_SIZE_F { width: q, height: q },
+                    rotationAngle: 0.0,
+                    sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                    arcSize: D2D1_ARC_SIZE_SMALL,
+                });
+                s.EndFigure(D2D1_FIGURE_END_OPEN);
+                s.Close()?;
+                self.on.DrawGeometry(&g, &self.brush(col)?, r.h * RING.1, &style);
+            }
+        }
+        Ok(())
+    }
     /// Words on a dark pill around the point `x`, `y`, kept on `within`. Returns its place.
     pub fn label(&self, s: &str, (x, y): (f32, f32), size: f32, within: Rect) -> Result<Rect> {
         unsafe {

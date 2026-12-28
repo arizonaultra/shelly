@@ -98,6 +98,46 @@ pub fn hop(v: &Visual, up: f32, time: Duration) -> Result<()> {
     move_through(h!("Scale.X"), &[(0.08, 1.08, &fall), (0.24, 0.95, &rise), (0.60, 0.98, &fall), (0.70, 1.10, &rise), (1.0, 1.0, &rise)])?;
     move_through(h!("Scale.Y"), &[(0.08, 0.88, &fall), (0.24, 1.07, &rise), (0.60, 1.02, &fall), (0.70, 0.88, &rise), (1.0, 1.0, &rise)])
 }
+/// Turn once more, to `to` degrees: quick at first, then it runs out.
+pub fn spin(v: &Visual, to: f32, time: Duration) -> Result<()> {
+    let c = v.Compositor()?;
+    let ease = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.22, Y: 0.75 }, Vector2 { X: 0.2, Y: 1.0 })?;
+    let a = c.CreateScalarKeyFrameAnimation()?;
+    a.InsertKeyFrameWithEasingFunction(1.0, to, &ease)?;
+    a.SetDuration(span(time))?;
+    v.StartAnimation(h!("RotationAngleInDegrees"), &a)
+}
+/// Light around a picture, in the shape of what is painted on it. `k` is the scale of the screen.
+pub struct Halo {
+    shadow: DropShadow,
+}
+impl Halo {
+    /// At rest, and while what it belongs to is open.
+    const REST: f32 = 0.5;
+    const LIT: f32 = 1.0;
+    pub fn new(l: &Layer, col: Color, k: f32) -> Result<Halo> {
+        let shadow = l.visual.Compositor()?.CreateDropShadow()?;
+        shadow.SetMask(l.brush())?;
+        shadow.SetColor(ui_color(col))?;
+        shadow.SetBlurRadius(9.0 * k)?;
+        shadow.SetOpacity(Self::REST)?;
+        l.visual.SetShadow(&shadow)?;
+        Ok(Halo { shadow })
+    }
+    pub fn color(&self, col: Color) -> Result<()> {
+        self.shadow.SetColor(ui_color(col))
+    }
+    pub fn light(&self, on: bool, time: Duration) -> Result<()> {
+        let to = if on { Self::LIT } else { Self::REST };
+        if time.is_zero() {
+            return self.shadow.SetOpacity(to);
+        }
+        let a = self.shadow.Compositor()?.CreateScalarKeyFrameAnimation()?;
+        a.InsertKeyFrame(1.0, to)?;
+        a.SetDuration(span(time))?;
+        self.shadow.StartAnimation(h!("Opacity"), &a)
+    }
+}
 /// Sink by about `down` pixels and come back up: what it stands for went away.
 pub fn dip(v: &Visual, down: f32, on: Option<Spring>) -> Result<()> {
     let Some(s) = on else { return Ok(()) };

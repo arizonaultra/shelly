@@ -127,10 +127,7 @@ impl Setup {
                 let all = up(rect(0.5, 0.5, W - 1.0, H - 1.0));
                 c.fill(all, 22.0 * k, rgb(0x141418))?;
                 c.stroke(all, 22.0 * k, k, Color::WHITE.alpha(0.13))?;
-                // The mark: four drops around a point.
-                for (i, col) in [ACCENT, ACCENT.mix(TEXT, 0.55), ACCENT.mix(TEXT, 0.55), ACCENT].into_iter().enumerate() {
-                    c.fill(up(rect(PAD + (i % 2) as f32 * 22.0, 34.0 + (i / 2) as f32 * 22.0, 18.5, 18.5)), 7.0 * k, col)?;
-                }
+                c.mark(up(rect(PAD, 33.0, 43.0, 43.0)), ACCENT)?;
                 c.words(&format!("{APP} {}", env!("CARGO_PKG_VERSION")), up(rect(PAD + 60.0, 32.0, 320.0, 26.0)), ink(22.0, 600, TEXT))?;
                 let dim = TEXT.alpha(0.62);
                 c.words(tr("A bar, search and file manager for Windows 11"), up(rect(PAD + 60.0, 58.0, W - 2.0 * PAD - 60.0, 20.0)), ink(13.0, 400, dim))?;

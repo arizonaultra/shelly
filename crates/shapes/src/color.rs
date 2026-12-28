@@ -115,6 +115,22 @@ pub fn vivid(c: Color) -> Color {
     out
 }
 
+/// The three parts of the mark, clockwise from the top right: the accent, a deeper one, a paler one.
+pub fn trio(accent: Color) -> [Color; 3] {
+    let (h, s, l) = accent.hsl();
+    if l > 0.86 {
+        // Nothing is paler than white.
+        return [accent.mix(Color::BLACK, 0.18), accent.mix(Color::BLACK, 0.38), accent];
+    }
+    [accent, Color::from_hsl(h, (s * 1.08).min(1.0), l - 0.11), accent.mix(Color::WHITE, 0.45)]
+}
+/// The mark of the app is a ring of three arcs: its radius and thickness in parts of its size, and
+/// where each arc begins and ends, in turns from twelve o'clock.
+pub const RING: (f32, f32) = (0.413, 0.173);
+pub fn arcs() -> [(f32, f32); 3] {
+    [0.0, 1.0, 2.0].map(|n| ((n + 0.113) / 3.0, (n + 0.887) / 3.0))
+}
+
 /// A colour that stands out next to this accent, and never one that could pass for it.
 pub fn beside(accent: Color, dark: bool) -> Color {
     let (h, s, _) = accent.hsl();

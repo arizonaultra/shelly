@@ -10,6 +10,7 @@ use smooth_compose::{Bitmap, Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::Color;
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Spring};
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -282,6 +283,9 @@ pub struct Page {
     /// On their way out: from where to take them, and when.
     gone: Vec<(ContainerVisual, Visual, Instant)>,
     turned: bool,
+    /// How far the mark has turned, in degrees, and the light around it.
+    spun: Cell<f32>,
+    halo: Option<play::Halo>,
     /// Follows the pointer, so it is not told where to be.
     pub held: Option<String>,
     pub out: Out,
@@ -314,6 +318,8 @@ impl Page {
             sprites: HashMap::new(),
             gone: vec![],
             turned: false,
+            spun: Cell::new(0.0),
+            halo: None,
             held: None,
             out: Out::default(),
         })
@@ -703,6 +709,17 @@ impl Page {
                         let ground = if s.draw == Drawn::Mark { r.h / 2.0 } else { self.ground(cx, r.h) };
                         l.visual.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: ground, Z: 0.0 })?;
                     }
+                    if s.draw == Drawn::Mark {
+                        match &self.halo {
+                            Some(h) if !fresh => h.color(cx.st.pal.accent)?,
+                            _ => {
+                                l.visual.SetRotationAngleInDegrees(self.spun.get())?;
+                                let h = play::Halo::new(l, cx.st.pal.accent, k)?;
+                                h.light(self.turned, Duration::ZERO)?;
+                                self.halo = Some(h);
+                            }
+                        }
+                    }
                     if fresh && s.magnify {
                         holder.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: self.ground(cx, r.h), Z: 0.0 })?;
                         if cx.st.cfg.bar.magnify && !cx.motion.reduced {
@@ -760,6 +777,11 @@ impl Page {
         let v: Visual = l.visual.cast()?;
         match p {
             _ if cx.motion.reduced => Ok(()),
+            // It turns whenever it is pressed; when Start opens, that does it.
+            Poke::Down if self.turned && self.sprites[key].sprite.draw == Drawn::Mark => {
+                self.spin(cx)?;
+                scale(&v, None, 0.8, cx.motion.feedback(), Duration::ZERO)
+            }
             Poke::Down => scale(&v, None, 0.8, cx.motion.feedback(), Duration::ZERO),
             Poke::Up => scale(&v, None, 1.0, cx.motion.bounce(), Duration::ZERO),
             Poke::Hop(_) if cx.motion.hop().is_zero() => scale(&v, None, 1.0, cx.motion.bounce(), Duration::ZERO),
@@ -821,15 +843,28 @@ impl Page {
         }
         Ok(motion.turn(order.len().saturating_sub(1), order.len()) + motion.landed())
     }
-    /// The mark lies on its side while Start is open.
+    fn spin(&self, cx: &Cx) -> Result<()> {
+        let time = cx.motion.hop().mul_f32(2.2);
+        match self.sprites.values().find(|l| l.sprite.draw == Drawn::Mark).and_then(|l| l.pic.as_ref()) {
+            Some((_, l)) if !cx.motion.reduced && !time.is_zero() => {
+                self.spun.set(self.spun.get() + 360.0);
+                play::spin(&l.visual.cast()?, self.spun.get(), time)
+            }
+            _ => Ok(()),
+        }
+    }
+    /// The mark turns once when Start opens, and shines for as long as it is there.
     pub fn turn(&mut self, cx: &Cx, on: bool) -> Result<()> {
         if std::mem::replace(&mut self.turned, on) == on {
             return Ok(());
         }
-        match self.sprites.values().find(|l| l.sprite.draw == Drawn::Mark).and_then(|l| l.pic.as_ref()) {
-            Some((_, l)) => go(&l.visual, h!("RotationAngleInDegrees"), None, if on { 90.0 } else { 0.0 }, cx.motion.panel(), Duration::ZERO),
-            None => Ok(()),
+        if let Some(h) = &self.halo {
+            h.light(on, cx.motion.content_in())?;
         }
+        if on {
+            self.spin(cx)?;
+        }
+        Ok(())
     }
 
     /// A place gives way under the finger and lights up from there; `None` when it is let go.

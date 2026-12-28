@@ -476,14 +476,15 @@ pub fn draw_sprite(p: &mut Painter, c: &Palette, d: &Drawn, r: Rect) {
         }
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
         Drawn::Pulse(col) => p.fill(r, r.h * PULSE, *col),
-        // Four drops around a point.
-        Drawn::Mark => {
-            for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                let s = r.h * 0.285;
-                let q = rect(r.cx() + if dx < 0.0 { -s - 1.0 } else { 1.0 }, r.cy() + if dy < 0.0 { -s - 1.0 } else { 1.0 }, s, s);
-                p.fill(q, s * 0.38, if dx * dy > 0.0 { c.accent } else { c.accent.mix(c.text, 0.55) });
-            }
-        }
+        Drawn::Mark => mark(p, c.accent, r.center(r.h * 0.9, r.h * 0.9)),
+    }
+}
+
+/// The mark of the app: a ring of three arcs.
+pub fn mark(p: &Painter, accent: Color, r: Rect) {
+    use smooth_core::color::{arcs, trio, RING};
+    for ((from, to), col) in arcs().into_iter().zip(trio(accent)) {
+        p.arc(r.cx(), r.cy(), r.h * RING.0, r.h * RING.1, from, to, col);
     }
 }
 

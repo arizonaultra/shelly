@@ -33,7 +33,7 @@ pub fn folder(accent: Color, px: u32) -> Option<Pixels> {
         // How light everything is stays; the picture itself is about as strong as a colour gets.
         let was = c.luminance();
         let c = Color::from_hsl(hue, s * (much / 0.85).min(1.0), l);
-        // Green and yellow look lighter than violet does: the shell stays as dark as it was.
+        // Green and yellow look lighter than violet does: the folder stays about as dark as it was.
         let dark = ((0.6 - l) / 0.2).clamp(0.0, 1.0);
         let k = 1.0 + ((was / c.luminance().max(1e-4)).powf(1.0 / 2.2).min(1.0) - 1.0) * dark;
         let c = Color { r: c.r * k, g: c.g * k, b: c.b * k, a: 1.0 };
@@ -85,9 +85,9 @@ mod tests {
             let at = |x: usize, y: usize| <[u8; 4]>::try_from(&p.bgra[(y * 128 + x) * 4..][..4]).unwrap();
             let col = |q: [u8; 4]| Color { r: q[2] as f32 / 255.0, g: q[1] as f32 / 255.0, b: q[0] as f32 / 255.0, a: 1.0 };
             assert_eq!(at(2, 2)[3], 0);
-            let (front, shell) = (at(20, 80), at(64, 80));
+            let (front, shell) = (at(20, 80), at(67, 67));
             assert_eq!((front[3], shell[3]), (255, 255));
-            // The shell stands out from the folder in every colour.
+            // The ring stands out from the folder in every colour.
             assert!(col(front).contrast(col(shell)) > 2.5, "{hex:x}");
             let (h, s, _) = col(front).hsl();
             let want = rgb(hex).hsl();
