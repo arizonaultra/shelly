@@ -1004,8 +1004,27 @@ impl App {
         }
         self.all();
     }
+    /// A page of the guide. What is not in this window is passed over, in the direction one is going.
+    fn guide(&mut self, n: u8, back: bool) {
+        let n = tour::next(&self.m, n, back);
+        if matches!(self.m.dialog, Some(Dialog::Tour(_))) {
+            // The window stays dark in between.
+            self.m.dialog = Some(Dialog::Tour(n));
+            self.all();
+        } else {
+            self.dialog(Some(Dialog::Tour(n)));
+        }
+        if !self.m.saved.guided {
+            self.m.saved.guided = true;
+            self.save();
+        }
+    }
     fn accept(&mut self) {
         match &self.m.dialog {
+            Some(Dialog::Tour(n)) => match *n {
+                tour::LAST => self.dialog(None),
+                n => self.guide(n + 1, false),
+            },
             Some(Dialog::Folders { .. }) => {
                 if let Some((dir, v)) = self.m.new_folders() {
                     self.dialog(None);
@@ -1431,6 +1450,7 @@ impl App {
                     gap(),
                     tick(Cmd::Second, self.second.is_some()),
                     line(Cmd::Redo),
+                    line(Cmd::Guide),
                 ];
                 v[0].0.grey = !here;
                 for (l, a) in &mut v {
@@ -1559,6 +1579,7 @@ impl App {
             Cmd::Look => self.look_at(true),
             Cmd::Second => self.show_far(self.second.is_none()),
             Cmd::Help => self.dialog(Some(Dialog::Help)),
+            Cmd::Guide => self.guide(0, false),
             Cmd::Looks => {
                 let saved = &self.m.saved;
                 let kinds = [Folders::Usual, Folders::Accent, Folders::Grey].map(|f| (Cmd::Folders(f), saved.folders == f));
@@ -2450,6 +2471,10 @@ impl App {
             }
             Hit::Unpick(k) => self.drop_template(k),
             Hit::Ok => self.accept(),
+            Hit::Tour(n) => {
+                let back = matches!(self.m.dialog, Some(Dialog::Tour(was)) if n < was);
+                self.guide(n, back);
+            }
             Hit::Set(c) => self.set(c),
             Hit::Case(c) => {
                 if let Some(Dialog::Rename { rule, .. }) = &mut self.m.dialog {
@@ -2757,6 +2782,16 @@ impl App {
             match k {
                 VK_ESCAPE | VK_F1 => self.dialog(None),
                 VK_RETURN => self.accept(),
+                VK_RIGHT => {
+                    if let Some(Dialog::Tour(n)) = self.m.dialog {
+                        self.guide((n + 1).min(tour::LAST), false);
+                    }
+                }
+                VK_LEFT => {
+                    if let Some(Dialog::Tour(n)) = self.m.dialog {
+                        self.guide(n.saturating_sub(1), true);
+                    }
+                }
                 _ => {}
             }
             return true;
@@ -3751,6 +3786,9 @@ pub fn run(path: &str) -> Result<()> {
         for n in 0..if app.m.saved.dual { 2 } else { 1 } {
             let p = app.m.panes[n].tab().path.clone();
             app.go(n, &p, false);
+        }
+        if !app.m.saved.guided {
+            app.guide(0, false);
         }
         APP.set(Some(app));
         let helper = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).ok();

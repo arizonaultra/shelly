@@ -676,3 +676,4 @@ It takes the place of the taskbar; quit it and the taskbar comes back. = Zastąp
 Only for you, without administrator rights. Remove it like any app. = Bez uprawnień administratora. Usuwa się jak każdą aplikację.
 Shelly Files instead of Explorer (recommended) = Shelly Files zamiast Eksploratora (zalecane)
 Win+E and folders open in it; can be changed later = Dla folderów i Win+E; można zmienić później
+The home panel: press both and let go = Panel główny: naciśnij oba i puść

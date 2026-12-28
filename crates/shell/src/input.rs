@@ -1175,6 +1175,7 @@ impl App {
             Key::Search => toggle(self, What::Start),
             Key::Clips => toggle(self, What::Clips),
             Key::Player => toggle(self, What::Player),
+            Key::Home => toggle(self, What::Home),
             Key::Files => crate::files::summon(),
             Key::Above => self.above(),
             Key::Thinner => self.thinner(),

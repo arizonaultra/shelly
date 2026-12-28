@@ -1347,6 +1347,7 @@ impl App {
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
         keys::PLAYER.store(on && g.player_key, Relaxed);
+        keys::HOME.store(on && g.home_key, Relaxed);
         keys::FILES.store(on && g.files_key, Relaxed);
         if on {
             crate::install::folders(g.files_key);
@@ -1360,7 +1361,7 @@ impl App {
         if on {
             crate::zones::windows_bar(t.zones);
         }
-        if on && !self.game && (g.win_key || g.alt_tab || g.media_keys || g.player_key || g.files_key || g.layout_keys || g.top_key || clips) {
+        if on && !self.game && (g.win_key || g.alt_tab || g.media_keys || g.player_key || g.home_key || g.files_key || g.layout_keys || g.top_key || clips) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
@@ -2319,7 +2320,7 @@ impl App {
         }
         let g = |c: &Config| {
             let g = &c.general;
-            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, g.player_key, (g.layout_keys, g.top_key), c.bar.reserve_space, c.bar.hide)
+            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, (g.player_key, g.home_key), (g.layout_keys, g.top_key), c.bar.reserve_space, c.bar.hide)
         };
         if g(&was) != g(&now) {
             self.take_over();

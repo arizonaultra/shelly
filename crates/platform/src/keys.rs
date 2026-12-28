@@ -22,6 +22,8 @@ pub enum Key {
     Clips,
     /// Win and the key below Esc (VK_OEM_3, ` or Ё): the small player. Windows leaves it free.
     Player,
+    /// Ctrl and Win together, and nothing else.
+    Home,
     /// Win+E: the file manager.
     Files,
     /// Keep the window in front on top, or no longer.
@@ -49,6 +51,7 @@ pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
 pub static PLAYER: AtomicBool = AtomicBool::new(false);
 pub static FILES: AtomicBool = AtomicBool::new(false);
+pub static HOME: AtomicBool = AtomicBool::new(false);
 pub static LAYOUTS: AtomicBool = AtomicBool::new(false);
 /// Letters that Windows and its own tools leave free together with Win+Shift.
 pub const TILE_KEYS: &str = "ACDFNTWXZ";
@@ -70,6 +73,8 @@ pub fn since_snip() -> Option<u64> {
 #[derive(Debug)]
 struct Machine {
     win: bool,
+    /// Ctrl was down at some time while Win was.
+    both: bool,
     /// Something else was pressed while Win was down, and Windows saw it.
     used: bool,
     /// Something was pressed and we kept it, so Windows thinks Win was pressed alone.
@@ -83,7 +88,7 @@ struct Machine {
 }
 impl Default for Machine {
     fn default() -> Self {
-        Self { win: false, used: false, kept: false, alt: false, shift: false, alt_kept: false, down: [false; 256], eaten: [false; 256] }
+        Self { win: false, both: false, used: false, kept: false, alt: false, shift: false, alt_kept: false, down: [false; 256], eaten: [false; 256] }
     }
 }
 #[derive(Debug, PartialEq, Default)]
@@ -100,6 +105,7 @@ struct On {
     clips: bool,
     player: bool,
     files: bool,
+    home: bool,
     layouts: bool,
     above: bool,
     tiles: bool,
@@ -150,6 +156,9 @@ impl Machine {
         }
         out
     }
+    fn ctrl(&self) -> bool {
+        self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize]
+    }
     fn decide(&mut self, vk: u16, down: bool, was: bool, on: &On) -> Verdict {
         let v = VIRTUAL_KEY(vk);
         let mut out = Verdict::default();
@@ -158,9 +167,13 @@ impl Machine {
                 if down {
                     if !was {
                         (self.win, self.used, self.kept) = (true, false, false);
+                        self.both = on.home && self.ctrl();
                     }
                 } else {
                     self.win = false;
+                    if std::mem::take(&mut self.both) && !self.used && !self.kept && !self.shift && !self.alt {
+                        return Verdict { swallow: false, mask: true, key: Some(Key::Home) };
+                    }
                     if !self.used && (on.win || self.kept) {
                         out.mask = true;
                         if !self.kept {
@@ -188,7 +201,11 @@ impl Machine {
                 return out;
             }
             VK_LCONTROL | VK_RCONTROL | VK_CONTROL => {
-                self.used |= self.win && down;
+                if on.home {
+                    self.both |= self.win && down;
+                } else {
+                    self.used |= self.win && down;
+                }
                 return out;
             }
             _ => {}
@@ -213,7 +230,7 @@ impl Machine {
             return Verdict { swallow: true, mask: false, key: down.then_some(Key::SwitchKey(vk)) };
         }
         if self.win {
-            let ctrl = self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize];
+            let ctrl = self.ctrl();
             if on.layouts && !self.shift && self.alt != ctrl && (0x31..=0x39).contains(&vk) {
                 self.kept = true;
                 self.alt_kept |= self.alt;
@@ -290,6 +307,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     clips: CLIPS.load(Relaxed),
                     player: PLAYER.load(Relaxed),
                     files: FILES.load(Relaxed),
+                    home: HOME.load(Relaxed),
                     layouts: LAYOUTS.load(Relaxed),
                     above: ABOVE.load(Relaxed),
                     tiles: TILES.load(Relaxed),
@@ -372,7 +390,7 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, player: true, files: false, layouts: true, above: true, tiles: true, switching: false };
+    const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, player: true, files: false, home: true, layouts: true, above: true, tiles: true, switching: false };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on)).collect()
     }
@@ -392,6 +410,27 @@ mod tests {
         for keys in [&[(LWIN, true), (0x45, true), (0x45, false), (LWIN, false)][..], &[(LWIN, true), (VK_LSHIFT.0, true), (0x53, true), (0x53, false), (VK_LSHIFT.0, false), (LWIN, false)]] {
             assert!(run(&mut Machine::default(), &ALL, keys).iter().all(|v| *v == Verdict::default()));
         }
+    }
+    #[test]
+    fn ctrl_and_win_open_the_home_panel() {
+        const CTRL: u16 = VK_LCONTROL.0;
+        let home = Verdict { swallow: false, mask: true, key: Some(Key::Home) };
+        // In either order, whichever is let go first.
+        for keys in [[(CTRL, true), (LWIN, true), (LWIN, false), (CTRL, false)], [(CTRL, true), (LWIN, true), (CTRL, false), (LWIN, false)], [(LWIN, true), (CTRL, true), (CTRL, false), (LWIN, false)]]
+        {
+            let v = run(&mut Machine::default(), &ALL, &keys);
+            assert_eq!(v.iter().filter(|v| **v == home).count(), 1);
+            assert_eq!(v.iter().filter(|v| v.key.is_some()).count(), 1);
+        }
+        // Another desktop, a window on top, and somebody who does not want it.
+        for (on, k) in [(ALL, 0x27), (ALL, 0x54), (On { home: false, ..ALL }, 0x27)] {
+            let v = run(&mut Machine::default(), &on, &[(CTRL, true), (LWIN, true), (k, true), (k, false), (LWIN, false), (CTRL, false)]);
+            assert!(v.iter().all(|v| v.key != Some(Key::Home) && v.key != Some(Key::Win)));
+        }
+        // The next press of Win alone is Start again.
+        let mut m = Machine::default();
+        run(&mut m, &ALL, &[(CTRL, true), (LWIN, true), (LWIN, false), (CTRL, false)]);
+        assert_eq!(run(&mut m, &ALL, &[(LWIN, true), (LWIN, false)])[1].key, Some(Key::Win));
     }
     #[test]
     fn numbered_apps() {
@@ -525,7 +564,7 @@ mod tests {
     }
     #[test]
     fn everything_off_changes_nothing() {
-        let off = On { win: false, alt_tab: false, volume: false, clips: false, player: false, files: false, layouts: false, above: false, tiles: false, switching: false };
+        let off = On { win: false, alt_tab: false, volume: false, clips: false, player: false, files: false, home: false, layouts: false, above: false, tiles: false, switching: false };
         let v = run(&mut Machine::default(), &off, &[(LWIN, true), (0x31, true), (0x56, true), (LWIN, false), (ALT, true), (TAB, true), (ALT, false), (VK_VOLUME_UP.0, true)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
     }

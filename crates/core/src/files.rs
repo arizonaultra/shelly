@@ -677,6 +677,12 @@ pub struct Saved {
     /// Left, top, width, height in pixels.
     pub place: Option<[i32; 4]>,
     pub maximized: bool,
+    /// The guide was seen, or there was no need for it: whoever has used this before knows their way.
+    #[serde(default = "yes")]
+    pub guided: bool,
+}
+fn yes() -> bool {
+    true
 }
 impl Default for Saved {
     fn default() -> Self {
@@ -712,6 +718,7 @@ impl Default for Saved {
             active: [0; 2],
             place: None,
             maximized: false,
+            guided: false,
         }
     }
 }

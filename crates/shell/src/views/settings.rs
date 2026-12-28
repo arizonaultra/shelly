@@ -376,6 +376,7 @@ fn rows(l: &mut List, p: Page) {
                 |c| c.general.clips_key ^= true,
             );
             l.toggle("Win+`", tr("A small player; ` is the key below Esc"), cfg.general.player_key, |c| c.general.player_key ^= true);
+            l.toggle("Ctrl+Win", tr("The home panel: press both and let go"), cfg.general.home_key, |c| c.general.home_key ^= true);
             l.toggle("Win+E", tr("Shelly Files, also for folders that other programs open"), cfg.general.files_key, |c| c.general.files_key ^= true);
             l.toggle("Win+Ctrl+T", tr("Keeps a window on top; with Shift it becomes see-through"), cfg.general.top_key, |c| c.general.top_key ^= true);
             l.toggle(tr("Win+Shift+letter"), tr("The tiles of Quick settings; point at one to see its letter"), cfg.general.tile_keys, |c| c.general.tile_keys ^= true);
@@ -394,6 +395,7 @@ fn rows(l: &mut List, p: Page) {
                 ("Win + B", tr("Apps in the background")),
                 ("Win + V", tr("What you copied")),
                 ("Win + `", tr("Player")),
+                ("Ctrl + Win", tr("Home panel")),
                 ("Win + E", "Shelly Files"),
                 ("Win + Ctrl + T", tr("Window on top of others")),
                 ("Win + Ctrl + Shift + T", tr("See-through window")),

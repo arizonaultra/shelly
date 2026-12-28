@@ -12,9 +12,10 @@ pub const STOPS: [Option<(Island, &str)>; 6] =
     [Some((Island::Apps, "Start")), Some((Island::Apps, "")), Some((Island::Pill, "")), Some((Island::Status, "Quick settings")), Some((Island::Status, "Home")), None];
 pub const LAST: u8 = STOPS.len() as u8 - 1;
 
-const KEYS: [(&str, &str); 8] = [
+const KEYS: [(&str, &str); 9] = [
     ("Win", "Start and search"),
     ("Win + E", "Shelly Files, folders and disks"),
+    ("Ctrl + Win", "Home panel"),
     ("Win + A", "Quick settings"),
     ("Win + V", "What you copied"),
     ("Win + `", "Player"),
@@ -30,7 +31,7 @@ fn page(n: u8) -> (&'static str, &'static str, &'static str) {
         1 => (tr("Your apps"), tr("A click opens an app or brings it back, a right click shows more, and you can drag them into another order. Point at an open one to see its windows."), "Win + 1…9"),
         2 => (tr("What matters now"), tr("Music, a timer, messages and screenshots show up here. Files dropped on it stay on a shelf until you need them."), ""),
         3 => (tr("Quick settings"), tr("Wi-Fi, sound and brightness, and tiles for more: scenes, text from the screen, recording, night colours."), "Win + A"),
-        4 => (tr("Time and home"), tr("A click opens the home panel: player, timer, notes, messages and calendar. The gear there leads to all settings."), ""),
+        4 => (tr("Time and home"), tr("A click opens the home panel: player, timer, notes, messages and calendar. The gear there leads to all settings."), "Ctrl + Win"),
         _ => (tr("Keys worth knowing"), tr("The rest is in the settings, under Shortcuts. This guide is there too, under About."), ""),
     }
 }
@@ -41,8 +42,8 @@ const ROW: f32 = 32.0;
 
 /// Without the keys that are switched off.
 fn keys(st: &State) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
-    let files = st.cfg.general.files_key;
-    KEYS.iter().filter(move |k| files || k.0 != "Win + E")
+    let (files, home) = (st.cfg.general.files_key, st.cfg.general.home_key);
+    KEYS.iter().filter(move |k| (files || k.0 != "Win + E") && (home || k.0 != "Ctrl + Win"))
 }
 
 pub fn size(st: &State, sh: &Shared, n: u8) -> (f32, f32) {
@@ -68,7 +69,7 @@ pub fn draw(ui: &mut Ui, n: u8) {
     let (title, words, short) = page(n);
     let head = a.cut_top(34.0);
     ui.text(title, rect(head.x, head.y, head.w, 24.0), 18.0, 600, c.text);
-    if !short.is_empty() {
+    if !short.is_empty() && (n != 4 || ui.st.cfg.general.home_key) {
         key(ui, short, head.right(), head.y + 12.0);
     }
     let h = ui.para(words, a, 13.5, c.dim);

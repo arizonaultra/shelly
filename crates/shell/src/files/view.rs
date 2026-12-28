@@ -14,8 +14,8 @@ const SERIES: f32 = 0.17;
 pub const ROW: f32 = 28.0;
 /// The heading of a group.
 pub const GROUP: f32 = 32.0;
-const TABS: f32 = 36.0;
-const PATH: f32 = 34.0;
+pub const TABS: f32 = 36.0;
+pub const PATH: f32 = 34.0;
 /// So many new folders are seen at once.
 const LINES: usize = 10;
 const HEAD: f32 = 26.0;
@@ -1292,6 +1292,9 @@ fn over(i: &mut Ink, w: f32, h: f32) {
         i.small(s, r.inset(10.0, 0.0), pal.text, Align::Left);
     }
     let Some(d) = &m.dialog else { return };
+    if let Dialog::Tour(n) = d {
+        return tour::draw(i, *n, w, h, sheet);
+    }
     i.p.fill(rect(0.0, 0.0, w, h), 8.0, Color::BLACK.alpha(0.45));
     i.spots.push((rect(0.0, 0.0, w, h), Hit::Outside));
     let size: (f32, f32) = match d {
@@ -1305,6 +1308,7 @@ fn over(i: &mut Ink, w: f32, h: f32) {
         Dialog::Jump { found, .. } => (620.0, 116.0 + found.len().clamp(1, panels::PLACES) as f32 * 32.0),
         Dialog::Project { .. } => (520.0, 420.0),
         Dialog::Folders { names, .. } => (460.0, 144.0 + names.len().min(LINES) as f32 * 36.0),
+        Dialog::Tour(_) => return,
         Dialog::Help => (860.0, 72.0 + help().len().div_ceil(2) as f32 * 22.0),
     };
     let mut r = rect(0.0, 0.0, w, h).center(size.0.min(w - 24.0), size.1.min(h - 24.0));
@@ -1320,6 +1324,7 @@ fn over(i: &mut Ink, w: f32, h: f32) {
         Dialog::Convert { items, .. } => format!("{}: {}", t("Convert pictures", "Конвертировать картинки"), items.len()),
         Dialog::Folders { .. } => t("New folders", "Новые папки").into(),
         Dialog::Help => t("Keys", "Горячие клавиши").into(),
+        Dialog::Tour(_) => String::new(),
         Dialog::SetName => t("Save the tabs as a set", "Сохранить вкладки как набор").into(),
         Dialog::Clash { plan, .. } => format!("{}: {}", t("Such names are there already", "Такие имена там уже есть"), plan.clashes.len()),
         Dialog::Jump { .. } => Cmd::Jump.name().into(),
@@ -1343,6 +1348,7 @@ fn over(i: &mut Ink, w: f32, h: f32) {
             }
             return;
         }
+        Dialog::Tour(_) => return,
         Dialog::Sync { way, exact } => able = panels::sync(i, &mut r, *way, *exact),
         Dialog::Search { q } => able = panels::query(i, &mut r, q),
         Dialog::Convert { items, make } => panels::convert(i, &mut r, items, make),

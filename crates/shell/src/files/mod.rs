@@ -7,6 +7,7 @@ mod fold;
 mod panels;
 mod second;
 mod tabs;
+mod tour;
 mod view;
 mod window;
 mod work;
@@ -99,6 +100,7 @@ pub enum Cmd {
     Look,
     Second,
     Help,
+    Guide,
     Terminal,
     /// The menu with the four below.
     Looks,
@@ -330,6 +332,7 @@ impl Cmd {
             Cmd::Usual => t("Show all folders like this one", "Показывать так все папки"),
             Cmd::Lock => t("Lock the tab", "Замок на вкладку"),
             Cmd::Help => t("Keys", "Горячие клавиши"),
+            Cmd::Guide => t("Guide", "Гид"),
             Cmd::Terminal => t("Terminal here", "Терминал здесь"),
             Cmd::Looks => t("Colours", "Цвета"),
             Cmd::Folders(Folders::Usual) => t("Usual folders", "Обычные папки"),
@@ -430,6 +433,8 @@ pub enum Hit {
     Case(Case),
     Ok,
     Cancel,
+    /// To a page of the guide.
+    Tour(u8),
     /// The gaps between the parts, which can be dragged.
     Split(Cmd),
     Job(usize, JobKey),
@@ -694,6 +699,8 @@ pub enum Dialog {
         bad: Vec<bool>,
     },
     Help,
+    /// What is where, one part of the window at a time.
+    Tour(u8),
     /// Names that are taken where files are to go. An answer for each; `first` is the one on top.
     Clash {
         plan: Plan,
@@ -1694,6 +1701,9 @@ pub fn sample(name: &str, pal: Palette, w: f32, h: f32) -> Model {
         m.scrub = Some(Scrub { path: join(work, "demo cut v3.mp4"), k: 9, shots: HashMap::from([(9, Some(shot))]) });
     }
     m.big = name.contains("big");
+    if let Some(k) = name.find("tour") {
+        m.dialog = Some(Dialog::Tour(name.as_bytes()[k + 4] - b'0'));
+    }
     if name.contains("help") {
         m.dialog = Some(Dialog::Help);
     }
