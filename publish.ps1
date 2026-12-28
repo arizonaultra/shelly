@@ -21,7 +21,7 @@ try {
 # GitHub counts the sum itself, and that is what the program checks against.
 # It takes a moment.
 for ($i = 0; $i -lt 10; $i++) {
-    $there = gh api "repos/$repo/releases/tags/v$version" --jq '.assets[] | select(.name == "shelly.exe") | .digest'
+    $there = ((gh api "repos/$repo/releases/tags/v$version" | Out-String | ConvertFrom-Json).assets | Where-Object name -eq 'shelly.exe').digest
     if ($there) { break }
     Start-Sleep 2
 }
