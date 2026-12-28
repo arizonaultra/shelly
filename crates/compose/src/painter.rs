@@ -262,6 +262,17 @@ impl<'a> Painter<'a> {
             unsafe { self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: q, radiusY: q }, &b) }
         }
     }
+    /// Take away what is painted there.
+    pub fn erase(&self, a: Rect, radius: f32) {
+        let q = radius.min(a.w / 2.0).min(a.h / 2.0);
+        if let Some(b) = self.brush(Color::BLACK.alpha(0.0)) {
+            unsafe {
+                self.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+                self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: q, radiusY: q }, &b);
+                self.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+            }
+        }
+    }
     pub fn fill_gradient(&self, a: Rect, radius: f32, stops: &[(f32, Color)], horizontal: bool) {
         let q = radius.min(a.w / 2.0).min(a.h / 2.0);
         let end = if horizontal { (a.right(), a.y) } else { (a.x, a.bottom()) };

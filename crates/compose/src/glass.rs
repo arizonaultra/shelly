@@ -108,6 +108,21 @@ pub struct Glass {
     fade_until: Cell<Option<Instant>>,
     /// Blurs what other glass of the same window shows underneath.
     frost: RefCell<Option<SpriteVisual>>,
+    /// What the pointer lights up.
+    gleam: RefCell<Option<Gleam>>,
+    /// The colours of the glass now and before, and where they are.
+    tinted: Cell<[Option<(Color, Color)>; 2]>,
+    stops: RefCell<Vec<CompositionColorGradientStop>>,
+}
+
+/// Light on the edge of the glass near the pointer, and a little of it inside.
+struct Gleam {
+    edge: ShapeVisual,
+    ray: CompositionRadialGradientBrush,
+    pool: SpriteVisual,
+    color: Color,
+    reach: f32,
+    on: Cell<bool>,
 }
 
 const NAMES: [&HSTRING; 5] = [h!("px"), h!("py"), h!("w"), h!("h"), h!("r")];
@@ -185,6 +200,9 @@ impl Glass {
             veiled: Cell::new(false),
             fade_until: Cell::new(None),
             frost: RefCell::new(None),
+            gleam: RefCell::new(None),
+            tinted: Cell::new([None; 2]),
+            stops: RefCell::new(vec![]),
         })
     }
 
@@ -247,8 +265,10 @@ impl Glass {
         let tint = c.CreateLinearGradientBrush()?;
         tint.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
         tint.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
-        tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.tint.0))?)?;
-        tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.tint.1))?)?;
+        let stops = [(0.0, p.tint.0), (1.0, p.tint.1)].iter().map(|(at, col)| c.CreateColorGradientStopWithOffsetAndColor(*at, ui_color(*col))).collect::<Result<Vec<_>>>()?;
+        stops.iter().try_for_each(|s| tint.ColorStops()?.Append(s))?;
+        self.stops.replace(stops);
+        self.tinted.set([Some(p.tint), self.tinted.get()[0]]);
         self.tint.SetBrush(&tint)?;
 
         let rim = c.CreateLinearGradientBrush()?;
@@ -262,6 +282,85 @@ impl Glass {
         let r = s.shadow_reach;
         self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r}, g.py - g.h * g.ay - {r} + {}, 0)", (r * 0.18).round())))?)?;
         self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)
+    }
+
+    /// After `style`: the colour it had turns into the new one instead of being replaced.
+    pub fn melt(&self, after: Duration, time: Duration) -> Result<()> {
+        let [Some(new), Some(old)] = self.tinted.get() else { return Ok(()) };
+        for (s, (from, to)) in self.stops.borrow().iter().zip([(old.0, new.0), (old.1, new.1)]) {
+            let a = self.gfx.compositor.CreateColorKeyFrameAnimation()?;
+            a.InsertKeyFrame(0.0, ui_color(from))?;
+            a.InsertKeyFrame(1.0, ui_color(to))?;
+            a.SetDuration(span(time))?;
+            a.SetDelayTime(span(after))?;
+            a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
+            s.StartAnimation(h!("Color"), &a)?;
+        }
+        Ok(())
+    }
+    /// The pointer lights up the glass from there, a point of the overlay; `None` when it is away.
+    pub fn gleam(&self, at: Option<(f32, f32)>, color: Color, reach: f32, line: f32, time: Duration) -> Result<()> {
+        let at = at.filter(|_| !self.bare.get() && !self.veiled.get());
+        let mut slot = self.gleam.borrow_mut();
+        let Some((x, y)) = at else {
+            if let Some(g) = slot.as_ref().filter(|g| g.on.replace(false)) {
+                fade(&g.edge, None, 0.0, time * 2, Duration::ZERO)?;
+                fade(&g.pool, None, 0.0, time * 2, Duration::ZERO)?;
+            }
+            return Ok(());
+        };
+        if slot.as_ref().is_some_and(|g| g.color != color || g.reach != reach) {
+            let g = slot.take().unwrap();
+            self.root.Children()?.Remove(&g.edge)?;
+            g.pool.Parent()?.Children()?.Remove(&g.pool)?;
+        }
+        if slot.is_none() {
+            let c = &self.gfx.compositor;
+            let light = |k: f32| -> Result<CompositionRadialGradientBrush> {
+                let b = c.CreateRadialGradientBrush()?;
+                for (at, a) in [(0.0, 1.0), (0.3, 0.66), (0.65, 0.2), (1.0, 0.0)] {
+                    b.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(color.alpha(color.a * a * k)))?)?;
+                }
+                Ok(b)
+            };
+            let edge = c.CreateShapeVisual()?;
+            edge.SetSize(self.rim.Size()?)?;
+            edge.SetOpacity(0.0)?;
+            let geo = c.CreateRoundedRectangleGeometry()?;
+            let i = line / 2.0;
+            geo.StartAnimation(h!("Offset"), &self.expr(&HSTRING::from(format!("Vector2(g.px - g.w * g.ax + {i}, g.py - g.h * g.ay + {i})")))?)?;
+            geo.StartAnimation(h!("Size"), &self.expr(&HSTRING::from(format!("Vector2(Max(g.w - {line}, 0), Max(g.h - {line}, 0))")))?)?;
+            geo.StartAnimation(h!("CornerRadius"), &self.expr(&HSTRING::from(format!("Vector2(Max(Min(g.r, g.h / 2) - {i}, 0), Max(Min(g.r, g.h / 2) - {i}, 0))")))?)?;
+            let shape = c.CreateSpriteShapeWithGeometry(&geo)?;
+            shape.SetStrokeThickness(line)?;
+            let ray = light(1.0)?;
+            ray.SetMappingMode(CompositionMappingMode::Absolute)?;
+            ray.SetEllipseRadius(Vector2 { X: reach, Y: reach })?;
+            shape.SetStrokeBrush(&ray)?;
+            edge.Shapes()?.Append(&shape)?;
+            self.root.Children()?.InsertAbove(&edge, &self.rim)?;
+            let pool = c.CreateSpriteVisual()?;
+            pool.SetSize(Vector2 { X: reach * 2.0, Y: reach * 2.0 })?;
+            pool.SetBrush(&light(0.13)?)?;
+            pool.SetOpacity(0.0)?;
+            self.tint.Parent()?.Children()?.InsertAbove(&pool, &self.tint)?;
+            *slot = Some(Gleam { edge, ray, pool, color, reach, on: Cell::new(false) });
+        }
+        let g = slot.as_ref().unwrap();
+        g.ray.SetEllipseCenter(Vector2 { X: x, Y: y })?;
+        g.pool.SetOffset(Vector3 { X: x - reach, Y: y - reach, Z: 0.0 })?;
+        if !g.on.replace(true) {
+            fade(&g.edge, None, 1.0, time, Duration::ZERO)?;
+            fade(&g.pool, None, 1.0, time, Duration::ZERO)?;
+        }
+        Ok(())
+    }
+    /// Be there at once in another shape, and turn into its own.
+    pub fn grow_from(&self, from: Shape, on: Option<Spring>) -> Result<()> {
+        let to = self.target();
+        self.show()?;
+        self.move_to(from, None)?;
+        self.move_to(to, on)
     }
 
     pub fn resize_overlay(&self, w: f32, h: f32) -> Result<()> {

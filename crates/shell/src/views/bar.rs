@@ -56,6 +56,11 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
         let w = self.sh.measure(s, size, weight, None).0.max(self.sh.measure(like, size, weight, None).0).ceil() + 1.0;
         self.add(w, |ui, r| ui.text(s, r, size, weight, col));
     }
+    /// The same, and its figures turn over.
+    fn digits(&mut self, name: &'static str, s: &str, like: &str, size: f32, weight: u16, col: Color) {
+        let w = self.sh.measure(s, size, weight, None).0.max(self.sh.measure(like, size, weight, None).0).ceil() + 1.0;
+        self.add(w, |ui, r| ui.digits(name, s, r, Ui::style(size, weight, col, smooth_compose::Align::Left)));
+    }
     fn icon(&mut self, glyph: char, size: f32, col: Color) {
         self.add(size + 2.0, |ui, r| ui.p.icon(glyph, r, size, col));
     }
@@ -324,7 +329,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             chunk(f, tr("Home"), now, Act::Toggle(What::Home), &mut |f| {
                 f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 13.0, 400, c.dim);
                 f.gap(7.0);
-                f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 13.5, 600, c.text);
+                f.digits("clock", &st.clock(minutes(st.now)), &st.clock(20 * 60), 13.5, 600, c.text);
             });
             f.gap(6.0);
             return;
@@ -735,7 +740,7 @@ fn pill(f: &mut Flow, st: &State) {
                 ui.p.circle(r.cx(), r.cy(), 4.5, c.bad)
             });
             f.gap(9.0);
-            f.sized(&countdown(r.since.elapsed().as_secs() as i64), "00:00", 14.0, 600, c.text);
+            f.digits("recording", &countdown(r.since.elapsed().as_secs() as i64), "00:00", 14.0, 600, c.text);
             f.gap(8.0);
             f.text(if r.gif { "GIF" } else { "MP4" }, 12.0, 400, c.dim);
             f.gap(8.0);
@@ -751,7 +756,7 @@ fn pill(f: &mut Flow, st: &State) {
                 ui.p.icon(if t.focus { g::FOCUS } else { g::TIMER }, r, 11.0, c.dim);
             });
             f.gap(10.0);
-            f.sized(&countdown(left.ceil() as i64), &countdown(t.total), 15.0, 600, c.text);
+            f.digits("timer", &countdown(left.ceil() as i64), &countdown(t.total), 15.0, 600, c.text);
             f.gap(8.0);
             f.text(
                 if t.paused.is_some() {

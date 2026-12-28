@@ -86,6 +86,8 @@ pub enum Tick {
     /// What an update has left behind can go.
     Clean,
     Save,
+    /// The bar puts itself together.
+    Hello,
     Restyle,
     Display,
     Trim,
@@ -360,6 +362,10 @@ impl App {
         a.look();
         a.windows();
         a.build()?;
+        for s in &mut a.screens {
+            s.hello = a.st.cfg.look.fx.hello && !a.motion.reduced;
+        }
+        a.after(Tick::Hello, 420);
         a.take_over();
         // Everything else arrives while the bar is already there.
         wins::watch(a.link.post(Msg::Windows));
@@ -715,6 +721,11 @@ impl App {
             Tick::Clean if self.st.update.busy() => {}
             Tick::Clean => crate::update::clean(),
             Tick::Save => self.save(),
+            Tick::Hello => {
+                for s in &mut self.screens {
+                    s.greet(&self.st, self.motion);
+                }
+            }
             Tick::Restyle => self.restyle(),
             Tick::Display => self.rebuild(),
             Tick::Trim => {
@@ -1240,11 +1251,16 @@ impl App {
         self.st.cfg.look.glass == Glass::Wallpaper || (self.st.cfg.look.glass == Glass::Live && !util::win11())
     }
     pub fn restyle(&mut self) {
+        self.recolour(None);
+    }
+    /// The new colours spread from a point of the desktop.
+    fn recolour(&mut self, from: Option<(i32, i32)>) {
         let solid = self.solid();
         let use_wall = self.wallpaper_glass();
         for s in &mut self.screens {
             let wall = self.walls.get(&s.m.id).filter(|_| use_wall);
-            let _ = s.restyle(&self.st, self.motion, solid, wall);
+            let from = from.map(|(x, y)| ((x - s.m.x) as f32, (y - s.m.y) as f32));
+            let _ = s.restyle(&self.st, self.motion, solid, wall, from);
         }
         self.dirty = topic::ALL;
         self.edge();
@@ -2264,11 +2280,19 @@ impl App {
             if was.look.font != now.look.font {
                 self.gfx.shared.set_family(&now.look.font);
             }
+            let pal = self.st.pal;
             self.look();
+            // Not while a slider is pulled: every step would be a wave of its own.
+            let calm = self.motion.reduced || !now.look.fx.tide || matches!(self.grab, crate::input::Grab::Slide(..));
             if was.look.glass != now.look.glass {
                 self.wallpaper();
             }
-            self.after(Tick::Restyle, 25);
+            if self.st.pal != pal && !calm {
+                // At once, before anything is painted in the new colours.
+                self.recolour(Some(self.pointer()));
+            } else {
+                self.after(Tick::Restyle, 25);
+            }
         }
         if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.shape != now.bar.shape || was.bar.all_screens != now.bar.all_screens {
             let open = self.shown.panel.clone();

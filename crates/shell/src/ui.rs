@@ -198,6 +198,8 @@ pub struct Out {
     pub thumbs: Vec<(isize, Rect)>,
     /// Text too long for its place: it scrolls by.
     pub marquee: Option<(Rect, String, TextStyle)>,
+    /// Numbers whose figures turn over, by name.
+    pub digits: Vec<(&'static str, Rect, String, TextStyle)>,
     /// Text fields: where the text starts, how wide it is, its size.
     pub edits: Vec<(Field, Rect, f32)>,
 }
@@ -242,6 +244,14 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     pub fn right(&self, s: &str, r: Rect, size: f32, weight: u16, color: Color) {
         self.p.text(s, r, Self::style(size, weight, color, Align::Right));
+    }
+    /// A number that changes before one's eyes.
+    pub fn digits(&mut self, name: &'static str, s: &str, r: Rect, style: TextStyle) {
+        if self.st.cfg.look.fx.roll {
+            self.out.digits.push((name, r, s.into(), style));
+        } else {
+            self.p.text(s, r, style);
+        }
     }
     /// Wrapped text. Returns its height.
     pub fn para(&self, s: &str, r: Rect, size: f32, color: Color) -> f32 {

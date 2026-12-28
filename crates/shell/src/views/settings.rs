@@ -241,6 +241,13 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Light from the music"), tr("A soft glow around it on the bar, in the colour of the cover"), cfg.look.album_glow, |c| c.look.album_glow ^= true);
             l.toggle(tr("Cover as a record"), tr("It turns while the music plays"), cfg.look.vinyl, |c| c.look.vinyl ^= true);
             l.toggle(tr("Line around the window in front"), tr("Thin, in the accent colour"), cfg.look.edge, |c| c.look.edge ^= true);
+            l.section(tr("Little effects"));
+            l.toggle(tr("Panels flow into each other"), tr("One turns into the next instead of closing"), cfg.look.fx.flow, |c| c.look.fx.flow ^= true);
+            l.toggle(tr("Glass shines at the pointer"), "", cfg.look.fx.gleam, |c| c.look.fx.gleam ^= true);
+            l.toggle(tr("Figures turn over"), tr("In the clock, the timer and the volume"), cfg.look.fx.roll, |c| c.look.fx.roll ^= true);
+            l.toggle(tr("Buttons give way"), "", cfg.look.fx.press, |c| c.look.fx.press ^= true);
+            l.toggle(tr("New colours spread from the click"), "", cfg.look.fx.tide, |c| c.look.fx.tide ^= true);
+            l.toggle(tr("Greeting at the start"), tr("The bar puts itself together"), cfg.look.fx.hello, |c| c.look.fx.hello ^= true);
             if !st.look.animations {
                 l.note(tr("Animation effects are switched off in Windows, so everything appears at once here too."));
             }

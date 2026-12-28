@@ -2,7 +2,7 @@
 //! started they cost the program nothing. Sizes are physical pixels.
 use crate::gfx::{Gfx, Layer};
 use crate::glass::{fade, go, put, span, ui_color};
-use crate::painter::{Bitmap, Painter, TextStyle};
+use crate::painter::{Align, Bitmap, Painter, TextStyle};
 use smooth_motion::Spring;
 use smooth_shapes::color::Color;
 use smooth_shapes::{rect, Rect};
@@ -313,6 +313,93 @@ pub fn soft_edges(gfx: &Gfx, strip: &Layer, scroller: &Visual, y: f32, view: f32
     strip.visual.SetBrush(&b)
 }
 
+/// Numbers that turn over: only the figures that change move, up when it gets more and down when less.
+pub struct Digits {
+    pub visual: ContainerVisual,
+    text: String,
+    style: TextStyle,
+    at: Rect,
+    /// From the last one to the first.
+    now: Vec<(char, Layer)>,
+}
+/// Room around a figure for what sticks out of it, in units of the interface.
+const ROOM: f32 = 3.0;
+impl Digits {
+    /// `at` is in units of the interface, as is the text.
+    pub fn new(gfx: &Rc<Gfx>, at: Rect, k: f32, text: &str, style: TextStyle) -> Result<Digits> {
+        let mut d = Digits { visual: gfx.compositor.CreateContainerVisual()?, text: String::new(), style, at, now: vec![] };
+        d.set(gfx, at, k, text, style, None, Duration::ZERO)?;
+        Ok(d)
+    }
+    pub fn stale(&self) -> bool {
+        self.now.iter().any(|d| d.1.stale())
+    }
+    /// Show another number. What is on its way out comes back, to be removed after `time`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set(&mut self, gfx: &Rc<Gfx>, at: Rect, k: f32, text: &str, style: TextStyle, on: Option<Spring>, time: Duration) -> Result<Vec<Visual>> {
+        self.visual.SetOffset(v3((at.x * k).round(), (at.y * k).round()))?;
+        let fresh = self.now.is_empty() || self.style != style || self.at.h != at.h || self.stale();
+        if !fresh && self.text == text && self.at.w == at.w {
+            self.at = at;
+            return Ok(vec![]);
+        }
+        let more = more(&self.text, text);
+        let kids = self.visual.Children()?;
+        let mut old = std::mem::take(&mut self.now);
+        if fresh {
+            for (_, l) in old.drain(..) {
+                kids.Remove(&l.visual)?;
+            }
+        }
+        (self.text, self.style, self.at) = (text.into(), style, at);
+        let sh = &gfx.shared;
+        let width = |s: &str| sh.measure(s, style.size, style.weight, None).0;
+        let left = match style.align {
+            Align::Left => 0.0,
+            Align::Center => (at.w - width(text)) / 2.0,
+            Align::Right => at.w - width(text),
+        };
+        let far = (style.size * 0.75 * k).round() * if more { 1.0 } else { -1.0 };
+        let mut out: Vec<Visual> = vec![];
+        let mut old = old.into_iter();
+        for (i, ch) in text.char_indices().rev() {
+            let x = ((left + width(&text[..i]) - ROOM) * k).round();
+            let was = old.next();
+            if let Some((c, l)) = was {
+                if c == ch {
+                    glide(&l.visual, x, 0.0, on)?;
+                    self.now.push((c, l));
+                    continue;
+                }
+                go(&l.visual, h!("Offset.Y"), None, -far, on, Duration::ZERO)?;
+                fade(&l.visual, None, 0.0, time, Duration::ZERO)?;
+                out.push(l.visual.cast()?);
+            }
+            let l = gfx.layer()?;
+            let s = ch.to_string();
+            let w = width(&s).max(1.0) + 2.0 * ROOM;
+            l.paint(w, at.h, k, |p| p.text(&s, rect(ROOM, 0.0, w + 40.0, at.h), TextStyle { align: Align::Left, ..style }))?;
+            l.visual.SetOffset(v3(x, 0.0))?;
+            if !fresh {
+                go(&l.visual, h!("Offset.Y"), Some(far), 0.0, on, Duration::ZERO)?;
+                fade(&l.visual, Some(0.0), 1.0, time, Duration::ZERO)?;
+            }
+            kids.InsertAtTop(&l.visual)?;
+            self.now.push((ch, l));
+        }
+        for (_, l) in old {
+            fade(&l.visual, None, 0.0, time, Duration::ZERO)?;
+            out.push(l.visual.cast()?);
+        }
+        Ok(out)
+    }
+}
+/// Whether the second number is the larger one.
+fn more(a: &str, b: &str) -> bool {
+    let n = |s: &str| s.chars().filter(|c| c.is_ascii_digit()).collect::<String>().parse::<u64>().unwrap_or(0);
+    n(b) >= n(a)
+}
+
 /// The blinking line in a text field.
 pub struct Caret {
     pub visual: SpriteVisual,
@@ -370,5 +457,14 @@ impl Lens {
         a.InsertKeyFrame(1.0, k)?;
         a.SetDuration(span(time.max(Duration::from_millis(1))))?;
         self.props.StartAnimation(h!("k"), &a)
+    }
+}
+
+#[cfg(test)]
+mod digit_tests {
+    #[test]
+    fn numbers_know_their_way() {
+        assert!(super::more("19:59", "20:00") && !super::more("0:10", "0:09") && !super::more("23:59", "0:00"));
+        assert!(super::more("9 %", "10 %") && !super::more("40 %", "35 %"));
     }
 }

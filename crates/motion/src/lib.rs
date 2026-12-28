@@ -252,6 +252,22 @@ impl Motion {
             self.time(560.0)
         }
     }
+    /// New colours spreading over a piece of glass.
+    pub fn tide(&self) -> Duration {
+        self.time(620.0)
+    }
+    /// How long they need to get as far as `far` pixels away.
+    pub fn tide_at(&self, far: f32) -> Duration {
+        self.time((far / 5.0).clamp(0.0, 320.0))
+    }
+    /// The bar putting itself together: when what is `far` (0-1) from its middle sets out.
+    pub fn gather(&self, far: f32) -> Duration {
+        self.time(170.0 + 380.0 * far.clamp(0.0, 1.0))
+    }
+    /// A strip that unrolls from its middle.
+    pub fn unroll(&self) -> Option<Spring> {
+        self.spring(8.5, 0.9)
+    }
     /// Hover and press feedback drawn by the app itself.
     pub fn feedback(&self) -> Option<Spring> {
         self.spring(32.0, 1.0)

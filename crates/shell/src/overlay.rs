@@ -2,7 +2,7 @@
 use crate::clips::Flight;
 use crate::layout;
 use crate::state::*;
-use crate::surface::{px, Cx, Place, Surface};
+use crate::surface::{px, tide, Cx, Place, Surface};
 use crate::ui::{Ctx, Spot};
 use crate::views;
 use crate::win;
@@ -11,6 +11,7 @@ use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::Glow;
 use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, Glass, GlassStyle, Layer, Shape, Thumbs};
+use smooth_core::color::Color;
 use smooth_core::config::{Arrive, Edge, Island};
 use smooth_core::{rect, Rect};
 use smooth_motion::Motion;
@@ -187,6 +188,8 @@ pub struct Overlay {
     /// Something is full screen here, and the edge belongs to it.
     kept_off: bool,
     hide_at: Option<Instant>,
+    /// The program has just started, and the bar puts itself together.
+    pub hello: bool,
 }
 
 impl Overlay {
@@ -249,6 +252,7 @@ impl Overlay {
             unseen: false,
             kept_off: false,
             hide_at: None,
+            hello: false,
         };
         win::visible(show, true);
         win::visible(input, true);
@@ -270,7 +274,8 @@ impl Overlay {
     }
 
     /// Glass made of a blurred picture of the wallpaper; `None` for live blur or a plain colour.
-    pub fn restyle(&mut self, st: &State, motion: Motion, solid: bool, wall: Option<&Rc<Bitmap>>) -> Result<()> {
+    /// The new colours spread from `from`, a point of this screen in pixels.
+    pub fn restyle(&mut self, st: &State, motion: Motion, solid: bool, wall: Option<&Rc<Bitmap>>, from: Option<(f32, f32)>) -> Result<()> {
         let backdrop = match wall {
             _ if solid => Backdrop::Solid,
             Some(b) => {
@@ -286,10 +291,14 @@ impl Overlay {
         self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st))?;
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
-            s.redo(&cx, &self.style)?;
+            s.redo(&cx, &self.style, from)?;
         }
         if let Some(s) = &self.slab {
             s.glass.style(&self.style, &st.pal)?;
+            if let Some(p) = from {
+                let t = tide(motion, px(s.rect, self.scale), p);
+                s.glass.melt(t.after, t.time)?;
+            }
         }
         self.target = None;
         Ok(())
@@ -370,6 +379,15 @@ impl Overlay {
         let first = self.bar.is_empty();
         let unseen = std::mem::take(&mut self.unseen);
 
+        // A panel that closes while another one opens elsewhere becomes that one.
+        let flows = st.cfg.look.fx.flow && !motion.reduced;
+        let flowing = |w: &What| flows && !glides(w) && !matches!(w, What::Switcher | What::Windows(_) | What::Shot | What::Island(_));
+        let next = panel.as_ref().map(|p| &p.what).filter(|w| flowing(w));
+        let mut becomes = None;
+        if next.is_some_and(|w| grows_from(st, w).is_none()) {
+            becomes = self.bar.iter().map(|b| &b.1).find(|s| flowing(&s.what)).map(|s| s.glass.target());
+        }
+
         let mut old = std::mem::take(&mut self.bar);
         for (i, r) in &places {
             let what = panel.as_ref().map(|p| &p.what).filter(|w| grows_from(st, w) == Some(*i)).cloned().unwrap_or(What::Island(*i));
@@ -422,7 +440,7 @@ impl Overlay {
         self.lay(st, motion, slab, first || unseen)?;
         self.shine(st, motion, places.iter().find(|p| p.0 == Island::Pill).map(|p| p.1))?;
         self.bare(st, motion, shown.held.map(|h| h.0))?;
-        if first {
+        if first && !self.hello {
             self.carry(st, motion, None, |i| self.shows(i).then_some(true));
         }
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
@@ -447,6 +465,13 @@ impl Overlay {
         let from = |p: &Option<Panel>| p.as_ref().map_or((0.5, 0.5), |p| edge(&p.from));
         let (pop_at, tip_at) = (from(&panel), from(&tip));
         let slots = [(&mut self.pop, floating(&panel, false), pop_at), (&mut self.sheet, floating(&panel, true), (0.5, 0.5)), (&mut self.menu, menu, (0.0, 0.0)), (&mut self.tip, tip, tip_at)];
+        // Whichever of the two is there and will not be.
+        let ends = match &slots {
+            [(pop, None, _), (_, Some(_), _), ..] => pop.as_ref(),
+            [(_, Some(_), _), (sheet, None, _), ..] => sheet.as_ref(),
+            _ => None,
+        };
+        let becomes = becomes.or(ends.filter(|s| flowing(&s.what)).map(|s| s.glass.target()));
         for (slot, want, anchor) in slots {
             match (slot.as_mut(), want) {
                 (Some(s), Some(p)) => {
@@ -465,6 +490,7 @@ impl Overlay {
                     };
                     let time = if p.what == What::Switcher { motion.popover().mul_f32(0.6) } else { motion.popover() };
                     match motion.panel().filter(|_| glides(&p.what)) {
+                        _ if becomes.is_some() && flowing(&p.what) => s.follow(&cx, becomes.unwrap())?,
                         Some(on) => s.glass.slide_in(beyond(r), on)?,
                         None => s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time)?,
                     }
@@ -474,6 +500,8 @@ impl Overlay {
                     let s = slot.take().unwrap();
                     match motion.retreat().filter(|_| glides(&s.what)) {
                         Some(on) => s.glass.slide_out(beyond(s.rect), on, Duration::from_secs_f32(on.settle(0.005)))?,
+                        // The next one lies on it already.
+                        None if becomes.is_some() && flowing(&s.what) => s.glass.pop_out(motion.content_out())?,
                         None => s.glass.pop_out(motion.popover().mul_f32(0.8))?,
                     }
                     self.leaving.push((s, None));
@@ -511,7 +539,27 @@ impl Overlay {
         self.bars.Children()?.InsertAtBottom(&carrier.visual)?;
         glass.show()?;
         self.slab = Some(Slab { glass, carrier, rect: r, glow: None, gone: vec![] });
+        if self.hello {
+            return Ok(());
+        }
         self.carry_slab(st, motion, self.side == Side::Here)
+    }
+    /// Now that it is known what is on the bar, let it put itself together: the strip unrolls from the
+    /// middle, and what is on it follows.
+    pub fn greet(&mut self, st: &State, motion: Motion) {
+        if !self.hello {
+            return;
+        }
+        if self.side == Side::Here {
+            if let Some(s) = &self.slab {
+                let r = s.rect;
+                let small = r.h * 2.0;
+                let _ = s.glass.grow_from(Shape { rect: px(rect(r.cx() - small / 2.0, r.y, small, r.h), self.scale), radius: r.h / 2.0 * self.scale }, motion.unroll());
+            }
+            let _ = self.carry_slab(st, motion, true);
+        }
+        self.carry(st, motion, None, |i| self.shows(i).then_some(true));
+        self.hello = false;
     }
     /// The music lights the strip around it, in the colour of its cover.
     fn shine(&mut self, st: &State, motion: Motion, pill: Option<Rect>) -> Result<()> {
@@ -564,6 +612,23 @@ impl Overlay {
             s.glass.bare(on, motion.popover())?;
         }
         Ok(())
+    }
+    /// The glass under the pointer lights up there.
+    pub fn gleam(&self, st: &State, motion: Motion, at: Option<(f32, f32)>) {
+        let at = at.filter(|_| st.cfg.look.fx.gleam);
+        let k = self.scale;
+        let p = &st.pal;
+        let col = p.accent.mix(Color::WHITE, if p.dark { 0.55 } else { 0.2 }).alpha(if p.dark { 0.75 } else { 0.6 });
+        let lit = |g: &Glass, r: Rect| {
+            let on = at.filter(|(x, y)| r.contains(*x, *y)).map(|(x, y)| (x * k, y * k));
+            let _ = g.gleam(on, col, 120.0 * k, (1.4 * k).max(1.0), motion.popover());
+        };
+        for s in self.bar.iter().map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu].into_iter().flatten()) {
+            lit(&s.glass, s.rect);
+        }
+        if let Some(s) = &self.slab {
+            lit(&s.glass, s.rect);
+        }
     }
     /// Whether a point is on the strip under the islands.
     pub fn on_slab(&self, x: f32, y: f32) -> bool {
@@ -819,7 +884,7 @@ impl Overlay {
         let (first, last) = list.iter().map(|l| far(l.1.rect)).fold((f32::MAX, 0.0f32), |a, f| (a.0.min(f), a.1.max(f)));
         let mut longest = Duration::ZERO;
         for (i, s, c, on) in list {
-            if i == Island::Tasks {
+            if i == Island::Tasks && !self.hello {
                 // Out of the way at once, straight down.
                 let below = Away { x: 0.0, y: (s.rect.h + 8.0) * self.scale, scale: 1.0 };
                 let _ = if on { c.enter(below, motion.dart(), motion.wave(200.0), motion.content_out()) } else { c.leave(below, motion.dart(), Duration::ZERO, motion.popover()) };
@@ -829,7 +894,7 @@ impl Overlay {
             // Gathered under the pointer, from where they spread out.
             let pull = if self.alone { 0.0 } else { ((x - s.rect.cx()) * 0.24).clamp(-150.0, 150.0) * self.scale };
             let _ = if on {
-                let after = motion.wave(f - first);
+                let after = if self.hello { motion.gather(f / x.max(1.0)) } else { motion.wave(f - first) };
                 if i == Island::Apps {
                     let _ = s.page.emerge(&cx, x - s.rect.x, after);
                 }

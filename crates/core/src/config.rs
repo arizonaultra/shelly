@@ -248,12 +248,35 @@ pub struct Look {
     pub vinyl: bool,
     /// A line in the accent colour around the window in front.
     pub edge: bool,
+    pub fx: Effects,
     pub night: Night,
     /// The hour it begins.
     pub night_from: u32,
     /// Somebody has decided otherwise, until then (local seconds).
     pub night_until: i64,
     pub night_flip: bool,
+}
+/// The small things that are only there because they are nice.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Effects {
+    /// One panel turns into the next.
+    pub flow: bool,
+    /// The edge of the glass shines near the pointer.
+    pub gleam: bool,
+    /// Figures turn over.
+    pub roll: bool,
+    /// Buttons give way under the finger.
+    pub press: bool,
+    /// New colours spread from the click.
+    pub tide: bool,
+    /// The bar puts itself together when it starts.
+    pub hello: bool,
+}
+impl Default for Effects {
+    fn default() -> Self {
+        Self { flow: true, gleam: true, roll: true, press: true, tide: true, hello: true }
+    }
 }
 /// The hour the night ends.
 const MORNING: i64 = 7;
@@ -418,6 +441,7 @@ impl Default for Look {
             album_glow: true,
             vinyl: true,
             edge: true,
+            fx: Effects::default(),
             night: Night::Evening,
             night_from: 21,
             night_until: 0,

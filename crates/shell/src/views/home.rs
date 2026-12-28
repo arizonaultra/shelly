@@ -142,7 +142,7 @@ pub fn draw(ui: &mut Ui) {
     }
     let time = st.clock(minutes(st.now));
     let w = ui.p.measure(&time, 30.0, 600) + 6.0;
-    ui.right(&time, head.cut_right(w), 30.0, 600, c.text);
+    ui.digits("clock", &time, head.cut_right(w), Ui::style(30.0, 600, c.text, Align::Right));
     head.cut_right(10.0);
     ui.text(&greeting(st), rect(head.x, head.y + 2.0, head.w, 26.0), 19.0, 600, c.text);
     ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
@@ -232,7 +232,7 @@ fn volume(ui: &mut Ui, mut r: Rect) {
     let name = format!("{}: {}", tr("Volume"), ui.st.app_name(&ui.st.track.as_ref().map_or(String::new(), |t| t.app.clone())));
     let v = if muted { 0.0 } else { level.clamp(0.0, 1.0) };
     ui.icon_button(r.cut_left(28.0).center(28.0, 28.0), super::bar::loudness(level, muted), if muted { tr("Unmute") } else { tr("Mute") }, mute);
-    ui.right(&format!("{:.0} %", v * 100.0), r.cut_right(44.0), 11.5, 400, c.dim);
+    ui.digits("volume", &format!("{:.0} %", v * 100.0), r.cut_right(44.0), Ui::style(11.5, 400, c.dim, Align::Right));
     r.cut_left(8.0);
     let line = r.center(r.w, 14.0);
     let bar = rect(line.x, line.cy() - 2.0, line.w, 4.0);
@@ -362,7 +362,7 @@ fn timer(ui: &mut Ui, r: Rect) {
         let ring = a.cut_left(34.0);
         ui.p.ring(ring.cx(), ring.cy(), 13.0, 3.2, left / t.total.max(1) as f32, c.accent, c.track);
         a.cut_left(10.0);
-        ui.text(&countdown(left.ceil() as i64), a.cut_left(86.0), 20.0, 600, c.text);
+        ui.digits("timer", &countdown(left.ceil() as i64), a.cut_left(86.0), Ui::style(20.0, 600, c.text, Align::Left));
         ui.icon_button(a.cut_right(34.0), g::CLOSE, tr("End"), Act::TimerStop);
         a.cut_right(4.0);
         let (gl, l) = if t.paused.is_some() { (g::PLAY, tr("Resume")) } else { (g::PAUSE, tr("Pause")) };

@@ -304,6 +304,92 @@ pub fn bloom(gfx: &Gfx, r: Rect, radius: f32, at: (f32, f32), col: Color, time: 
     shine(&v, &[(0.0, 0.7), (0.15, 1.0), (0.4, 0.75), (1.0, 0.0)], time)?;
     Ok(spot)
 }
+/// New colours that spread from a point over what was there before.
+#[derive(Clone, Copy, Debug)]
+pub struct Tide {
+    /// Where it starts, in pixels of the visual it is used on.
+    pub at: (f32, f32),
+    /// How far it has to go.
+    pub reach: f32,
+    pub after: Duration,
+    pub time: Duration,
+}
+impl Tide {
+    /// The same, seen from a visual that lies at this place.
+    pub fn from(self, x: f32, y: f32) -> Tide {
+        Tide { at: (self.at.0 - x, self.at.1 - y), ..self }
+    }
+    pub fn end(&self) -> Duration {
+        self.after + self.time
+    }
+    fn grow(&self, o: &impl Interface, name: &HSTRING, to: f32) -> Result<()> {
+        self.turn(o, name, 0.0, to)
+    }
+    fn turn(&self, o: &impl Interface, name: &HSTRING, from: f32, to: f32) -> Result<()> {
+        let o: CompositionObject = o.cast()?;
+        let c = o.Compositor()?;
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        a.InsertKeyFrame(0.0, from)?;
+        a.InsertKeyFrameWithEasingFunction(1.0, to, &c.CreateCubicBezierEasingFunction(Vector2 { X: 0.35, Y: 0.1 }, Vector2 { X: 0.35, Y: 1.0 })?)?;
+        a.SetDuration(span(self.time))?;
+        a.SetDelayTime(span(self.after))?;
+        a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
+        o.StartAnimation(name, &a)
+    }
+    /// It is seen only where the tide has been.
+    pub fn uncover(&self, v: &Visual) -> Result<()> {
+        let c = v.Compositor()?;
+        // A box with round corners, the cheapest shape to clip with.
+        let geo = c.CreateRoundedRectangleGeometry()?;
+        let r = self.reach;
+        self.turn(&geo, h!("Offset.X"), self.at.0, self.at.0 - r)?;
+        self.turn(&geo, h!("Offset.Y"), self.at.1, self.at.1 - r)?;
+        for n in [h!("Size.X"), h!("Size.Y")] {
+            self.grow(&geo, n, r * 2.0)?;
+        }
+        for n in [h!("CornerRadius.X"), h!("CornerRadius.Y")] {
+            self.grow(&geo, n, r)?;
+        }
+        v.SetClip(&c.CreateGeometricClipWithGeometry(&geo)?)
+    }
+    /// It is seen only where the tide has not been yet.
+    pub fn cover(&self, l: &Layer) -> Result<()> {
+        let c = l.visual.Compositor()?;
+        let g = c.CreateRadialGradientBrush()?;
+        g.SetMappingMode(CompositionMappingMode::Absolute)?;
+        g.SetEllipseCenter(Vector2 { X: self.at.0, Y: self.at.1 })?;
+        for (at, a) in [(0.0, 0.0), (0.985, 0.0), (1.0, 1.0)] {
+            g.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(Color::WHITE.alpha(a)))?)?;
+        }
+        for n in [h!("EllipseRadius.X"), h!("EllipseRadius.Y")] {
+            self.grow(&g, n, self.reach)?;
+        }
+        let m = c.CreateMaskBrush()?;
+        m.SetSource(l.brush())?;
+        m.SetMask(&g)?;
+        l.visual.SetBrush(&m)
+    }
+    /// The light on its front.
+    pub fn crest(&self, gfx: &Gfx, col: Color) -> Result<Visual> {
+        let c = &gfx.compositor;
+        let b = c.CreateRadialGradientBrush()?;
+        for (at, k) in [(0.0, 0.0), (0.62, 0.0), (0.93, 1.0), (1.0, 0.0)] {
+            b.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(col.alpha(col.a * k)))?)?;
+        }
+        let v = c.CreateSpriteVisual()?;
+        let r = self.reach;
+        v.SetSize(Vector2 { X: r * 2.0, Y: r * 2.0 })?;
+        v.SetOffset(Vector3 { X: self.at.0 - r, Y: self.at.1 - r, Z: 0.0 })?;
+        v.SetCenterPoint(Vector3 { X: r, Y: r, Z: 0.0 })?;
+        v.SetBrush(&b)?;
+        for n in [h!("Scale.X"), h!("Scale.Y")] {
+            self.grow(&v, n, 1.0)?;
+        }
+        // It is not cut off at the far corner.
+        fade(&v, Some(1.0), 0.0, self.time.mul_f32(0.45), self.after + self.time.mul_f32(0.55))?;
+        v.cast()
+    }
+}
 /// Brightness over time.
 fn shine(v: &SpriteVisual, keys: &[(f32, f32)], time: Duration) -> Result<()> {
     let a = v.Compositor()?.CreateScalarKeyFrameAnimation()?;
