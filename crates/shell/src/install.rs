@@ -64,9 +64,13 @@ fn files_shortcut() -> PathBuf {
 
 /// Ask the running copy to leave, and wait until its file is free.
 fn stop(file: &Path) -> Done {
-    call(Call::Quit);
+    let pid = call(Call::Quit);
     crate::files::close_all();
-    for _ in 0..60 {
+    for n in 0..100 {
+        // It has kept what it must keep before anything else, and got stuck after that.
+        if let Some(p) = pid.filter(|p| n == 60 && !crate::guard::ended(*p, Duration::ZERO)) {
+            smooth_platform::wins::end(p);
+        }
         if !file.exists() || std::fs::OpenOptions::new().write(true).open(file).is_ok() {
             return Ok(());
         }

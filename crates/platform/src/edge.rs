@@ -37,6 +37,8 @@ pub fn front(h: isize, colour: [u8; 3]) {
                 {
                     let mut on = ON.lock().unwrap();
                     if *on == (h, c) {
+                        // Whoever ends the line must not have to wait until the next window comes.
+                        drop(on);
                         next = rx.recv().ok();
                         continue;
                     }
@@ -79,6 +81,20 @@ pub fn off() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn it_can_be_ended_while_nothing_happens() {
+        // There is no such window; that does not matter here.
+        for _ in 0..3 {
+            front(0x7fff_fff0, [1, 2, 3]);
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        let (tx, rx) = channel();
+        thread("end", move || {
+            off();
+            let _ = tx.send(());
+        });
+        assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok(), "stuck");
+    }
     #[test]
     fn the_line_ends_in_its_colour() {
         assert_eq!(mix([0xc0, 0x84, 0xfc], STEPS), 0x00fc_84c0);
