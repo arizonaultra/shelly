@@ -391,6 +391,33 @@ fn pin(list: &[u8]) -> Option<Shortcut> {
     }
 }
 
+/// The newest files that lie in these folders themselves, for when Windows does not keep a list of documents.
+pub fn fresh(dirs: &[String], max: usize) -> Vec<(String, String)> {
+    use std::os::windows::fs::MetadataExt;
+    use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM};
+    const NOT: u32 = FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0 | FILE_ATTRIBUTE_DIRECTORY.0;
+    let mut v = vec![];
+    // Do not wake a sleeping network share just to list it.
+    for d in dirs.iter().filter(|d| !d.starts_with(r"\\")) {
+        for f in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let Ok(m) = f.metadata() else { continue };
+            let p = f.path();
+            let ext = p.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+            // Shortcuts, and what is still being downloaded or written.
+            if m.file_attributes() & NOT == 0 && !["lnk", "url", "tmp", "part", "crdownload", "opdownload", "ini", "log"].contains(&ext.as_str()) {
+                v.push((m.last_write_time(), f.file_name().to_string_lossy().into_owned(), p.to_string_lossy().into_owned()));
+            }
+        }
+    }
+    v.sort_by_key(|x| std::cmp::Reverse(x.0));
+    let mut out: Vec<(String, String)> = vec![];
+    for (_, name, path) in v {
+        if out.len() < max && !out.iter().any(|o| o.1 == path) {
+            out.push((name, path));
+        }
+    }
+    out
+}
 /// Recently used documents, newest first: name and full path.
 pub fn recent(max: usize) -> Vec<(String, String)> {
     let Some(dir) = std::env::var_os("APPDATA") else { return vec![] };

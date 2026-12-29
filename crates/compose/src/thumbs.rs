@@ -8,6 +8,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::System::LibraryLoader::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_numerics::Matrix3x2;
 
 type Shared = unsafe extern "system" fn(HWND, HWND, u32, *const DWM_THUMBNAIL_PROPERTIES, *mut c_void, *mut *mut c_void, *mut isize) -> HRESULT;
@@ -241,6 +242,65 @@ impl Pic {
     }
 }
 
+/// The window shrinks into this point of the screen. It is hidden (cloaked) afterwards.
+pub fn fly(win: isize, to: (i32, i32), time: Duration) -> Result<()> {
+    unsafe {
+        let source = HWND(win as _);
+        let mut r = RECT::default();
+        DwmGetWindowAttribute(source, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as _, size_of::<RECT>() as u32)?;
+        // Just as big as it has to be: something that covers the screen counts as a game.
+        let (x, y) = (r.left.min(to.0 - 40), r.top.min(to.1 - 40));
+        let (w, h) = (r.right.max(to.0 + 40) - x, r.bottom.max(to.1 + 40) - y);
+        let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED;
+        let ghost = Ghost(CreateWindowExW(ex, w!("Static"), w!(""), WS_POPUP, x, y, w, h, None, None, None, None)?);
+        let mut t = Thumbs::new(ghost.0 .0 as isize);
+        let at = rect((r.left - x) as f32, (r.top - y) as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32);
+        let pic = t.add(win, at, 8.0, Duration::ZERO).ok_or_else(|| Error::from(E_FAIL))?;
+        let (Some(page), Some(tree)) = (&pic.page, &t.tree) else {
+            t.drop_pic(pic);
+            return Err(E_FAIL.into());
+        };
+        let e = tree.dev.CreateEffectGroup()?;
+        e.SetOpacity2(1.0)?;
+        page.SetEffect(&e)?;
+        t.commit();
+        let _ = ShowWindow(ghost.0, SW_SHOWNOACTIVATE);
+        // Its picture is there before it goes itself.
+        let _ = DwmFlush();
+        let _ = DwmFlush();
+        let on: BOOL = true.into();
+        DwmSetWindowAttribute(source, DWMWA_CLOAK, &on as *const _ as _, 4)?;
+        let (q, k) = (pic.fills, pic.k);
+        let end = ((to.0 - x) as f32, (to.1 - y) as f32);
+        let born = Instant::now();
+        loop {
+            let p = (born.elapsed().as_secs_f32() / time.as_secs_f32()).min(1.0);
+            // It gets smaller first and then falls.
+            let small = 1.0 - (1.0 - p).powf(2.2);
+            let far = p * p * (3.0 - 2.0 * p);
+            let s = 1.0 + (44.0 / q.w.max(q.h) - 1.0) * small;
+            let (cx, cy) = (q.cx() + (end.0 - q.cx()) * far, q.cy() + (end.1 - q.cy()) * far.powf(1.25));
+            page.SetTransform2(&Matrix3x2 { M11: k * s, M12: 0.0, M21: 0.0, M22: k * s, M31: cx - q.w * s / 2.0, M32: cy - q.h * s / 2.0 })?;
+            e.SetOpacity2(1.0 - ((p - 0.55) / 0.45).clamp(0.0, 1.0).powi(2))?;
+            t.commit();
+            if p >= 1.0 {
+                break;
+            }
+            let _ = DwmFlush();
+        }
+        t.drop_pic(pic);
+        Ok(())
+    }
+}
+struct Ghost(HWND);
+impl Drop for Ghost {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyWindow(self.0);
+        }
+    }
+}
+
 /// The same way for the compositor, or nothing if it has already arrived.
 fn way(t: &Tree, a: &Animated, now: Instant) -> Result<Option<IDCompositionAnimation>> {
     let (v, end) = a.pieces(now);
@@ -305,8 +365,6 @@ mod tests {
     use super::*;
     use smooth_motion::Spring;
     use windows::Win32::Graphics::Gdi::*;
-
-    use windows::Win32::UI::WindowsAndMessaging::*;
 
     fn window(ex: WINDOW_EX_STYLE, x: i32, y: i32, w: i32, h: i32) -> HWND {
         unsafe { CreateWindowExW(ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Static"), w!("smooth-thumbs"), WS_POPUP | WS_VISIBLE, x, y, w, h, None, None, None, None).unwrap() }

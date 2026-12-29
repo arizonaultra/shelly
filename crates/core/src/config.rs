@@ -61,6 +61,18 @@ choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
 choice!(Lang { Auto, En, Pl, Ru });
+impl Lang {
+    /// The one to speak, where Windows speaks `system`.
+    pub fn tongue(self, system: crate::i18n::Tongue) -> crate::i18n::Tongue {
+        use crate::i18n::Tongue;
+        match self {
+            Lang::Auto => system,
+            Lang::En => Tongue::En,
+            Lang::Pl => Tongue::Pl,
+            Lang::Ru => Tongue::Ru,
+        }
+    }
+}
 choice!(Size { Normal, Small, Large, Larger });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
 
@@ -188,10 +200,69 @@ pub struct Tools {
     pub ways: String,
     /// After how many minutes without anybody the clock covers the screen; 0: never.
     pub rest: u32,
+    /// New downloads go to their folders, see `sorting`: whether, the folder of each kind, and rules of one's own.
+    pub sort: bool,
+    pub sorts: Vec<(String, String)>,
+    pub sort_own: String,
+    pub off: Off,
+}
+choice!(
+    /// What a timer does with the computer in the end.
+    End { Sleep, ShutDown, Restart, Hibernate, SignOut, Lock }
+);
+/// How the timer that switches the computer off was set last.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Off {
+    pub end: End,
+    /// At a time of the day, not after some time.
+    pub at: bool,
+    /// Hours, minutes and seconds until then.
+    pub span: [u32; 3],
+    /// Hours and minutes of the day.
+    pub time: [u32; 2],
+    /// Programs may keep it from happening, for what was not saved.
+    pub gentle: bool,
+    /// The computer does not fall asleep before.
+    pub hold: bool,
+    /// Copies and renders are finished first.
+    pub wait: bool,
+}
+impl Default for Off {
+    fn default() -> Self {
+        Self { end: End::Sleep, at: false, span: [0, 30, 0], time: [23, 30], gentle: true, hold: true, wait: true }
+    }
+}
+impl Off {
+    /// Seconds from now, where `now` is a local time.
+    pub fn secs(&self, now: i64) -> i64 {
+        match self.at {
+            true => (self.time[0] as i64 * 3600 + self.time[1] as i64 * 60 - now.rem_euclid(86400) - 1).rem_euclid(86400) + 1,
+            false => self.span[0] as i64 * 3600 + self.span[1] as i64 * 60 + self.span[2] as i64,
+        }
+    }
+    /// One of the numbers goes up or down, and round.
+    pub fn step(&mut self, unit: usize, by: i32) {
+        let n = if unit == 0 { 24 } else { 60 };
+        let v = if self.at { &mut self.time[unit.min(1)] } else { &mut self.span[unit.min(2)] };
+        *v = (*v as i32 + by).rem_euclid(n) as u32;
+    }
+}
+#[test]
+fn the_time_until_then() {
+    let mut o = Off { at: true, time: [23, 30], ..Default::default() };
+    let day = 20_000 * 86400;
+    assert_eq!((o.secs(day + 23 * 3600), o.secs(day + 23 * 3600 + 1800), o.secs(day + 23 * 3600 + 1801)), (1800, 86400, 86399));
+    o.step(1, -31);
+    o.step(0, 1);
+    assert_eq!(o.time, [0, 59]);
+    o.at = false;
+    o.step(2, -1);
+    assert_eq!((o.span, o.secs(day)), ([0, 30, 59], 1859));
 }
 impl Default for Tools {
     fn default() -> Self {
-        Self { sound: true, zones: true, ways: crate::zones::USUAL.into(), rest: 10 }
+        Self { sound: true, zones: true, ways: crate::zones::USUAL.into(), rest: 10, sort: false, sorts: vec![], sort_own: String::new(), off: Off::default() }
     }
 }
 
@@ -221,6 +292,8 @@ pub struct General {
     pub top_key: bool,
     /// Win+Shift and a letter for what is in Quick settings.
     pub tile_keys: bool,
+    /// Holding the Windows key down shows what goes with it.
+    pub hint_key: bool,
     pub clock: Clock,
     pub week_starts_monday: bool,
     pub welcomed: bool,
@@ -276,10 +349,18 @@ pub struct Effects {
     pub hello: bool,
     /// Rain and snow fall behind the weather on the bar.
     pub fall: bool,
+    /// The glass is a little warmer when the sun is low, and cooler at noon.
+    pub sun: bool,
+    /// Icons of what is being started hop until it is there.
+    pub bounce: bool,
+    /// Copies, the timer and a recording draw a line around the pill.
+    pub thread: bool,
+    /// Windows of the file manager go into their icon.
+    pub nest: bool,
 }
 impl Default for Effects {
     fn default() -> Self {
-        Self { flow: true, gleam: true, roll: true, press: true, tide: true, hello: true, fall: true }
+        Self { flow: true, gleam: true, roll: true, press: true, tide: true, hello: true, fall: true, sun: true, bounce: true, thread: true, nest: true }
     }
 }
 /// The hour the night ends.
@@ -324,6 +405,8 @@ pub struct Bar {
     pub hidden_apps: Vec<String>,
     pub icons: BTreeMap<String, String>,
     pub start_pins: Option<Vec<String>>,
+    /// Files and folders next to them.
+    pub start_files: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -351,6 +434,8 @@ pub struct SearchCfg {
     pub engine: Engine,
     pub files: bool,
     pub recent: bool,
+    /// Columns of signs beside Start: folders on one side, tools on the other.
+    pub sides: bool,
     /// Every app below the pins in Start; without it the search still finds them.
     pub all_apps: bool,
 }
@@ -423,6 +508,7 @@ impl Default for General {
             layout_keys: true,
             top_key: true,
             tile_keys: true,
+            hint_key: true,
             clock: Clock::Auto,
             week_starts_monday: true,
             welcomed: false,
@@ -472,6 +558,7 @@ impl Default for Bar {
             hidden_apps: vec![],
             icons: BTreeMap::new(),
             start_pins: None,
+            start_files: vec![],
         }
     }
 }
@@ -487,7 +574,7 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, files: true, recent: true, all_apps: true }
+        Self { engine: Engine::Google, files: true, recent: true, sides: true, all_apps: true }
     }
 }
 impl Default for Alerts {

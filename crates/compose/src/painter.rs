@@ -410,8 +410,12 @@ impl<'a> Painter<'a> {
     }
     /// The same, turned clockwise by so many degrees.
     pub fn icon_turned(&self, glyph: char, a: Rect, size: f32, col: Color, degrees: f32) {
+        self.turned((a.cx(), a.cy()), degrees, |p| p.icon(glyph, a, size, col));
+    }
+    /// What is drawn is turned clockwise round a point.
+    pub fn turned(&self, (cx, cy): (f32, f32), degrees: f32, draw: impl FnOnce(&Painter)) {
         let ((sin, cos), b) = (degrees.to_radians().sin_cos(), &self.base);
-        let (x, y) = (a.cx() - a.cx() * cos + a.cy() * sin, a.cy() - a.cx() * sin - a.cy() * cos);
+        let (x, y) = (cx - cx * cos + cy * sin, cy - cx * sin - cy * cos);
         let turned = Matrix3x2 {
             M11: cos * b.M11 + sin * b.M21,
             M12: cos * b.M12 + sin * b.M22,
@@ -421,7 +425,7 @@ impl<'a> Painter<'a> {
             M32: x * b.M12 + y * b.M22 + b.M32,
         };
         unsafe { self.dc.SetTransform(&turned) }
-        self.icon(glyph, a, size, col);
+        draw(self);
         unsafe { self.dc.SetTransform(&self.base) }
     }
     fn upload(&self, b: &Bitmap) -> Option<ID2D1Bitmap1> {

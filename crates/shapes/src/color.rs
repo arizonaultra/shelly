@@ -180,6 +180,23 @@ pub struct Palette {
 }
 
 impl Palette {
+    /// White or grey was chosen, so only brightness can tell things apart.
+    pub fn colourless(&self) -> bool {
+        self.accent.hsl().1 < 0.12
+    }
+    /// Glass in the light of the hour: towards 1 a little warmer, towards -1 a little cooler.
+    pub fn daylight(mut self, k: f32) -> Self {
+        let to = match (k > 0.0, self.dark) {
+            (true, true) => rgb(0x7a3a14),
+            (true, false) => rgb(0xffcf96),
+            (false, true) => rgb(0x164a86),
+            (false, false) => rgb(0xb8d8ff),
+        };
+        for c in [&mut self.tint.0, &mut self.tint.1, &mut self.solid] {
+            *c = c.mix(to.alpha(c.a), 0.17 * k.abs().min(1.0));
+        }
+        self
+    }
     /// For the evening: less blue, and darker.
     pub fn warm(mut self) -> Self {
         let t = |c: Color, to: Color, k: f32| c.mix(to.alpha(c.a), k);

@@ -82,7 +82,10 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             vec![Some(first), None, bad(g::DELETE, tr("Uninstall"), Act::Uninstall(id.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
         }
         Menu::File(path) => {
-            vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())), i(g::COPY, tr("Copy the path"), Act::Copy(path.clone()))]
+            vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())), i(g::COPY, tr("Copy the path"), Act::Copy(path.clone())), None, {
+                let on = st.cfg.bar.start_files.contains(path);
+                i(if on { g::UNPIN } else { g::PIN }, if on { tr("Unpin from Start") } else { tr("Pin to Start") }, Act::StartFile(path.clone(), !on))
+            }]
         }
         Menu::Bar => {
             let mut v = vec![];

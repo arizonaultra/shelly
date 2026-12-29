@@ -161,7 +161,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(app_hit(st, &a.id, s + known));
         }
     }
-    let commands: [(&'static str, char, Act); 27] = [
+    let commands: [(&'static str, char, Act); 28] = [
         ("Guide", g::INFO, Act::Open(What::Tour(0))),
         ("Settings", g::SETTINGS, Act::Open(What::Settings(Page::General))),
         ("Lock", g::LOCK, Act::Session(Session::Lock)),
@@ -185,6 +185,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         ("Rest screen", g::CLOCK, Act::Rest),
         ("Ready looks", g::BRUSH, Act::Open(What::Settings(Page::Look))),
         ("Stay awake", g::EYE, Act::Awake),
+        ("Auto-off", g::MOON, Act::Open(What::Quick(Quick::Sleep))),
         ("Night colours", g::NIGHT, Act::Night),
         ("Scenes", g::SCREEN, Act::Open(What::Quick(Quick::Scenes))),
         ("Task Manager", g::SPEED, Act::Url("taskmgr.exe".into())),

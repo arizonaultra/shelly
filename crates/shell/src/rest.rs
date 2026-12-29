@@ -205,41 +205,49 @@ pub fn paint(c: &mut Canvas, f: &Face, on: Rect, minute: i64) -> Result<()> {
         // Red does not wake the eyes in the dark.
         let main = rgb(if f.night { 0xd8402c } else { 0xf4f4f8 });
         let ink = |size: f32, weight: u16, alpha: f32| Ink { size: size * k, weight, color: main.alpha(alpha), center: true };
-        // With something below it the clock makes room.
-        let more = f.progress.is_some() || !f.title.is_empty();
-        let (size, mid, line) = if more { (500.0, 0.36, 0.655) } else { (620.0, 0.46, 0.88) };
-        let mut big = ink(size, 600, 1.0);
-        big.size *= (on.w * 0.84 / c.width(&f.time, big)?.max(1.0)).min(1.0);
-        // Digits sit a little below the middle of their line.
-        let (cy, high) = (a.y + a.h * mid - big.size * 0.064, big.size * 1.4);
-        c.words(&f.time, rect(a.x, cy - high / 2.0, a.w, high), big)?;
+        let main_line = |c: &Canvas, size: f32| c.width(&f.time, ink(size, 600, 1.0));
         let under = [&f.date, &f.weather].into_iter().filter(|s| !s.is_empty()).map(|s| s.as_str()).collect::<Vec<_>>().join("  ·  ");
-        c.words(&under, rect(a.x, a.y + a.h * line - 24.0 * k, a.w, 48.0 * k), ink(32.0, 400, 0.62))?;
-        let mut low = a.y + a.h * 0.78;
+        if f.title.is_empty() {
+            // With something below it the clock makes room.
+            let (size, mid, line) = if f.progress.is_some() { (500.0, 0.36, 0.655) } else { (620.0, 0.46, 0.88) };
+            let mut big = ink(size, 600, 1.0);
+            big.size *= (on.w * 0.84 / main_line(c, size)?.max(1.0)).min(1.0);
+            // Digits sit a little below the middle of their line.
+            let (cy, high) = (a.y + a.h * mid - big.size * 0.064, big.size * 1.4);
+            c.words(&f.time, rect(a.x, cy - high / 2.0, a.w, high), big)?;
+            c.words(&under, rect(a.x, a.y + a.h * line - 24.0 * k, a.w, 48.0 * k), ink(32.0, 400, 0.62))?;
+        } else {
+            // The cover stands beside the clock, and what is playing below the date.
+            let left = |size: f32, weight: u16, alpha: f32| Ink { center: false, ..ink(size, weight, alpha) };
+            let (side, gap) = (if f.cover.is_some() { 254.0 } else { 0.0 }, if f.cover.is_some() { 62.0 } else { 0.0 });
+            let clock = main_line(c, 360.0)? / k;
+            // All of it gets smaller where it would not fit.
+            let j = k * (on.w * 0.86 / ((side + gap + clock) * k)).min(1.0);
+            let ink = |size: f32, weight: u16, alpha: f32| Ink { size: size * j, ..left(size, weight, alpha) };
+            let x = a.cx() - (side + gap + clock) * j / 2.0;
+            let cy = a.y + a.h * if f.progress.is_some() { 0.43 } else { 0.48 };
+            let top = cy - 200.0 * j;
+            if let Some(p) = &f.cover {
+                let b = c.bitmap(p)?;
+                let r = rect(x, top, side * j, side * j);
+                let brush = c.on.CreateBitmapBrush(&b, None, None)?;
+                brush.SetOpacity(if f.night { 0.4 } else { 0.92 });
+                brush.SetTransform(&windows_numerics::Matrix3x2 { M11: r.w / p.w as f32, M12: 0.0, M21: 0.0, M22: r.h / p.h as f32, M31: r.x, M32: r.y });
+                c.on.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: edges(r), radiusX: 26.0 * j, radiusY: 26.0 * j }, &brush);
+            }
+            let x = x + (side + gap) * j;
+            let w = clock * j;
+            // The digits are as high as the cover.
+            c.words(&f.time, rect(x - 14.0 * j, top - 173.0 * j, w + 60.0 * j, 560.0 * j), ink(360.0, 600, 1.0))?;
+            c.words(&under, rect(x, top + 281.0 * j, w, 40.0 * j), ink(26.0, 400, 0.55))?;
+            c.words(&f.title, rect(x, top + 322.0 * j, w, 46.0 * j), ink(32.0, 600, 0.94))?;
+            c.words(&f.artist, rect(x, top + 362.0 * j, w, 36.0 * j), ink(24.0, 400, 0.58))?;
+        }
         if let Some((v, what)) = &f.progress {
-            let r = rect(a.cx() - 230.0 * k, a.y + a.h * 0.79, 460.0 * k, 6.0 * k);
+            let r = rect(a.cx() - 230.0 * k, a.y + a.h * 0.82, 460.0 * k, 6.0 * k);
             c.fill(r, 3.0 * k, main.alpha(0.16))?;
             c.fill(rect(r.x, r.y, (r.w * v.clamp(0.0, 1.0)).max(r.h), r.h), 3.0 * k, if f.night { main } else { f.tint })?;
             c.words(&if what.is_empty() { format!("{:.0} %", v * 100.0) } else { format!("{what} · {:.0} %", v * 100.0) }, rect(a.x, r.y - 40.0 * k, a.w, 30.0 * k), ink(20.0, 400, 0.6))?;
-            low = r.bottom() + 42.0 * k;
-        }
-        if !f.title.is_empty() {
-            let size = 92.0 * k;
-            let left = Ink { center: false, ..ink(24.0, 600, 0.94) };
-            let less = Ink { center: false, ..ink(18.0, 400, 0.58) };
-            let w = c.width(&f.title, left)?.max(c.width(&f.artist, less)?).min(620.0 * k);
-            let mut x = a.cx() - (w + size + 24.0 * k) / 2.0;
-            if let Some(p) = &f.cover {
-                let b = c.bitmap(p)?;
-                let r = rect(x, low, size, size);
-                let brush = c.on.CreateBitmapBrush(&b, None, None)?;
-                brush.SetOpacity(if f.night { 0.45 } else { 1.0 });
-                brush.SetTransform(&windows_numerics::Matrix3x2 { M11: r.w / p.w as f32, M12: 0.0, M21: 0.0, M22: r.h / p.h as f32, M31: r.x, M32: r.y });
-                c.on.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: edges(r), radiusX: 16.0 * k, radiusY: 16.0 * k }, &brush);
-                x += size + 24.0 * k;
-            }
-            c.words(&f.title, rect(x, low + 14.0 * k, w + 4.0, 34.0 * k), left)?;
-            c.words(&f.artist, rect(x, low + 50.0 * k, w + 4.0, 28.0 * k), less)?;
         }
         Ok(())
     })

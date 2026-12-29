@@ -17,14 +17,17 @@ pub mod query;
 pub mod quickadd;
 pub mod release;
 pub mod removal;
+pub mod ring;
 pub mod search;
 pub mod series;
 pub mod sides;
+pub mod sorting;
 pub mod stash;
 pub mod store;
 pub mod tasks;
 pub mod toast;
 pub mod tray_menu;
+pub mod treemap;
 pub mod usage;
 pub mod zones;
 

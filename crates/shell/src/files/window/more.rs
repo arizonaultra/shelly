@@ -10,6 +10,13 @@ pub fn read_labels() -> Labels {
     smooth_core::store::load(&labels())
 }
 
+fn faces() -> std::path::PathBuf {
+    util::data_dir().join("folders.json")
+}
+pub fn read_faces() -> Faces {
+    smooth_core::store::load(&faces())
+}
+
 fn notes() -> std::path::PathBuf {
     util::data_dir().join("notes.json")
 }
@@ -107,6 +114,7 @@ impl App {
         let again = if self.m.jobs.is_empty() { Again::New } else { self.m.jobs.remove(0).again };
         if self.m.jobs.is_empty() {
             self.timer(JOBS, None);
+            disk::progress(self.win, None);
         }
         self.touch(Part::Over);
         let mut moved: Vec<(String, String)> = out.back.iter().filter_map(|b| if let Back::Return(now, was) = b { Some((was.clone(), now.clone())) } else { None }).collect();
@@ -131,6 +139,10 @@ impl App {
             let mut l = read_labels();
             if l.moved(&moved) {
                 self.keep_labels(l);
+            }
+            let mut f = read_faces();
+            if f.moved(&moved) {
+                self.keep_faces(f);
             }
             let mut n = read_notes();
             if n.moved(&moved) {
@@ -157,6 +169,11 @@ impl App {
         }
         if any {
             self.touch(Part::Over);
+            // For the bar: all that is going on as one.
+            let (now, all) = self.m.jobs.iter().fold((0, 0), |(n, a), j| (n + j.gauge.now.load(Relaxed), a + j.gauge.all.load(Relaxed)));
+            if all > 0 {
+                disk::progress(self.win, Some(now as f32 / all as f32));
+            }
         }
     }
     pub(super) fn job(&mut self, i: usize, what: JobKey) {
@@ -240,12 +257,67 @@ impl App {
         v.iter().for_each(|p| l.set(p, id));
         self.keep_labels(l);
     }
+    fn keep_faces(&mut self, f: Faces) {
+        let ok = serde_json::to_string(&f).is_ok_and(|s| {
+            let _ = std::fs::create_dir_all(util::data_dir());
+            smooth_core::store::write_atomic(&faces(), s.as_bytes()).is_ok()
+        });
+        if !ok {
+            self.say(t("The colour could not be saved", "Не получилось сохранить цвет"));
+        }
+        self.m.faces = f;
+        self.all();
+    }
+    fn folders(&self) -> Vec<String> {
+        self.m.chosen().into_iter().filter(|e| e.folder && !is_root(&e.path)).map(|e| e.path.clone()).collect()
+    }
+    /// Dress the chosen folders.
+    pub(super) fn give_face(&mut self, colour: Option<u8>, sign: Option<u8>) {
+        // Another window may have dressed some meanwhile.
+        let mut f = read_faces();
+        for p in self.folders() {
+            let was = f.of(&p);
+            f.set(&p, Face { colour: colour.unwrap_or(was.colour), sign: sign.unwrap_or(was.sign) });
+        }
+        self.keep_faces(f);
+    }
+    pub(super) fn paint_menu(&mut self) {
+        let v = self.folders();
+        if v.is_empty() {
+            return;
+        }
+        let all = |f: &dyn Fn(Face) -> bool| v.iter().all(|p| f(self.m.faces.of(p)));
+        const NAMES: [(&str, &str); 10] = [
+            ("Like the others", "Как у всех"),
+            ("Green", "Зелёная"),
+            ("Blue", "Синяя"),
+            ("Orange", "Оранжевая"),
+            ("Red", "Красная"),
+            ("Yellow", "Жёлтая"),
+            ("Violet", "Фиолетовая"),
+            ("Pink", "Розовая"),
+            ("Turquoise", "Бирюзовая"),
+            ("Grey", "Серая"),
+        ];
+        let mut l: Vec<_> = (1..=LABELS)
+            .chain([0])
+            .map(|n| {
+                let (en, ru) = NAMES[n as usize];
+                let dot = (n > 0).then(|| u32::from_str_radix(panels::label_color(n).hex().trim_start_matches('#'), 16).unwrap_or(0));
+                (Line { on: all(&|f| f.colour == n), dot, ..Line::new(t(en, ru)) }, Act::Paint(Some(n), None))
+            })
+            .collect();
+        l.push((Line::new(""), Act::None));
+        l.extend((1..=SIGNS).chain([0]).map(|n| (Line { on: all(&|f| f.sign == n), ..Line::new(sign_name(n)) }, Act::Paint(None, Some(n)))));
+        self.menu(l, vec![]);
+    }
     /// All labels, for what is chosen.
     pub(super) fn mark_menu(&mut self) {
         let v = self.paths();
         let lines = (1..=LABELS).chain([0]).map(|id| {
             let c = Cmd::Label(id);
-            (Line { on: v.iter().all(|p| self.m.labels.of(p) == id), ..Line::new(c.line()) }, Act::Do(c))
+            let dot = (id > 0).then(|| u32::from_str_radix(panels::label_color(id).hex().trim_start_matches('#'), 16).unwrap_or(0));
+            (Line { on: v.iter().all(|p| self.m.labels.of(p) == id), dot, ..Line::new(c.line()) }, Act::Do(c))
         });
         let lines = lines.collect();
         self.menu(lines, vec![]);

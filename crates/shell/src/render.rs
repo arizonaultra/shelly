@@ -130,6 +130,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             return Some(vec![]);
         }
         "player" => What::Player,
+        "keys" => What::Keys,
         "reply" | "reply-typed" | "reply-failed" => {
             let mut note = st.notes[0].clone();
             if name != "reply" {
@@ -232,6 +233,16 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Switcher
         }
+        "widget-eaters" => {
+            let list = [("explorer", 734u64, 21u64), ("notepad", 212, 95), ("regedit", 48, 3), ("write", 9, 2), ("hh", 1, 1)];
+            st.eaters = list.iter().map(|(n, d, u)| os::net::Use { exe: format!("C:\\Windows\\{n}.exe"), down: d << 20, up: u << 20 }).collect();
+            What::Widget(Island::Network)
+        }
+        "settings-sort" => {
+            st.cfg.tools.sort = true;
+            st.cfg.tools.sorts = vec![("audio".into(), r"X:\PROJECT\MUSIC".into())];
+            What::Settings(Page::General)
+        }
         "windows" => What::Windows("Notes".into()),
         "carried" => What::Carried(61),
         "quick" => What::Quick(Quick::Main),
@@ -245,6 +256,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.colours = ["#a78bfa", "#38bdf8", "#fb923c", "#16161a", "#f4f4f5"].map(String::from).to_vec();
             What::Quick(Quick::Tools)
         }
+        "sleep" => {
+            st.sleep_at = Some(os::util::now() + 44 * 60 + 12);
+            st.cfg.tools.off.end = smooth_core::config::End::ShutDown;
+            What::Quick(Quick::Sleep)
+        }
+        "sleep-off" => What::Quick(Quick::Sleep),
         "wifi" => What::Quick(Quick::Wifi),
         "bluetooth" => What::Quick(Quick::Bluetooth),
         "sound" => What::Quick(Quick::Sound),
@@ -277,11 +294,21 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 }
                 let soon = Instant::now() + Duration::from_secs(60);
                 match mode {
-                    "toast" => st.toast = st.notes.first().map(|n| Toast { note: n.clone(), until: soon, to: To::Sender, sign: None }),
+                    "toast" => st.toast = st.notes.first().map(|n| Toast { note: n.clone(), until: soon, to: To::Sender, sign: None, back: vec![] }),
+                    "sorted" => {
+                        st.toast = st.notes.first().map(|n| Toast { note: n.clone(), until: soon, to: To::Sender, sign: Some(crate::ui::g::DOWNLOAD), back: vec![Default::default()] });
+                        if let Some(t) = &mut st.toast {
+                            (t.note.title, t.note.body) = ("Northern Lights.mp3".into(), "→ MUSIC".into());
+                        }
+                    }
                     "agent" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Question)]),
                     "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
                     "code" => {}
                     "volume" => st.volume_until = Some(soon),
+                    "light" => {
+                        st.screens = vec![os::power::Screen { monitor: 1, level: 0.3 }];
+                        (st.volume_until, st.light) = (Some(soon), Some(1));
+                    }
                     "timer" => st.timer = Some(Timer { total: 1500, ends: Instant::now() + Duration::from_secs(1112), paused: None, focus: true }),
                     _ => {}
                 }
@@ -613,6 +640,11 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     if std::env::args().any(|a| a == "warm") {
         st.pal = st.pal.warm();
     }
+    for (word, k) in [("sunset", 1.0), ("noon", -1.0)] {
+        if std::env::args().any(|a| a == word) {
+            st.pal = st.pal.daylight(k);
+        }
+    }
     let app = |id: &str, name: &str, t: &str| os::apps::App { id: id.into(), name: name.into(), target: t.into(), ..Default::default() };
     st.apps = vec![
         app("Microsoft.Windows.Explorer", "Explorer", ""),
@@ -701,6 +733,18 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         devices: vec![bt("Headphones", true, Some(80)), bt("Keyboard", false, None)],
     };
     st.wifi_ask = Some("Library".into());
+    // Programs in the background, as plain discs, some of them nearly black.
+    for (i, col) in [0xf5c542u32, 0x3b82f6, 0xef4444, 0x202024, 0xf4f4f5, 0x22c55e, 0x2a2a30, 0xa855f7, 0xf97316, 0x0ea5e9].into_iter().enumerate() {
+        let px: Vec<u8> = (0..32 * 32)
+            .flat_map(|n| {
+                let (x, y) = ((n % 32) as f32 - 15.5, (n / 32) as f32 - 15.5);
+                let a = (15.0 - x.hypot(y)).clamp(0.0, 1.0);
+                [col & 255, col >> 8 & 255, col >> 16 & 255, 255].map(|v| (v as f32 * a) as u8)
+            })
+            .collect();
+        st.icons.borrow_mut().insert(format!("tray:{i}"), Some(Bitmap::new(32, 32, px.clone())));
+        st.tray.push(os::tray::Icon::made_up("App", os::image::Pixels { w: 32, h: 32, bgra: px }));
+    }
     st.battery = Some(os::power::Battery { percent: 78, charging: false, plugged: false, saver: false, minutes: Some(312) });
     st.screens = vec![os::power::Screen { monitor: 1, level: 0.7 }];
     st.mode = Some(os::power::Mode::Balanced);
@@ -777,6 +821,9 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         at += m * 60 + if n == 3 { 2700 } else { 200 };
     }
     st.recent = vec![("notepad.exe".into(), r"C:\Windows\notepad.exe".into()), ("win.ini".into(), r"C:\Windows\win.ini".into())];
+    st.recent.extend(["demo cut v3.mp4", "cover 10.png", "script final.md"].map(|n| (n.into(), format!(r"F:\WORK\DEMO\{n}"))));
+    st.folders = ["DEMO", "RENDER", "SOURCE", "TEASERS", "REFERENCES"].map(|n| (n.into(), format!(r"F:\WORK\{n}"))).into();
+    st.homes = ["Desktop", "Downloads", "Documents", "Pictures", "Videos", "Music"].into_iter().enumerate().map(|(n, d)| (n, format!(r"C:\Users\me\{d}"))).collect();
     st.wallpapers = os::wallpaper::choices(12);
     st.towns = vec![];
     st

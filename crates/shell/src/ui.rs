@@ -32,12 +32,15 @@ pub mod g {
     pub const DOWNLOAD: char = '\u{E896}';
     pub const DELETE: char = '\u{E74D}';
     pub const PIN: char = '\u{E718}';
+    pub const UNDO: char = '\u{E7A7}';
     pub const UNPIN: char = '\u{E77A}';
     pub const CLOSE: char = '\u{E711}';
     pub const CHECK: char = '\u{E73E}';
     pub const RIGHT: char = '\u{E76C}';
     pub const LEFT: char = '\u{E76B}';
     pub const DOWN: char = '\u{E70D}';
+    pub const UP: char = '\u{E70E}';
+    pub const DEEP: char = '\u{E823}';
     pub const BACK: char = '\u{E72B}';
     pub const FOLDER: char = '\u{E8B7}';
     pub const FILE: char = '\u{E8A5}';
@@ -323,9 +326,11 @@ impl<'a, 'p> Ui<'a, 'p> {
     pub fn slider(&mut self, r: Rect, value: f32, glyph: Option<char>, label: &str, slide: Slide) {
         let v = value.clamp(0.0, 1.0);
         let q = r.h / 2.0;
-        self.p.fill(r, q, self.c.track);
+        // White on lighter glass runs together, so there the empty part is dark and the full one greyer.
+        let plain = self.c.dark && self.c.colourless();
+        self.p.fill(r, q, if plain { Color::BLACK.alpha(0.42) } else { self.c.track });
         let fill = rect(r.x, r.y, (r.h + (r.w - r.h) * v).max(r.h), r.h);
-        self.p.fill(fill, q, self.c.accent);
+        self.p.fill(fill, q, if plain { self.c.accent.mix(Color::BLACK, 0.16) } else { self.c.accent });
         if let Some(gl) = glyph {
             self.p.icon(gl, rect(r.x, r.y, r.h, r.h), (r.h * 0.44).min(17.0), self.c.on_accent);
         }

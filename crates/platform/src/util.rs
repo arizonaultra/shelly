@@ -355,9 +355,17 @@ pub mod session {
             let _ = LockWorkStation();
         }
     }
-    pub fn sign_out() {
+    /// `force`: programs are closed even if something in them was not saved.
+    fn how(f: EXIT_WINDOWS_FLAGS, force: bool) -> EXIT_WINDOWS_FLAGS {
+        if force {
+            f | EWX_FORCE
+        } else {
+            f
+        }
+    }
+    pub fn sign_out(force: bool) {
         unsafe {
-            let _ = ExitWindowsEx(EWX_LOGOFF, SHTDN_REASON_FLAG_PLANNED);
+            let _ = ExitWindowsEx(how(EWX_LOGOFF, force), SHTDN_REASON_FLAG_PLANNED);
         }
     }
     fn allow() -> Result<()> {
@@ -376,16 +384,23 @@ pub mod session {
         let _ = allow();
         std::thread::spawn(|| unsafe { SetSuspendState(false, false, false) });
     }
-    pub fn restart() {
+    pub fn can_hibernate() -> bool {
+        unsafe { IsPwrHibernateAllowed() }
+    }
+    pub fn hibernate() {
+        let _ = allow();
+        std::thread::spawn(|| unsafe { SetSuspendState(true, false, false) });
+    }
+    pub fn restart(force: bool) {
         let _ = allow();
         unsafe {
-            let _ = ExitWindowsEx(EWX_REBOOT | EWX_RESTARTAPPS, SHTDN_REASON_FLAG_PLANNED);
+            let _ = ExitWindowsEx(how(EWX_REBOOT | EWX_RESTARTAPPS, force), SHTDN_REASON_FLAG_PLANNED);
         }
     }
-    pub fn shut_down() {
+    pub fn shut_down(force: bool) {
         let _ = allow();
         unsafe {
-            let _ = ExitWindowsEx(EWX_POWEROFF | EWX_HYBRID_SHUTDOWN, SHTDN_REASON_FLAG_PLANNED);
+            let _ = ExitWindowsEx(how(EWX_POWEROFF | EWX_HYBRID_SHUTDOWN, force), SHTDN_REASON_FLAG_PLANNED);
         }
     }
 }

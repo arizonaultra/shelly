@@ -37,6 +37,15 @@ pub fn px(r: Rect, k: f32) -> Rect {
     rect(x, y, (r.right() * k).round() - x, (r.bottom() * k).round() - y)
 }
 
+/// Something as small as a tip draws its edge itself: the compositor makes tight corners lumpy.
+fn edged(p: &smooth_core::color::Palette, what: &What) -> smooth_core::color::Palette {
+    let mut p = *p;
+    if matches!(what, What::Tip(_)) {
+        p.rim = p.rim.alpha(0.0);
+    }
+    p
+}
+
 /// The same place, but its edges lie on pixels.
 fn on_pixels(r: Rect, k: f32) -> Rect {
     let a = px(r, k);
@@ -195,6 +204,13 @@ impl Body {
         self.thumb.SetSize(Vector2 { X: (3.0 * k).round(), Y: h * k })?;
         glide(&self.thumb, ((self.area.w - 4.0) * k).round(), y * k, spring)
     }
+    /// Be there from the start, without going there.
+    fn stand(&mut self, cx: &Cx, w: &What, at: f32) -> Result<()> {
+        self.scroll = at.clamp(0.0, self.limit());
+        self.paint(cx, w, false, None)?;
+        glide(&self.scroller, 0.0, -(self.scroll * cx.scale).round(), None)?;
+        self.mark(cx.scale, None)
+    }
     fn go(&mut self, cx: &Cx, w: &What, to: f32, spring: Option<Spring>) -> Result<()> {
         let to = to.clamp(0.0, self.limit());
         if to == self.scroll {
@@ -255,6 +271,8 @@ pub enum Poke {
     Up,
     /// So many units high.
     Hop(f32),
+    /// The same, for what is being started.
+    Launch(f32),
     Dip,
 }
 /// How far a hop goes when something opens, and when it only comes to the front.
@@ -264,7 +282,7 @@ pub const STEP: f32 = 6.0;
 /// One content of the glass. Another panel is a new page fading in; another list under the
 /// same chrome keeps this page and cross-fades only the list.
 pub struct Page {
-    root: ContainerVisual,
+    pub root: ContainerVisual,
     above: ContainerVisual,
     chrome: Layer,
     size: Rect,
@@ -506,10 +524,15 @@ impl Page {
     /// This page is seen only where the tide has not been yet.
     fn ebb(&self, t: &play::Tide, k: f32) -> Result<()> {
         t.cover(&self.chrome)?;
-        let quick = t.after + t.time / 3;
+        // What is not painted on a layer goes the moment the tide passes it.
+        let goes = |v: &Visual, x: f32, y: f32| -> Result<()> {
+            let (o, s) = (v.Offset()?, v.Size()?);
+            let short = Duration::from_millis(60);
+            fade(v, None, 0.0, short, t.when(x + o.X + s.X / 2.0, y + o.Y + s.Y / 2.0).saturating_sub(short / 2))
+        };
         for v in self.root.Children()?.into_iter().filter(|v| *v != self.chrome.visual.cast().unwrap()) {
             if self.body.as_ref().is_none_or(|b| b.clip.cast::<Visual>().ok().as_ref() != Some(&v)) {
-                fade(&v, None, 0.0, quick, Duration::ZERO)?;
+                goes(&v, 0.0, 0.0)?;
             }
         }
         if let Some(b) = &self.body {
@@ -519,11 +542,14 @@ impl Page {
             }
             for v in b.scroller.Children()?.into_iter() {
                 if !b.strips.values().any(|l| l.visual.cast::<Visual>().ok().as_ref() == Some(&v)) {
-                    fade(&v, None, 0.0, quick, Duration::ZERO)?;
+                    goes(&v, x, y)?;
                 }
             }
         }
-        fade(&self.above, None, 0.0, quick, Duration::ZERO)
+        for v in self.above.Children()? {
+            goes(&v, 0.0, 0.0)?;
+        }
+        Ok(())
     }
 
     fn parts(&mut self, cx: &Cx) -> Result<()> {
@@ -661,6 +687,7 @@ impl Page {
         let list = std::mem::take(&mut self.out.sprites);
         let first = self.sprites.is_empty();
         let mut old = std::mem::take(&mut self.sprites);
+        let ringed: Vec<String> = list.iter().filter_map(|s| s.key.strip_prefix("ring:")).map(String::from).collect();
         for s in &list {
             let r = px(s.r, k);
             let was = old.remove(&s.key);
@@ -685,7 +712,8 @@ impl Page {
                     }
                 }
                 _ => {
-                    let changed = live.sprite.draw != s.draw || live.sprite.r.w != s.r.w;
+                    let resized = live.sprite.r.w != s.r.w;
+                    let changed = live.sprite.draw != s.draw || resized;
                     if live.pic.is_none() {
                         let (holder, l) = (cx.gfx.compositor.CreateContainerVisual()?, cx.gfx.layer()?);
                         holder.Children()?.InsertAtTop(&l.visual)?;
@@ -704,9 +732,16 @@ impl Page {
                         l.visual.SetSize(Vector2 { X: r.w, Y: r.h })?;
                         holder.SetSize(Vector2 { X: r.w, Y: r.h })?;
                     }
-                    if fresh {
-                        // It stands on the edge of the screen; the mark turns around its middle.
-                        let ground = if s.draw == Drawn::Mark { r.h / 2.0 } else { self.ground(cx, r.h) };
+                    // A ring and what is in it stand where the picture alone would, so that they grow as one.
+                    let alone = match s.draw {
+                        Drawn::Ring(..) => r.h / views::bar::RINGED.0,
+                        _ if ringed.contains(&s.key) => r.h / views::bar::RINGED.1,
+                        _ => r.h,
+                    };
+                    let stands = (r.h - alone) / 2.0 + self.ground(cx, alone);
+                    if fresh || changed {
+                        // It stands on the edge of the screen; the mark turns and a ring opens around its middle.
+                        let ground = if matches!(s.draw, Drawn::Mark | Drawn::Ring(..)) { r.h / 2.0 } else { stands };
                         l.visual.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: ground, Z: 0.0 })?;
                     }
                     if s.draw == Drawn::Mark {
@@ -720,14 +755,15 @@ impl Page {
                             }
                         }
                     }
-                    if fresh && s.magnify {
-                        holder.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: self.ground(cx, r.h), Z: 0.0 })?;
-                        if cx.st.cfg.bar.magnify && !cx.motion.reduced {
+                    if (fresh || changed) && s.magnify {
+                        holder.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: stands, Z: 0.0 })?;
+                        if fresh && cx.st.cfg.bar.magnify && !cx.motion.reduced {
                             cx.lens.attach(&holder.cast()?, 92.0 * views::bar::zoom(cx.st) * k, GROWTH)?;
                         }
                     }
                     if self.held.as_deref() != Some(&s.key) {
-                        glide(holder, r.x, r.y, cx.motion.follow().filter(|_| !fresh))?;
+                        // Another size is there at once, and so is its place.
+                        glide(holder, r.x, r.y, cx.motion.follow().filter(|_| !fresh && !resized))?;
                     }
                     if fresh && !first {
                         fade(holder, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
@@ -785,6 +821,7 @@ impl Page {
             Poke::Down => scale(&v, None, 0.8, cx.motion.feedback(), Duration::ZERO),
             Poke::Up => scale(&v, None, 1.0, cx.motion.bounce(), Duration::ZERO),
             Poke::Hop(_) if cx.motion.hop().is_zero() => scale(&v, None, 1.0, cx.motion.bounce(), Duration::ZERO),
+            Poke::Launch(high) => play::hop(&v, high * up, cx.motion.launch()),
             // A smaller hop takes less time.
             Poke::Hop(high) => play::hop(&v, high * up, cx.motion.hop().mul_f32((high / LEAP).sqrt().min(1.0))),
             Poke::Dip => play::dip(&v, 7.0 * up, cx.motion.bounce()),
@@ -1041,6 +1078,17 @@ impl Page {
             None => Ok(()),
         }
     }
+    /// How far the list has been scrolled.
+    pub fn scrolled(&self) -> f32 {
+        self.body.as_ref().map_or(0.0, |b| b.scroll)
+    }
+    /// Start where another page of the same kind was.
+    pub fn stand(&mut self, cx: &Cx, w: &What, at: f32) -> Result<()> {
+        match &mut self.body {
+            Some(b) if at > 0.0 => b.stand(cx, w, at),
+            _ => Ok(()),
+        }
+    }
     /// Returns whether there was anything to scroll. The pointer may be anywhere on the page.
     pub fn scroll(&mut self, cx: &Cx, w: &What, by: f32) -> Result<bool> {
         let spring = cx.motion.follow().map(|s| Spring::new(s.omega, 1.0));
@@ -1098,7 +1146,7 @@ impl Surface {
         if matches!(what, What::Menu(_)) {
             glass.over()?;
         }
-        glass.style(style, &cx.st.pal)?;
+        glass.style(style, &edged(&cx.st.pal, what))?;
         glass.set_anchor(anchor.0, anchor.1)?;
         let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], tide: None, rect: r };
         s.glass.move_to(s.shape(cx, r), None)?;
@@ -1163,12 +1211,13 @@ impl Surface {
     /// Colours or sizes changed: start over. New colours come from `from`, a point of the overlay in pixels.
     pub fn redo(&mut self, cx: &Cx, style: &GlassStyle, from: Option<(f32, f32)>) -> Result<()> {
         self.calm();
-        self.glass.style(style, &cx.st.pal)?;
+        self.glass.style(style, &edged(&cx.st.pal, &self.what))?;
         for (p, _) in self.old.drain(..) {
             p.remove(&self.glass);
         }
         let mut next = Page::new(cx, &self.glass)?;
         next.paint(cx, &self.glass, &self.what, self.rect, false)?;
+        next.stand(cx, &self.what, self.page.scrolled())?;
         let was = std::mem::replace(&mut self.page, next);
         match from.filter(|_| self.glass.visible()).map(|p| tide(cx.motion, px(self.rect, cx.scale), p)) {
             Some(t) => {

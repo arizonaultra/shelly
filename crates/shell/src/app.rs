@@ -12,11 +12,10 @@ use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, Config, Glass, Hide, Island, Lang, MotionSpeed, MotionStyle, Seat, Theme};
+use smooth_core::config::{Agents, Config, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::plural;
 use smooth_core::i18n::tr;
-use smooth_core::i18n::Tongue;
 use smooth_core::release::{Memory, News, Version};
 use smooth_core::stash::StashKind;
 use smooth_core::store::{self, KeptTimer};
@@ -38,9 +37,16 @@ use windows::Win32::System::WinRT::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Things that happen at a time.
+/// So many times an icon hops at most.
+const HOPS: u32 = 14;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tick {
     Minute,
+    /// How long is it until the computer goes to sleep?
+    Sleep,
+    /// Has a ring been full for a while?
+    Full,
     Second,
     Stats,
     /// Something the pill shows has run out.
@@ -144,6 +150,7 @@ pub struct Services {
     pub stats: Sender<Option<bool>>,
     pub clips: Sender<()>,
     pub renders: smooth_platform::renders::Watch,
+    pub inbox: smooth_platform::inbox::Inbox,
     pub loader: Loader,
 }
 
@@ -193,6 +200,8 @@ pub struct App {
     sat: u32,
     /// The colours are those of the night.
     warm: bool,
+    /// The light of the day in tenths, see `daylight`.
+    sun: i32,
     load: smooth_platform::stats::Load,
     /// The rates of money are on their way.
     pub asking: bool,
@@ -200,6 +209,10 @@ pub struct App {
     pub turned: i32,
     /// The same for the slider of the player.
     pub nudge: i32,
+    /// When it was last asked who uses the network.
+    asked: Option<Instant>,
+    /// Steps of brightness that wait for the screen to say how bright it is.
+    pub dim: i32,
     pub grab: crate::input::Grab,
     pub focus_tray: bool,
     pub focus: Option<(isize, Slot, Place)>,
@@ -215,6 +228,8 @@ pub struct App {
     // The world outside.
     /// Screens covered by something that is full screen, and those where a window reaches the bar.
     pub covered: Vec<isize>,
+    /// Windows whose work is at its end.
+    ends: smooth_core::ring::Ends,
     reached: Vec<isize>,
     /// The screen where the pointer called the bar back.
     pub revealed: Option<isize>,
@@ -291,6 +306,7 @@ impl App {
             stats: jobs::stats(&link),
             clips: jobs::clips(&link),
             renders: smooth_platform::renders::Watch::new(link.post(Msg::Rendered)),
+            inbox: smooth_platform::inbox::Inbox::new(link.post(Msg::Sorted)),
             loader: Loader::new(&link),
         };
         let mut a = App {
@@ -319,10 +335,13 @@ impl App {
             reading: None,
             sat: 0,
             warm: false,
+            sun: 0,
             load: Default::default(),
             asking: false,
             turned: 0,
             nudge: 0,
+            asked: None,
+            dim: 0,
             grab: crate::input::Grab::None,
             focus_tray: false,
             focus: None,
@@ -333,6 +352,7 @@ impl App {
             active: false,
             tray_menu: None,
             covered: vec![],
+            ends: Default::default(),
             reached: vec![],
             revealed: None,
             game: false,
@@ -462,6 +482,7 @@ impl App {
             let dirty = std::mem::take(&mut self.dirty);
             self.refresh(dirty);
         }
+        self.nests();
         let now = Instant::now();
         let mut next = None::<Instant>;
         for s in &mut self.screens {
@@ -591,6 +612,10 @@ impl App {
                     _ => None,
                 };
                 let _ = self.to.stats.send(top);
+                if self.panel() == Some(&What::Widget(Island::Network)) && self.asked.is_none_or(|t| t.elapsed() > Duration::from_secs(20)) {
+                    self.asked = Some(Instant::now());
+                    jobs::eaters(&self.link);
+                }
             }
             Tick::Pill => {
                 let now = Instant::now();
@@ -721,6 +746,8 @@ impl App {
             Tick::Clean if self.st.update.busy() => {}
             Tick::Clean => crate::update::clean(),
             Tick::Save => self.save(),
+            Tick::Sleep => self.sleepy(),
+            Tick::Full => self.full_rings(),
             Tick::Hello => {
                 for s in &mut self.screens {
                     s.greet(&self.st, self.motion);
@@ -782,6 +809,10 @@ impl App {
             }
             Ev::Display => self.after(Tick::Display, 400),
             Ev::Resumed => {
+                // Its time has gone by while it slept.
+                self.st.sleep_at = self.st.sleep_at.filter(|t| *t > util::now());
+                self.after(Tick::Sleep, 0);
+                self.hold();
                 self.after(Tick::Display, 800);
                 self.after(Tick::Minute, 0);
                 for t in [Tick::Weather, Tick::Calendars, Tick::Github] {
@@ -878,7 +909,7 @@ impl App {
         let had = self.open_windows(id);
         self.starting.retain(|s| s.0 != id);
         // An app that is open already may only come to the front.
-        self.starting.push((id.into(), had, if had > 0 { 2 } else { 8 }));
+        self.starting.push((id.into(), had, if had > 0 { 2 } else { HOPS }));
         self.later(Tick::Hop, 0);
     }
     fn open_windows(&self, id: &str) -> usize {
@@ -890,12 +921,21 @@ impl App {
             let on = *left > 0 && self.open_windows(id) <= *had;
             if on {
                 *left -= 1;
-                self.poke(id, Poke::Hop(LEAP));
+                if self.st.cfg.look.fx.bounce {
+                    let high = if self.motion.style == Style::Calm { 0.7 } else { 1.0 };
+                    self.poke(id, Poke::Launch(LEAP * high));
+                    // The small ones have less room.
+                    for s in self.screens.iter_mut().filter(|s| s.side == Side::Here) {
+                        let _ = s.with(&self.st, self.motion, Slot::Bar(Island::Tasks), |cx, s| s.page.poke(cx, id, Poke::Launch(5.0 * high)));
+                    }
+                }
             }
             on
         });
         self.starting = list;
-        let time = self.motion.hop();
+        let time = self.motion.launch();
+        // The dock waits for the first of them.
+        self.aside();
         if !self.starting.is_empty() && !time.is_zero() {
             self.after(Tick::Hop, time.as_millis() as u64 + 40);
         }
@@ -980,6 +1020,14 @@ impl App {
                 if !matches!(&self.grab, crate::input::Grab::Slide(Slide::Brightness(_), ..)) {
                     st.screens = v;
                     self.dirty |= topic::SOUND;
+                    if self.dim != 0 {
+                        if self.st.screens.iter().any(|s| s.monitor == self.here()) {
+                            self.brighter(0);
+                        } else {
+                            // This one cannot be asked.
+                            self.dim = 0;
+                        }
+                    }
                 }
             }
             Msg::InUse(v) => {
@@ -1012,6 +1060,15 @@ impl App {
                     st.top = t;
                 }
                 self.dirty |= topic::STATS;
+            }
+            Msg::Eaters(v) => {
+                if v.is_empty() {
+                    // Windows has nothing to say now and then, for a few seconds: ask again soon.
+                    self.asked = Instant::now().checked_sub(Duration::from_secs(17));
+                } else if v != st.eaters {
+                    st.eaters = v;
+                    self.dirty |= topic::STATS;
+                }
             }
             Msg::Copied(c) => self.copied(c),
             Msg::Read(t) => self.read(t),
@@ -1086,8 +1143,8 @@ impl App {
                 st.names.insert(exe, name);
                 self.dirty |= topic::APPS | topic::STATS;
             }
-            Msg::Recent(v) => {
-                st.recent = v;
+            Msg::Recent(files, folders, homes) => {
+                (st.recent, st.folders, st.homes) = (files, folders, homes);
                 self.dirty |= topic::SEARCH;
             }
             Msg::Files(q, v) => {
@@ -1174,6 +1231,11 @@ impl App {
                     c.alerts.renders.push(p.clone());
                 }
             }),
+            Msg::SortFolder(kind, p) => self.set(move |c| {
+                c.tools.sorts.retain(|s| s.0 != kind);
+                c.tools.sorts.push((kind.into(), p.clone()));
+            }),
+            Msg::Sorted(m) => self.sorted(m),
             Msg::Rendered(r) if !self.quiet() => {
                 let long = r.took >= 60;
                 let time = if long { format!(" · {}", smooth_core::files::clock(r.took * 1000)) } else { String::new() };
@@ -1209,12 +1271,7 @@ impl App {
     /// Everything about how it looks: language, colours, motion.
     pub fn look(&mut self) {
         let (cfg, sys) = (&self.st.cfg, self.st.look);
-        smooth_core::i18n::set(match cfg.general.language {
-            Lang::Auto => sys.tongue,
-            Lang::En => Tongue::En,
-            Lang::Pl => Tongue::Pl,
-            Lang::Ru => Tongue::Ru,
-        });
+        smooth_core::i18n::set(cfg.general.language.tongue(sys.tongue));
         let dark = match cfg.look.theme {
             Theme::Dark => true,
             Theme::Light => false,
@@ -1233,7 +1290,8 @@ impl App {
         self.warm = cfg.look.warm(util::local_now());
         smooth_compose::play::LINEAR.store(power::linear_light(), Relaxed);
         let p = Palette::new(dark, accent, cfg.look.tint);
-        self.st.pal = if self.warm { p.warm() } else { p };
+        self.sun = self.daylight();
+        self.st.pal = if self.warm { p.warm() } else { p.daylight(self.sun as f32 / 10.0) };
         let c = self.st.pal.accent;
         let hex = u32::from_str_radix(c.hex().trim_start_matches('#'), 16).unwrap_or(0);
         if crate::icons::ACCENT.swap(hex, Relaxed) != hex {
@@ -1242,6 +1300,16 @@ impl App {
         if !self.run.hands_off {
             crate::install::files_icon(c);
         }
+    }
+    /// Where the sun stands over the town of the weather, or else about where the clock says.
+    fn daylight(&self) -> i32 {
+        let cfg = &self.st.cfg;
+        if !cfg.look.fx.sun || cfg.look.warm(util::local_now()) {
+            return 0;
+        }
+        let utc = util::now();
+        let (lat, lon) = cfg.weather.town.as_ref().map_or((50.0, (util::local_now() - utc) as f64 / 240.0), |t| (t.lat, t.lon));
+        (smooth_core::date::daylight(smooth_core::date::sun(utc, lat, lon)) * 10.0).round() as i32
     }
     /// Without transparency in Windows there is nothing to blur.
     fn solid(&self) -> bool {
@@ -1355,13 +1423,15 @@ impl App {
         keys::LAYOUTS.store(on && g.layout_keys, Relaxed);
         keys::ABOVE.store(on && g.top_key, Relaxed);
         keys::TILES.store(on && g.tile_keys, Relaxed);
+        keys::HINTS.store(on && g.hint_key, Relaxed);
         self.to.renders.set(&self.st.cfg.alerts.renders);
+        self.sort_downloads();
         let t = &self.st.cfg.tools;
         crate::zones::set(on && t.zones && !self.game, &t.ways);
         if on {
             crate::zones::windows_bar(t.zones);
         }
-        if on && !self.game && (g.win_key || g.alt_tab || g.media_keys || g.player_key || g.home_key || g.files_key || g.layout_keys || g.top_key || clips) {
+        if on && !self.game && (g.win_key || g.alt_tab || g.media_keys || g.player_key || g.home_key || g.files_key || g.layout_keys || g.top_key || g.tile_keys || g.hint_key || clips) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
@@ -1551,7 +1621,8 @@ impl App {
             });
             // What came out of the dock keeps it there.
             let below = |p: &Option<Panel>| p.as_ref().is_some_and(|p| p.monitor == id && crate::layout::of_dock(&self.st, s.ctx, p.from.cy()) && !in_the_middle(&p.what));
-            let docked = dock && !wanted && self.revealed != Some(id) && !below(&self.shown.panel) && !below(&self.shown.menu);
+            let waits = !s.docked && s.side == Side::Here && self.st.cfg.look.fx.bounce && self.starting.iter().any(|x| x.2 > HOPS / 2);
+            let docked = dock && !waits && !wanted && self.revealed != Some(id) && !below(&self.shown.panel) && !below(&self.shown.menu);
             if (s.side, s.docked) != (side, docked) {
                 let from = self.along(&self.screens[n]);
                 self.screens[n].step_aside(&self.st, self.motion, side, docked, from);
@@ -1619,8 +1690,9 @@ impl App {
         self.sat += 1;
         // Whoever ends in the middle of its work does not say so.
         self.st.progress.retain(|h, _| wins::exists(*h));
+        self.ends.keep(wins::exists);
         let n = self.st.cfg.alerts.breaks;
-        if n > 0 && self.sat >= n && !self.quiet() && !self.game && self.covered.is_empty() && load < 0.7 && self.st.progress.is_empty() {
+        if n > 0 && self.sat >= n && !self.quiet() && !self.game && self.covered.is_empty() && load < 0.7 && !self.working(true) {
             let long = smooth_core::date::span(self.sat as i64 * 60);
             self.sat = 0;
             self.notice(g::MOON, tr("Time for a break"), &format!("{} {long}", tr("At the computer for")));
@@ -1658,7 +1730,145 @@ impl App {
             self.restyle();
             self.dirty = topic::ALL;
             crate::files::restyle_all();
+        } else if self.shown.panel.is_none() && self.daylight() != self.sun {
+            self.look();
+            self.restyle();
+            self.dirty = topic::ALL;
         }
+    }
+    /// Nothing falls asleep by itself while it was told not to.
+    pub fn hold(&self) {
+        let timer = self.st.sleep_at.is_some() && self.st.cfg.tools.off.hold;
+        power::stay_awake(self.st.awake || timer, self.st.awake);
+    }
+    pub fn off_start(&mut self) {
+        let secs = self.st.cfg.tools.off.secs(util::local_now());
+        if secs == 0 {
+            return self.say(tr("Choose a time first"), "");
+        }
+        (self.st.sleep_at, self.st.sleep_waits) = (Some(util::now() + secs), false);
+        self.after(Tick::Sleep, 100);
+        self.hold();
+        self.dirty |= topic::ALL;
+    }
+    pub fn off_later(&mut self, minutes: u32) {
+        self.st.sleep_waits = false;
+        self.st.sleep_at = self.st.sleep_at.filter(|_| minutes > 0).map(|t| t + minutes as i64 * 60);
+        self.st.toast.take_if(|t| t.to == To::StayUp);
+        if self.st.sleep_at.is_none() {
+            self.cancel(Tick::Sleep);
+            self.notice(g::MOON, tr("The timer is off"), tr("The computer stays on"));
+        }
+        self.hold();
+        self.dirty |= topic::ALL;
+    }
+    /// The last minute is announced. Work that is not finished comes first.
+    fn sleepy(&mut self) {
+        let Some(at) = self.st.sleep_at else { return };
+        let left = at - util::now();
+        let off = self.st.cfg.tools.off.clone();
+        let busy = off.wait && (self.st.recording.is_some() || self.working(false));
+        // Somebody may be watching the seconds.
+        let seen = matches!(self.panel(), Some(What::Quick(Quick::Sleep)));
+        if seen {
+            self.dirty |= topic::VIEW;
+        }
+        if left > 60 {
+            return self.after(Tick::Sleep, if seen { 1000 } else { (left - 60).min(20) as u64 * 1000 });
+        }
+        if busy {
+            if !std::mem::replace(&mut self.st.sleep_waits, true) {
+                self.notice(g::MOON, tr("The timer waits"), tr("First what is being copied or rendered is finished"));
+                self.dirty |= topic::ALL;
+            }
+            self.st.sleep_at = Some(util::now() + 61);
+            return self.after(Tick::Sleep, 5000);
+        }
+        self.st.sleep_waits = false;
+        let (glyph, name) = crate::views::quick::ending(off.end);
+        if left > 0 {
+            if self.st.toast.as_ref().is_none_or(|t| t.to != To::StayUp) {
+                self.chime(Chime::Done);
+                self.notice(glyph, &format!("{}: {}", tr("In a moment"), name.to_lowercase()), tr("Click here to stop it"));
+                if let Some(t) = &mut self.st.toast {
+                    (t.to, t.until) = (To::StayUp, Instant::now() + Duration::from_secs(left as u64));
+                }
+            }
+            return self.after(Tick::Sleep, 1000);
+        }
+        (self.st.sleep_at, self.st.toast) = (None, None);
+        self.hold();
+        self.close(false);
+        self.save();
+        self.dirty |= topic::ALL;
+        // A test only says so.
+        if self.run.trial {
+            return self.say("zzz", name);
+        }
+        use smooth_core::config::End;
+        let force = !off.gentle;
+        match off.end {
+            End::Sleep => util::session::sleep(),
+            End::Hibernate => util::session::hibernate(),
+            End::Lock => util::session::lock(),
+            End::SignOut => util::session::sign_out(force),
+            End::Restart => util::session::restart(force),
+            End::ShutDown => util::session::shut_down(force),
+        }
+    }
+    /// Tell who sorts the downloads what the settings say.
+    fn sort_downloads(&self) {
+        let t = &self.st.cfg.tools;
+        let own = smooth_core::sorting::rules(&t.sort_own);
+        let dir = || match self.run.trial {
+            // A test does not touch the real ones.
+            true => Some(util::data_dir().join("Downloads").to_string_lossy().into_owned()),
+            false => smooth_platform::apps::personal_dirs().into_iter().find(|d| d.0 == 1).map(|d| d.1),
+        };
+        let on = t.sort && (!own.is_empty() || !t.sorts.is_empty());
+        let plan = on.then(dir).flatten().map(|dir| smooth_platform::inbox::Plan { dir, own, kinds: t.sorts.clone() });
+        self.to.inbox.set(plan);
+    }
+    /// A download went to its folder.
+    fn sorted(&mut self, m: smooth_platform::inbox::Moved) {
+        use smooth_core::files::{name_of, parent};
+        if self.quiet() {
+            return;
+        }
+        // Those that come together are one message.
+        let mut all = self.st.toast.as_mut().map_or(vec![], |t| std::mem::take(&mut t.back));
+        all.push(m);
+        let (_, to) = &all[all.len() - 1];
+        let same = all.iter().all(|a| parent(&a.1) == parent(to));
+        let title = if all.len() > 1 { plural(all.len() as u64, "file", "files", ["plik", "pliki", "plików"]) } else { name_of(to).to_string() };
+        let (to, body) = (to.clone(), if same { format!("→ {}", name_of(&parent(to))) } else { tr("Each in its folder").to_string() });
+        self.notice(g::DOWNLOAD, &title, &body);
+        if let Some(t) = &mut self.st.toast {
+            t.until = t.until.max(Instant::now() + Duration::from_secs(10));
+            (t.to, t.back) = (To::File(to), all);
+        }
+    }
+    pub fn put_back(&mut self) {
+        let Some(t) = self.st.toast.take() else { return };
+        let bad = t.back.iter().filter(|m| self.to.inbox.back(m).is_none()).count();
+        match bad {
+            0 => self.notice(g::CHECK, tr("Back in Downloads"), ""),
+            _ => self.say(tr("That did not work"), tr("The file is in use or is no longer there")),
+        }
+        self.dirty |= topic::NOTES;
+    }
+    /// Windows of the file manager ask where their icon is, and get the answer from here.
+    fn nests(&self) {
+        let mut v = vec![];
+        if self.st.cfg.look.fx.nest && self.st.look.animations {
+            for t in self.st.tasks.iter().filter(|t| t.windows.iter().any(|h| wins::ours(*h))) {
+                let Some(s) = t.windows.first().and_then(|h| self.screens.iter().find(|s| s.m.id == util::monitor_of(*h))).or(self.screens.first()) else { continue };
+                if let Some(at) = s.icon_at(&t.id) {
+                    v.extend(t.windows.iter().map(|h| (*h, at)));
+                }
+            }
+        }
+        win::NESTS.set(v);
     }
     /// The file manager is done.
     fn filed(&mut self, what: win::Filed, n: usize, path: String) {
@@ -1859,9 +2069,7 @@ impl App {
                 (self.st.results, self.st.selected) = (vec![], 0);
                 self.set_field(Some(Field::Search));
                 self.refresh_apps();
-                if self.st.cfg.search.recent {
-                    jobs::recent(&self.link);
-                }
+                jobs::recent(&self.link, self.st.cfg.search.recent);
             }
             What::Clips => self.open_clips(),
             What::Reply => self.set_field(Some(Field::Reply)),
@@ -1897,7 +2105,7 @@ impl App {
             }
             What::Settings(_) => {
                 let c = &self.st.cfg;
-                for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Zones, &c.tools.ways), (Field::Github, &c.feeds.github)] {
+                for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Zones, &c.tools.ways), (Field::Sorting, &c.tools.sort_own), (Field::Github, &c.feeds.github)] {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
                 self.st.autostart = crate::install::autostart();
@@ -2016,14 +2224,14 @@ impl App {
             }
         }
         if self.st.cfg.alerts.in_pill && !self.quiet() {
-            self.st.toast = Some(Toast { note: n, until: Instant::now() + secs, to: To::Sender, sign: None });
+            self.st.toast = Some(Toast { note: n, until: Instant::now() + secs, to: To::Sender, sign: None, back: vec![] });
             self.dirty |= topic::NOTES;
         }
     }
     /// A message of our own.
     pub fn say(&mut self, title: &str, body: &str) {
         let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None, link: None, reply: None };
-        self.st.toast = Some(Toast { note: n, until: Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64), to: To::Sender, sign: None });
+        self.st.toast = Some(Toast { note: n, until: Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64), to: To::Sender, sign: None, back: vec![] });
         crate::uia::announce(self, &format!("{title} {body}"));
         self.dirty |= topic::NOTES;
     }
@@ -2099,13 +2307,16 @@ impl App {
                     Some(v) => Some(((v * 100.0).round() / 100.0, false)),
                     None => None,
                 };
-                if was != now {
+                // At the end is done, though some never take their ring away.
+                let seen = self.ends.say(h, now.filter(|n| !n.1).map(|n| n.0), was.is_some(), Instant::now());
+                if was != now && seen {
                     match now {
                         Some(n) => self.st.progress.insert(h, n),
                         None => self.st.progress.remove(&h),
                     };
-                    self.dirty |= topic::APPS;
+                    self.dirty |= topic::APPS | topic::PILL;
                 }
+                self.full_rings();
             }
             tray::Event::Balloon { hwnd, title, body } => {
                 let exe = self.st.tray.iter().find(|i| i.hwnd == hwnd).and_then(|i| util::process_path(tray::owner_pid(i))).unwrap_or_default();
@@ -2116,6 +2327,21 @@ impl App {
                 }
             }
         }
+    }
+    fn full_rings(&mut self) {
+        let now = Instant::now();
+        for h in self.ends.over_by(now) {
+            if self.st.progress.remove(&h).is_some() {
+                self.dirty |= topic::APPS | topic::PILL;
+            }
+        }
+        if let Some(t) = self.ends.next(now) {
+            self.at(Tick::Full, t + Duration::from_millis(20));
+        }
+    }
+    /// Whether some program is at work. One whose ring has just been full may still be writing its file.
+    fn working(&self, stopped: bool) -> bool {
+        self.st.progress.values().any(|p| stopped || !p.1) || self.ends.writing(Instant::now())
     }
     /// Say when a limit is nearly used up, and when it is back.
     fn limits(&mut self) {
@@ -2312,15 +2538,29 @@ impl App {
         }
         if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.shape != now.bar.shape || was.bar.all_screens != now.bar.all_screens {
             let open = self.shown.panel.clone();
+            let at = open.as_ref().and_then(|p| Some(self.screen(p.monitor)?.scrolled(&p.what)));
             self.start_over();
             // Stay in the settings while trying things out.
             if let Some(p) = open {
+                if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == p.monitor) {
+                    s.resume = at.map(|y| (p.what.clone(), y));
+                }
                 self.open(p.what, Some(p.monitor), None);
             }
         }
         let g = |c: &Config| {
             let g = &c.general;
-            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, (g.player_key, g.home_key), (g.layout_keys, g.top_key), c.bar.reserve_space, c.bar.hide)
+            (
+                g.replace_taskbar,
+                g.win_key,
+                g.alt_tab,
+                g.media_keys,
+                g.clips_key && c.feeds.clipboard,
+                (g.player_key, g.home_key),
+                (g.layout_keys, g.top_key, g.tile_keys, g.hint_key),
+                c.bar.reserve_space,
+                c.bar.hide,
+            )
         };
         if g(&was) != g(&now) {
             self.take_over();
@@ -2334,6 +2574,9 @@ impl App {
         }
         if was.alerts.renders != now.alerts.renders {
             self.to.renders.set(&now.alerts.renders);
+        }
+        if was.tools != now.tools {
+            self.sort_downloads();
         }
         if was.weather.town != now.weather.town {
             self.st.weather = None;

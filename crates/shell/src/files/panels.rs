@@ -597,3 +597,197 @@ pub fn project(i: &mut Ink, r: &mut Rect, pick: usize, bad: bool, name: &str) {
         chip(i, r.x, r.bottom() - 30.0, 28.0, s, false, Hit::Unpick(pick));
     }
 }
+/// Each folder has a colour of its own, and what is in it a lighter one.
+fn tint(pal: &Palette, k: usize, folder: bool, inner: bool) -> Color {
+    let hue = if folder { [205.0, 262.0, 172.0, 28.0, 330.0, 95.0, 232.0, 355.0][k % 8] } else { 225.0 };
+    let (s, l) = match (pal.dark, folder) {
+        (true, true) => (0.34, 0.27),
+        (true, false) => (0.07, 0.24 + (k % 3) as f32 * 0.025),
+        (false, true) => (0.45, 0.80),
+        (false, false) => (0.14, 0.86 - (k % 3) as f32 * 0.025),
+    };
+    let c = Color::from_hsl(hue, s, l);
+    if inner {
+        c.mix(Color::WHITE, if pal.dark { 0.11 } else { 0.35 })
+    } else {
+        c
+    }
+}
+fn node_name(n: &Node) -> String {
+    if n.name.is_empty() {
+        format!("{} {}", t("Small ones:", "Мелочи:"), n.more)
+    } else {
+        n.name.clone()
+    }
+}
+pub fn map(i: &mut Ink, mut r: Rect, path: &str, read: u64, all: Option<&Node>, way: &[usize]) {
+    let m = i.m;
+    let pal = m.pal;
+    let mut top = r.cut_top(32.0);
+    sign(i, top.cut_right(30.0).center(30.0, 30.0), '\u{E711}', Hit::Cancel);
+    let open = t("Open in the list", "Открыть в списке");
+    let w = i.p.measure(open, 12.5, 400) + 22.0;
+    chip(i, top.right() - w - 8.0, top.y + 2.0, 28.0, open, false, Hit::Ok);
+    top.cut_right(w + 20.0);
+    // Where one is; every part leads back there.
+    let mut x = top.x;
+    let mut at = all;
+    let first = if is_root(path) { path.to_string() } else { name_of(path).to_string() };
+    let mut names = vec![first];
+    for k in way {
+        at = at.and_then(|n| n.kids.get(*k));
+        names.extend(at.map(|n| n.name.clone()));
+    }
+    let last = names.len() - 1;
+    for (k, s) in names.iter().enumerate() {
+        let w = i.p.measure(s, 15.0, 600) + 14.0;
+        let b = rect(x, top.y, w.min((top.right() - x).max(0.0)), top.h);
+        if k < last {
+            let lit = i.lit(b, Hit::Step(k));
+            i.p.fill(b.inset(0.0, 3.0), 7.0, pal.track.alpha(pal.track.a * lit));
+        }
+        i.p.text(s, b.inset(7.0, 0.0), st(15.0, 600, if k < last { pal.dim } else { pal.text }, Align::Left));
+        x += w;
+        if k < last {
+            i.p.icon('\u{E76C}', rect(x, top.y, 14.0, top.h), 9.0, pal.faint);
+            x += 16.0;
+        }
+    }
+    let mut foot = r.cut_bottom(28.0);
+    r.cut_top(8.0);
+    foot.cut_top(6.0);
+    let Some(here) = at else {
+        let s = format!("{} {}", t("Counting…", "Считаю…"), size_text(read, m.ru));
+        i.p.text(&s, r, st(16.0, 400, pal.dim, Align::Center));
+        return;
+    };
+    if here.kids.is_empty() {
+        i.p.text(t("There is nothing in here", "Здесь пусто"), r, st(14.0, 400, pal.dim, Align::Center));
+    }
+    let mut said = None;
+    let sizes: Vec<u64> = here.kids.iter().map(|k| k.size).collect();
+    for (k, (n, b)) in here.kids.iter().zip(boxes(&sizes, r)).enumerate() {
+        let b = b.inset(1.0, 1.0);
+        if b.w < 2.0 || b.h < 2.0 {
+            continue;
+        }
+        let hit = Hit::Box(k, None);
+        let over = matches!(m.hover, Some(Hit::Box(x, _)) if x == k);
+        i.spots.push((b, hit));
+        if over {
+            said = Some((n, None));
+        }
+        let col = tint(&pal, k, n.folder, false);
+        let round = 6.0f32.min(b.w / 2.0).min(b.h / 2.0);
+        i.p.fill(b, round, if over { col.mix(Color::WHITE, 0.07) } else { col });
+        let ink = if pal.dark { Color::WHITE.alpha(0.92) } else { Color::BLACK.alpha(0.82) };
+        let words = b.w > 54.0 && b.h > 22.0;
+        if words {
+            let head = rect(b.x + 7.0, b.y + 2.0, b.w - 12.0, 20.0);
+            let size = size_text(n.size, m.ru);
+            let sw = i.p.measure(&size, 11.5, 400);
+            let name = node_name(n);
+            let nw = i.p.measure(&name, 12.0, 600);
+            if nw + sw + 14.0 < head.w {
+                i.p.text(&size, head, st(11.5, 400, ink.alpha(0.7), Align::Right));
+            } else if b.h > 40.0 && (n.kids.is_empty() || b.h > 90.0) {
+                let low = rect(head.x, head.y + 17.0, head.w, 18.0);
+                i.p.text(&size, low, st(11.5, 400, ink.alpha(0.7), Align::Left));
+            }
+            i.p.text(&name, head, st(12.0, 600, ink, Align::Left));
+        }
+        // One look into the folder.
+        if n.kids.is_empty() || b.w < 70.0 || b.h < 60.0 {
+            continue;
+        }
+        let head = if i.p.measure(&node_name(n), 12.0, 600) + i.p.measure(&size_text(n.size, m.ru), 11.5, 400) + 14.0 < b.w - 12.0 || b.h <= 90.0 { 23.0 } else { 40.0 };
+        let inside = rect(b.x + 4.0, b.y + head, b.w - 8.0, b.h - head - 4.0);
+        let sizes: Vec<u64> = n.kids.iter().map(|k| k.size).collect();
+        for (j, (kid, q)) in n.kids.iter().zip(boxes(&sizes, inside)).enumerate() {
+            let q = q.inset(0.75, 0.75);
+            if q.w < 3.0 || q.h < 3.0 {
+                continue;
+            }
+            let hit = Hit::Box(k, Some(j));
+            let over = m.hover.as_ref() == Some(&hit);
+            i.spots.push((q, hit));
+            if over {
+                said = Some((n, Some(kid)));
+            }
+            let c = tint(&pal, k, n.folder, true);
+            i.p.fill(q, 4.0f32.min(q.w / 2.0).min(q.h / 2.0), if over { c.mix(Color::WHITE, 0.14) } else { c });
+            if q.w > 48.0 && q.h > 18.0 {
+                i.p.text(&node_name(kid), rect(q.x + 5.0, q.y + (q.h.min(20.0) - 18.0) / 2.0, q.w - 8.0, 18.0), st(11.0, 400, ink.alpha(0.85), Align::Left));
+            }
+        }
+    }
+    let line = match said {
+        Some((n, kid)) => {
+            let k = kid.unwrap_or(n);
+            let name = match kid {
+                Some(k) => format!("{} › {}", node_name(n), node_name(k)),
+                None => node_name(n),
+            };
+            format!("{name} · {} · {:.0} %", size_text(k.size, m.ru), k.size as f64 * 100.0 / here.size.max(1) as f64)
+        }
+        None => format!("{}: {}", t("Together", "Всего"), size_text(here.size, m.ru)),
+    };
+    i.small(&line, foot, pal.dim, Align::Left);
+    let how = t("A click goes into a folder, Backspace goes back", "Клик открывает папку, Backspace возвращает назад");
+    if i.p.measure(&line, 12.0, 400) + i.p.measure(how, 12.0, 400) + 30.0 < foot.w {
+        i.small(how, foot, pal.faint, Align::Right);
+    }
+}
+
+/// Up to three of the files, one on top of the other like cards in a hand.
+pub fn fan(i: &Ink, v: &[Rc<Entry>], r: Rect) {
+    let n = v.len().min(3);
+    let side = r.w.min(r.h) * 0.64;
+    for k in (0..n).rev() {
+        let e = &v[k];
+        let lean = [0.0, -11.0, 11.0][k];
+        let c = r.center(side, side).offset([0.0, -side * 0.16, side * 0.16][k], [0.0, -side * 0.03, -side * 0.03][k]);
+        let shot = (!e.folder).then(|| i.m.picture(format!("t:{}:{}", e.modified, e.path), &e.path)).flatten();
+        i.p.turned((c.cx(), c.bottom()), lean, |p| {
+            let card = c.inset(2.0, 2.0);
+            p.fill(card.inset(-1.0, -1.0), 9.0, Color::BLACK.alpha(0.35));
+            p.fill(card, 8.0, if i.m.pal.dark { rgb(0x33343a) } else { rgb(0xf4f4f6) });
+            match &shot {
+                Some(b) if b.w.max(b.h) >= 200 => p.image(b, card.inset(2.0, 2.0), 6.0, 1.0),
+                _ => i.icon(e, card.center(side * 0.6, side * 0.6), 1.0),
+            }
+        });
+    }
+}
+/// How many there are, on the corner of the cards.
+pub fn count(i: &Ink, n: usize, x: f32, y: f32) {
+    let s = n.to_string();
+    let w = (i.p.measure(&s, 12.0, 600) + 12.0).max(22.0);
+    let b = rect(x - w / 2.0, y - 11.0, w, 22.0);
+    i.p.fill(b, 11.0, i.m.pal.accent);
+    i.p.text(&s, b, st(12.0, 600, i.m.pal.on_accent, Align::Center));
+}
+/// A pocket at the edge for files from many folders.
+pub fn shelf(i: &mut Ink, w: f32, h: f32) {
+    let m = i.m;
+    let pal = m.pal;
+    if m.shelf.is_empty() && !m.carrying {
+        return;
+    }
+    let r = rect(w - 122.0, ((h - 136.0) / 2.0).max(TOP + FAVS), 108.0, 136.0);
+    let over = m.drop == Some(Hit::Shelf);
+    let lit = i.lit(r, Hit::Shelf);
+    i.p.fill(r, 16.0, sheet(i).mix(pal.accent.alpha(1.0), if over { 0.22 } else { 0.05 * lit }));
+    i.p.stroke(r.inset(0.5, 0.5), 16.0, if over { 1.6 } else { 1.0 }, if over { pal.accent } else { pal.rim });
+    if m.shelf.is_empty() {
+        i.p.icon('\u{E7B8}', rect(r.x, r.y + 26.0, r.w, 44.0), 32.0, if over { pal.text } else { pal.dim });
+        i.small(t("Shelf", "Полка"), rect(r.x, r.y + 76.0, r.w, 20.0), pal.text, Align::Center);
+        i.p.text(t("drop files here", "брось файлы сюда"), rect(r.x + 4.0, r.y + 95.0, r.w - 8.0, 18.0), st(10.5, 400, pal.dim, Align::Center));
+        return;
+    }
+    let pics = rect(r.x + 8.0, r.y + 14.0, r.w - 16.0, 88.0);
+    fan(i, &m.shelf, pics);
+    count(i, m.shelf.len(), pics.right() - 14.0, pics.bottom() - 8.0);
+    i.small(t("Shelf", "Полка"), rect(r.x, r.bottom() - 28.0, r.w, 20.0), pal.dim, Align::Center);
+    sign(i, rect(r.right() - 26.0, r.y + 4.0, 22.0, 22.0), '\u{E711}', Hit::Unshelve);
+}

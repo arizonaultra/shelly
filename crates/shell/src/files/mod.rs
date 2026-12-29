@@ -20,6 +20,7 @@ use smooth_core::edit::{Move, TextBox};
 use smooth_core::files::{self, *};
 use smooth_core::groups::{self, Group, Head};
 use smooth_core::query::{Class, Query};
+use smooth_core::treemap::{boxes, Node};
 use smooth_core::{rect, Rect};
 use smooth_platform::bulk::{Answer, Diff, Gauge, Phase, Plan, Way};
 use smooth_platform::disk::{self, Back, Drive, Op};
@@ -111,6 +112,10 @@ pub enum Cmd {
     Compare,
     Twins,
     Biggest,
+    /// Boxes as big as what is in the folders.
+    Map,
+    /// Put aside what is chosen.
+    Shelve,
     Versions,
     Films,
     Verify,
@@ -133,6 +138,8 @@ pub enum Cmd {
     Label(u8),
     /// The menu with all labels.
     Mark,
+    /// The menu with the colours and signs of a folder.
+    Paint,
     /// Only files with one label.
     Labelled,
     /// The menu with the four ways to put files in groups.
@@ -155,6 +162,23 @@ fn label_name(id: u8) -> &'static str {
         9 => t("Grey", "Серая"),
         _ => t("No label", "Без метки"),
     }
+}
+
+fn sign_name(id: u8) -> &'static str {
+    match id {
+        1 => t("Star", "Звезда"),
+        2 => t("Heart", "Сердце"),
+        3 => t("Tick", "Галочка"),
+        4 => t("Clock", "Часы"),
+        5 => t("Film", "Видео"),
+        6 => t("Music", "Музыка"),
+        7 => t("Pictures", "Картинки"),
+        8 => t("Lock", "Замок"),
+        _ => t("No sign", "Без значка"),
+    }
+}
+fn sign(id: u8) -> char {
+    ['\u{E735}', '\u{EB52}', '\u{E8FB}', '\u{E823}', '\u{E714}', '\u{E8D6}', '\u{E8B9}', '\u{E72E}'][(id.max(1) as usize - 1) % SIGNS as usize]
 }
 
 const C: u8 = 1;
@@ -313,6 +337,8 @@ impl Cmd {
             Cmd::Unpack => t("Unpack here", "Распаковать здесь"),
             Cmd::Twins => t("Find double files here", "Найти дубликаты здесь"),
             Cmd::Biggest => t("Biggest files here", "Самые большие файлы здесь"),
+            Cmd::Map => t("Map of the space taken", "Карта диска: что занимает место"),
+            Cmd::Shelve => t("Put on the shelf", "Положить на полку"),
             Cmd::Versions => t("Colour versions (v1, v2…)", "Подсвечивать версии (v1, v2…)"),
             Cmd::Films => t("Columns for films", "Колонки для видео"),
             Cmd::Verify => t("Check copies with the original", "Сверять копии с оригиналом"),
@@ -323,6 +349,7 @@ impl Cmd {
             Cmd::SaveSet => t("Save these tabs as a set…", "Сохранить вкладки как набор…"),
             Cmd::Label(id) => label_name(id),
             Cmd::Mark => t("Label…", "Метка…"),
+            Cmd::Paint => t("Colour and sign of the folder…", "Цвет и значок папки…"),
             Cmd::Labelled => t("Only files with a label", "Показать только с меткой"),
             Cmd::Grouping => t("Groups…", "Группировать…"),
             Cmd::Group(Group::None) => t("No groups", "Без групп"),
@@ -445,6 +472,12 @@ pub enum Hit {
     Leave,
     Answer(Option<usize>, Answer),
     Place(usize),
+    /// A box of the map, and one inside of it.
+    Box(usize, Option<usize>),
+    /// So many steps down from where the map began.
+    Step(usize),
+    Shelf,
+    Unshelve,
     Pick(usize),
     Unpick(usize),
     Labels(usize),
@@ -719,6 +752,14 @@ pub enum Dialog {
         bad: bool,
     },
     SetName,
+    /// What takes up the space in `path`; `way` leads to the folder that is shown.
+    Map {
+        token: u64,
+        path: String,
+        read: u64,
+        all: Option<Node>,
+        way: Vec<usize>,
+    },
     /// What to keep with these files.
     Note {
         paths: Vec<String>,
@@ -782,6 +823,7 @@ pub struct Model {
     asked: RefCell<HashSet<String>>,
     films_wanted: RefCell<Vec<(String, String)>>,
     labels: Labels,
+    faces: Faces,
     notes: Notes,
     weighing: HashSet<String>,
     panes: [Pane; 2],
@@ -819,6 +861,10 @@ pub struct Model {
     cover: bool,
     scrub: Option<Scrub>,
     drop: Option<Hit>,
+    /// Files are being dragged over the window.
+    carrying: bool,
+    /// What lies on the shelf.
+    shelf: Vec<Rc<Entry>>,
     band: Option<(usize, Rect)>,
     sweep: Option<fold::Sweep>,
     /// Of the two lists and of the tree.
@@ -866,6 +912,7 @@ impl Model {
             homes: Default::default(),
             films_wanted: Default::default(),
             labels: Labels::default(),
+            faces: Faces::default(),
             notes: Notes::default(),
             weighing: HashSet::new(),
             panes: Default::default(),
@@ -895,6 +942,8 @@ impl Model {
             cover: false,
             scrub: None,
             drop: None,
+            carrying: false,
+            shelf: vec![],
             band: None,
             sweep: None,
             folds: Default::default(),
@@ -1004,7 +1053,15 @@ impl Model {
     /// Whether anything lies over the lists.
     fn over(&self) -> bool {
         let twins = self.tab().found.as_ref().is_some_and(|f| f.kind == Kind::Twins);
-        self.dialog.is_some() || self.tip.is_some() || self.big || twins || self.diff.is_some() || self.comparing.is_some() || self.jobs.iter().any(|j| j.shown)
+        self.dialog.is_some()
+            || self.carrying
+            || !self.shelf.is_empty()
+            || self.tip.is_some()
+            || self.big
+            || twins
+            || self.diff.is_some()
+            || self.comparing.is_some()
+            || self.jobs.iter().any(|j| j.shown)
     }
     /// Where Ctrl+P may lead.
     fn all_places(&self) -> Vec<String> {
@@ -1475,6 +1532,8 @@ impl Model {
                 f => f.path.clone(),
             },
             Hit::Labels(_) => Cmd::Labelled.name().into(),
+            Hit::Shelf if !self.shelf.is_empty() => t("Drag it all from here, or click for a list", "Тяни отсюда всё сразу или нажми, чтобы увидеть список").into(),
+            Hit::Unshelve => t("Clear the shelf", "Очистить полку").into(),
             Hit::Unlock(..) => t("Locked. A click opens the lock", "Вкладка на замке. Клик снимет замок").into(),
             Hit::Type(..) => t("Select all of this type", "Выделить все этого типа").into(),
             Hit::Job(_, JobKey::Pause) => t("Pause or go on", "Пауза или дальше").into(),
@@ -1618,6 +1677,11 @@ pub fn sample(name: &str, pal: Palette, w: f32, h: f32) -> Model {
         m.saved.view = !m.saved.dual;
         m.rebuild_all();
     }
+    if name.contains("paint") {
+        for (i, p) in m.dirs.values().flat_map(|d| &d.items).filter(|e| e.folder).map(|e| e.path.clone()).collect::<Vec<_>>().into_iter().enumerate() {
+            m.faces.set(&p, Face { colour: (i % 10) as u8, sign: (i % 9) as u8 });
+        }
+    }
     if name.contains("jobs") {
         for (k, (now, all)) in [(1u64 << 30, 5u64 << 30), (0, 0)].into_iter().enumerate() {
             let g = Arc::new(Gauge::new(true));
@@ -1652,6 +1716,23 @@ pub fn sample(name: &str, pal: Palette, w: f32, h: f32) -> Model {
         m.saved.recent = [r"F:\WORK\DEMO\RENDER", r"D:\ARCHIVE\2026\RENDER", r"F:\WORK\TEASERS", r"D:\REFERENCES"].map(String::from).into();
         m.dialog = Some(Dialog::Jump { found: places(&m.all_places(), "re"), at: 0 });
         m.edit = Some((Field::Jump, TextBox::new("re")));
+    }
+    if name.contains("shelf") {
+        m.carrying = true;
+        if !name.contains("empty") {
+            m.shelf = [("CAM A 1.MOV", 3), ("cover 9.png", 2), ("RENDER", 0), ("music.wav", 1)].map(|(n, s)| e(work, n, s, 1)).into();
+        }
+    }
+    if name.contains("map") {
+        let f = |n: &str, gb: u64| Node { name: n.into(), size: gb << 27, ..Default::default() };
+        let source = Node::of("SOURCE".into(), (1..=14).map(|i| f(&format!("CAM A {i}.MOV"), 34 - i * 2)).collect());
+        let render = Node::of("RENDER".into(), ["cut v3.mov", "cut v2.mov", "teaser.mp4", "stills.zip"].iter().enumerate().map(|(i, n)| f(n, 40 - i as u64 * 11)).collect());
+        let project = Node::of("PROJECT".into(), vec![Node::of("Adobe Premiere Pro Auto-Save".into(), vec![f("a.prproj", 9), f("b.prproj", 8)]), f("demo.aep", 5), f("cache.bin", 21)]);
+        let mut kids = vec![source, render, project, f("demo cut v3.mp4", 15), f("music.wav", 3), f("cover 9.png", 1)];
+        kids.extend((0..90).map(|i| Node { name: format!("still {i}.png"), size: 9 << 20, ..Default::default() }));
+        let all = (!name.contains("count")).then(|| Node::of(work.into(), kids));
+        m.dialog = Some(Dialog::Map { token: 0, path: work.into(), read: 87 << 30, all, way: if name.contains("deep") { vec![0] } else { vec![] } });
+        m.hover = Some(Hit::Box(1, None));
     }
     if name.contains("sync") {
         m.dialog = Some(Dialog::Sync { way: Way::Right, exact: name.contains("exact") });
@@ -1719,6 +1800,13 @@ pub fn paint_all(m: &Model, p: &mut smooth_compose::Painter) {
             });
         }
     }
+}
+
+/// Folders seen lately, the last one first. For Start.
+pub fn seen(n: usize) -> Vec<String> {
+    let v = window::read().map(|s| s.recent).unwrap_or_default();
+    // A network share may be asleep.
+    v.into_iter().filter(|p| !p.starts_with(r"\\") && !is_root(p) && std::path::Path::new(p).is_dir()).take(n).collect()
 }
 
 #[cfg(test)]

@@ -426,8 +426,17 @@ pub fn put(h: isize, place: [i32; 4], maximized: bool) -> bool {
 fn id_of(m: HMONITOR) -> isize {
     m.0 as isize
 }
+/// A window of our file manager.
+pub fn ours(h: isize) -> bool {
+    class(hwnd(h)) == "ShellyFiles"
+}
 pub fn minimize(h: isize) {
     unsafe {
+        // Those have their own way to go.
+        if ours(h) {
+            let _ = PostMessageW(Some(hwnd(h)), WM_SYSCOMMAND, WPARAM(SC_MINIMIZE as usize), LPARAM(0));
+            return;
+        }
         // A program that runs as administrator does not take this from us, but it does take the command of its own menu.
         if !ShowWindowAsync(hwnd(h), SW_MINIMIZE).as_bool() {
             let _ = PostMessageW(Some(hwnd(h)), WM_SYSCOMMAND, WPARAM(SC_MINIMIZE as usize), LPARAM(0));

@@ -49,7 +49,8 @@ enum Later {
         lines: Vec<(Line, Act)>,
         paths: Vec<String>,
     },
-    Drag(Vec<String>),
+    /// Files, and whether they come from the shelf.
+    Drag(Vec<String>, bool),
     Open(String),
     Properties(Vec<String>),
     Close,
@@ -70,11 +71,17 @@ enum Act {
     FavTabs(usize),
     CloseOthers(usize, usize),
     Labelled(u8),
+    /// The colour and the sign of the chosen folders.
+    Paint(Option<u8>, Option<u8>),
     Template(String),
     OpenFav(usize),
     Expand(String),
     /// Back or forward by so many steps.
     Steps(Cmd, usize),
+    /// What lies on the shelf goes into the open folder; `true` moves it.
+    Unshelve(bool),
+    /// One file leaves the shelf.
+    PutBack(String),
     CopyPath(String),
     Favour(String),
     Properties(String),
@@ -102,6 +109,7 @@ enum Grab {
     Text(Field),
     Seek,
     Tab(usize, usize, f32),
+    Shelf(f32, f32),
     /// Over the arrows of folders, see `Model::sweep`.
     Arrows,
 }
@@ -126,6 +134,8 @@ struct App {
     nought: bool,
     grab: Option<Grab>,
     mouse: (f32, f32),
+    /// What was on the shelf was dropped in this window.
+    unshelved: bool,
     player: Option<Player>,
     film: Option<String>,
     looked: Option<String>,
@@ -203,13 +213,23 @@ fn run_later(l: Later) {
                 _ => {}
             });
         }
-        Later::Drag(paths) => {
+        Later::Drag(paths, shelf) => {
+            let mut to = DROPEFFECT_NONE;
             if let Ok(d) = disk::data(&paths) {
+                if let Some((size, px, grip)) = with(|a| a.hand(&paths)).flatten() {
+                    let _ = disk::dress(&d, size, &px, grip);
+                }
                 // Who takes them also moves them; nothing is deleted here.
-                let _ = unsafe { SHDoDragDrop(Some(hwnd(win)), &d, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK) };
+                to = unsafe { SHDoDragDrop(Some(hwnd(win)), &d, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK) }.unwrap_or(DROPEFFECT_NONE);
             }
             with(|a| {
                 a.m.drop = None;
+                a.m.carrying = false;
+                if shelf {
+                    // Taken: it is empty again. Whoever moved them does not say so.
+                    let gone = to != DROPEFFECT_NONE || std::mem::take(&mut a.unshelved);
+                    a.put_by(|v| v.retain(|p| !gone && std::path::Path::new(p).exists()));
+                }
                 a.all();
             });
         }
@@ -223,6 +243,7 @@ fn run_later(l: Later) {
             let _ = PostMessageW(Some(hwnd(win)), WM_CLOSE, WPARAM(0), LPARAM(0));
         },
         Later::Cover(on) => cover(hwnd(win), on),
+        Later::Show(SW_MINIMIZE) => minimize(hwnd(win)),
         Later::Show(c) => unsafe {
             let _ = ShowWindow(hwnd(win), c);
         },
@@ -232,6 +253,28 @@ fn run_later(l: Later) {
 thread_local!(static PLACE: std::cell::Cell<Option<WINDOWPLACEMENT>> = const { std::cell::Cell::new(None) });
 fn covers() -> bool {
     PLACE.get().is_some()
+}
+/// The window flies into its icon and cannot be seen any more, if the shell says where that is.
+fn nestle(h: HWND) -> bool {
+    unsafe {
+        if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || !util::system_look().animations {
+            return false;
+        }
+        let Some(to) = crate::win::nest(id(h)) else { return false };
+        let on: BOOL = true.into();
+        let _ = DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, &on as *const _ as _, 4);
+        smooth_compose::thumbs::fly(h.0 as isize, to, Duration::from_millis(260)).is_ok()
+    }
+}
+fn minimize(h: HWND) {
+    unsafe {
+        nestle(h);
+        let _ = ShowWindow(h, SW_MINIMIZE);
+        let off: BOOL = false.into();
+        for a in [DWMWA_CLOAK, DWMWA_TRANSITIONS_FORCEDISABLED] {
+            let _ = DwmSetWindowAttribute(h, a, &off as *const _ as _, 4);
+        }
+    }
 }
 /// Without a frame, on top of everything, and as big as the screen; and all of that taken back.
 fn cover(h: HWND, on: bool) {
@@ -263,7 +306,7 @@ fn cover(h: HWND, on: bool) {
 fn store() -> std::path::PathBuf {
     util::data_dir().join("files.json")
 }
-fn read() -> Option<Saved> {
+pub(super) fn read() -> Option<Saved> {
     serde_json::from_str(&smooth_core::store::read(&store())?).ok()
 }
 fn write(saved: &Saved) {
@@ -279,6 +322,13 @@ fn pace() -> f32 {
         MotionSpeed::Normal => 1.0,
         MotionSpeed::Snappy => 1.4,
     }
+}
+/// The language chosen in the settings of the shell.
+fn speak() {
+    let cfg = Config::load(&util::data_dir().join("config.toml"));
+    let to = cfg.general.language.tongue(util::system_look().tongue);
+    smooth_core::i18n::set(to);
+    RU.store(to == smooth_core::i18n::Tongue::Ru, Relaxed);
 }
 /// The same colours as the bar.
 fn look() -> Palette {
@@ -552,6 +602,14 @@ impl App {
     fn restyle(&mut self) {
         self.m.still = !util::system_look().animations;
         self.pace = pace();
+        speak();
+        if self.m.ru != RU.load(Relaxed) {
+            self.m.ru ^= true;
+            self.m.rebuild_all();
+            self.m.grow_tree();
+            self.retitle();
+            self.all();
+        }
         let pal = look();
         let key = format!("{pal:?}");
         if key == self.look {
@@ -822,7 +880,8 @@ impl App {
                 }
             }
             mine.shapes = v;
-            theirs!(favourites usual pairs searches rules pins homely templates);
+            theirs!(favourites usual pairs searches rules pins homely templates shelf);
+            self.shelved();
         }
         self.known = self.m.saved.clone();
         write(&self.m.saved);
@@ -948,7 +1007,52 @@ impl App {
         self.m.rebuild(n, k);
         self.all();
     }
+    /// What lies on the shelf, as it is now on the disk.
+    fn shelved(&mut self) {
+        self.m.shelf = self.m.saved.shelf.iter().filter_map(|p| smooth_platform::bulk::entry(p)).map(Rc::new).collect();
+        self.touch(Part::Over);
+    }
+    fn put_by(&mut self, f: impl FnOnce(&mut Vec<String>)) {
+        f(&mut self.m.saved.shelf);
+        self.save();
+    }
+    fn shelve(&mut self, paths: Vec<String>) {
+        self.put_by(|v| {
+            for p in paths {
+                if !packed(&p) && !v.contains(&p) {
+                    v.push(p);
+                }
+            }
+        });
+    }
+    /// What the pointer carries when it is more than one file: their pictures like cards in a hand.
+    fn hand(&self, paths: &[String]) -> Option<Hand> {
+        if paths.len() < 2 {
+            return None;
+        }
+        let rows = self.m.panes.iter().flat_map(|p| &p.tab().rows).map(|r| &r.e).chain(&self.m.shelf);
+        let known: Vec<Rc<Entry>> = rows.filter(|e| paths.contains(&e.path)).cloned().collect();
+        let mut v: Vec<Rc<Entry>> = vec![];
+        for p in paths {
+            v.extend(known.iter().find(|e| &e.path == p).cloned());
+            if v.len() == 3 {
+                break;
+            }
+        }
+        let (w, h) = (132.0, 118.0);
+        let size = ((w * self.scale) as u32, (h * self.scale) as u32);
+        let draw = |p: &mut smooth_compose::Painter| {
+            let i = view::Ink { p, m: &self.m, spots: vec![], z: 1.0 };
+            super::panels::fan(&i, &v, rect(0.0, 0.0, w, h));
+            super::panels::count(&i, paths.len(), w - 26.0, h - 18.0);
+        };
+        let px = self.gfx.offscreen(size.0, size.1, self.scale, draw).ok()?;
+        Some(((size.0 as i32, size.1 as i32), px, ((w * 0.5 * self.scale) as i32, (h * 0.62 * self.scale) as i32)))
+    }
     fn dialog(&mut self, d: Option<Dialog>) {
+        if !matches!(d, Some(Dialog::Map { .. })) {
+            self.works.stop_map();
+        }
         self.m.edit = None;
         self.m.tip = None;
         self.m.dialog = d;
@@ -1081,6 +1185,11 @@ impl App {
                 self.dialog(None);
                 self.op(op);
             }
+            Some(Dialog::Map { path, all, way, .. }) => {
+                let p = map_path(path, all.as_ref(), way);
+                self.dialog(None);
+                self.go(self.m.active, &p, true);
+            }
             Some(Dialog::Jump { at, .. }) => self.jump_to(*at),
             Some(Dialog::Project { dir, name, pick, bad }) => {
                 let folders = self.m.saved.templates.get(*pick).map(|x| x.folders.clone()).unwrap_or_default();
@@ -1141,6 +1250,7 @@ impl App {
                 self.save_favs(|v| v[i].set = set);
             }
             Act::OpenFav(i) => self.open_fav(i, false),
+            Act::Paint(c, s) => self.give_face(c, s),
             Act::Labelled(id) => {
                 let tab = self.m.tab_mut();
                 tab.label = id;
@@ -1150,6 +1260,12 @@ impl App {
             }
             Act::Template(p) => self.works.template(p),
             Act::Steps(c, n) => (0..n).for_each(|_| self.run(c)),
+            Act::Unshelve(cut) => {
+                let (v, dir) = (self.m.shelf.iter().map(|e| e.path.clone()).collect(), self.m.tab().path.clone());
+                self.put(v, &dir, cut);
+                self.put_by(|v| v.clear());
+            }
+            Act::PutBack(p) => self.put_by(|v| v.retain(|x| *x != p)),
             Act::CopyPath(p) => {
                 if smooth_platform::clipboard::write(self.win, &smooth_platform::clipboard::Clip::Text(p)) {
                     self.say(t("The path is copied", "Путь скопирован"));
@@ -1393,9 +1509,19 @@ impl App {
             }
             Cmd::Twins => self.gather(Kind::Twins),
             Cmd::Biggest => self.gather(Kind::Biggest),
+            Cmd::Map if dir.is_empty() => self.say(t("Open a disk or a folder first", "Сначала открой диск или папку")),
+            Cmd::Map => {
+                let token = self.works.map(dir.clone());
+                self.dialog(Some(Dialog::Map { token, path: dir, read: 0, all: None, way: vec![] }));
+            }
+            Cmd::Shelve => {
+                let v = self.paths();
+                self.shelve(v);
+            }
             Cmd::Verify => self.verify(),
             Cmd::Label(id) => self.label(id),
             Cmd::Mark => self.mark_menu(),
+            Cmd::Paint => self.paint_menu(),
             Cmd::Labelled => self.label_menu(),
             Cmd::Jump => self.dialog(Some(Dialog::Jump { found: vec![], at: 0 })),
             Cmd::Recent => self.recent(),
@@ -1442,6 +1568,7 @@ impl App {
                     gap(),
                     line(Cmd::Twins),
                     line(Cmd::Biggest),
+                    line(Cmd::Map),
                     line(Cmd::Sizes),
                     gap(),
                     tick(Cmd::Versions, self.m.saved.versions),
@@ -1457,7 +1584,7 @@ impl App {
                     let Act::Do(c) = a else { continue };
                     l.grey |= match c {
                         Cmd::Compare | Cmd::Sync | Cmd::Pair => !self.m.saved.dual,
-                        Cmd::Twins | Cmd::Biggest | Cmd::Search | Cmd::Flat => dir.is_empty(),
+                        Cmd::Twins | Cmd::Biggest | Cmd::Map | Cmd::Search | Cmd::Flat => dir.is_empty(),
                         Cmd::Redo => self.m.redo.is_empty(),
                         _ => false,
                     };
@@ -1925,6 +2052,20 @@ impl App {
                     Ok(()) => self.say(format!("{}: {}", t("Copied", "Скопировано"), v.len())),
                     Err(e) => self.say(e.message()),
                 },
+                Msg::Counted(n, sum) => {
+                    if let Some(Dialog::Map { token, read, .. }) = self.m.dialog.as_mut().filter(|d| matches!(d, Dialog::Map { token, .. } if *token == n)) {
+                        (*token, *read) = (n, sum);
+                        self.touch(Part::Over);
+                    }
+                }
+                Msg::Mapped(n, node) => {
+                    if let Some(Dialog::Map { token, all, .. }) = &mut self.m.dialog {
+                        if *token == n {
+                            *all = Some(node);
+                            self.map_step(None, None);
+                        }
+                    }
+                }
                 Msg::Template(name, v) => self.keep_template(name, v),
                 Msg::Changed(p) => self.list(&p),
                 Msg::Resolved(n, p, Some(true)) => self.go(n, &p, true),
@@ -2080,10 +2221,22 @@ impl App {
                         unsafe {
                             let _ = ReleaseCapture();
                         }
-                        self.later.push(Later::Drag(v));
+                        self.later.push(Later::Drag(v, false));
                     }
                     false
                 }
+            }
+            Grab::Shelf(a, b) => {
+                let near = (x - a).abs() + (y - b).abs() < 7.0;
+                if !near {
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                    self.unshelved = false;
+                    let v = self.m.shelf.iter().map(|e| e.path.clone()).collect();
+                    self.later.push(Later::Drag(v, true));
+                }
+                near
             }
             Grab::Band { pane, x: a, y: b, base } => {
                 let n = *pane;
@@ -2284,6 +2437,10 @@ impl App {
                 }
             }
             Hit::TreeArrow(i) => self.sweep(None, i),
+            Hit::Shelf if !self.m.shelf.is_empty() => self.grab = Some(Grab::Shelf(x, y)),
+            Hit::Unshelve => self.put_by(|v| v.clear()),
+            Hit::Step(n) => self.map_step(Some(n), None),
+            Hit::Box(k, _) => self.map_step(None, Some(k)),
             Hit::Tab(n, k) => {
                 self.show_tab(n, k);
                 self.grab = Some(Grab::Tab(n, k, x));
@@ -2505,6 +2662,7 @@ impl App {
                 self.m.band = None;
                 self.lists();
             }
+            Some(Grab::Shelf(..)) => self.shelf_menu(),
             Some(Grab::Arrows) => {
                 if let Some(s) = self.m.sweep.take() {
                     let paths = s.paths.into_iter().collect();
@@ -2668,6 +2826,15 @@ impl App {
             _ => {}
         }
     }
+    fn shelf_menu(&mut self) {
+        let here = !self.m.tab().path.is_empty() && self.m.tab().found.is_none();
+        let to = |s: &'static str, cut: bool| (Line { grey: !here, ..Line::new(s) }, Act::Unshelve(cut));
+        let mut v = vec![to(t("Copy all here", "Скопировать всё сюда"), false), to(t("Move all here", "Переместить всё сюда"), true), (Line::new(""), Act::None)];
+        for e in self.m.shelf.iter().take(20) {
+            v.push((Line::new(format!("{}: {}", t("Take off", "Убрать"), e.name.replace('&', "&&"))), Act::PutBack(e.path.clone())));
+        }
+        self.menu(v, vec![]);
+    }
     fn row_menu(&mut self) {
         let line = |c: Cmd| (Line::new(c.line()), Act::Do(c));
         let gap = || (Line::new(""), Act::None);
@@ -2676,6 +2843,9 @@ impl App {
         let mut l = vec![];
         if folder {
             l.extend([line(Cmd::OpenTab), line(Cmd::OpenOther), line(Cmd::Favourite), line(Cmd::Sizes)]);
+            if v.iter().any(|e| e.folder && !is_root(&e.path)) {
+                l.push(line(Cmd::Paint));
+            }
             if let [one] = v.as_slice() {
                 if one.folder && !is_root(&one.path) {
                     let s = if self.m.pinned(&one.path) { t("Unpin from the tree", "Открепить в дереве") } else { t("Pin in the tree", "Закрепить в дереве") };
@@ -2685,7 +2855,7 @@ impl App {
             }
             l.push(gap());
         }
-        l.extend([line(Cmd::Mark), line(Cmd::Note), gap()]);
+        l.extend([line(Cmd::Mark), line(Cmd::Note), line(Cmd::Shelve), gap()]);
         if self.m.saved.dual {
             l.extend([line(Cmd::CopyTo), line(Cmd::MoveTo)]);
         }
@@ -2782,6 +2952,12 @@ impl App {
             match k {
                 VK_ESCAPE | VK_F1 => self.dialog(None),
                 VK_RETURN => self.accept(),
+                VK_BACK => {
+                    if let Some(Dialog::Map { way, .. }) = &self.m.dialog {
+                        let n = way.len().saturating_sub(1);
+                        self.map_step(Some(n), None);
+                    }
+                }
                 VK_RIGHT => {
                     if let Some(Dialog::Tour(n)) = self.m.dialog {
                         self.guide((n + 1).min(tour::LAST), false);
@@ -3173,12 +3349,43 @@ impl App {
         }
         self.held = None;
     }
+    /// Back to a step of the map, or into one of its boxes. A file is shown in its folder.
+    fn map_step(&mut self, back: Option<usize>, into: Option<usize>) {
+        let Some(Dialog::Map { path, all: Some(all), way, .. }) = &mut self.m.dialog else { return };
+        way.truncate(back.unwrap_or(way.len()));
+        if let Some((k, n)) = into.and_then(|k| Some((k, all.at(way)?.kids.get(k)?))) {
+            if n.name.is_empty() {
+                return;
+            }
+            if !n.folder {
+                let p = join(&map_path(path, Some(all), way), &n.name);
+                self.dialog(None);
+                return self.works.resolve(self.m.active, p);
+            }
+            way.push(k);
+        }
+        self.m.hover = None;
+        let _ = fade(&self.layers[5].visual, Some(0.35), 1.0, Duration::from_millis(150), Duration::ZERO);
+        self.touch(Part::Over);
+    }
     fn drag(&mut self, x: f32, y: f32, paths: &[String], keys: MODIFIERKEYS_FLAGS) -> DROPEFFECT {
+        if !std::mem::replace(&mut self.m.carrying, true) {
+            self.touch(Part::Over);
+        }
         let h = self.hit(x, y);
         self.hold(h.clone(), x, y);
         let h = self.hit(x, y);
         // The empty end of the favourites takes folders.
         let to = match &h {
+            Some(Hit::Shelf | Hit::Unshelve) => {
+                let new = paths.iter().any(|p| !self.m.saved.shelf.contains(p));
+                let mark = new.then_some(Hit::Shelf);
+                if self.m.drop != mark {
+                    self.m.drop = mark;
+                    self.all();
+                }
+                return if new { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
+            }
             Some(Hit::FavBar) => {
                 self.m.drop = None;
                 return if paths.is_empty() { DROPEFFECT_NONE } else { DROPEFFECT_LINK };
@@ -3206,8 +3413,13 @@ impl App {
     }
     fn dropped(&mut self, x: f32, y: f32, paths: Vec<String>, keys: MODIFIERKEYS_FLAGS) {
         self.m.drop = None;
+        self.m.carrying = false;
         self.all();
         let h = self.hit(x, y);
+        if matches!(h, Some(Hit::Shelf | Hit::Unshelve)) {
+            return self.shelve(paths);
+        }
+        self.unshelved = true;
         if h == Some(Hit::FavBar) {
             return self.favour(paths.into_iter().filter(|p| std::path::Path::new(p).is_dir()).collect());
         }
@@ -3216,6 +3428,18 @@ impl App {
             self.put(paths, &dir, cut);
         }
     }
+}
+/// How big a picture is, its pixels, and where the pointer holds it.
+type Hand = ((i32, i32), Vec<u8>, (i32, i32));
+/// The folder a map shows.
+fn map_path(root: &str, all: Option<&Node>, way: &[usize]) -> String {
+    let (mut p, mut at) = (root.to_string(), all);
+    for k in way {
+        let Some(n) = at.and_then(|n| n.kids.get(*k)) else { break };
+        p = join(&p, &n.name);
+        at = Some(n);
+    }
+    p
 }
 /// What can be done with a folder that is not in the list.
 fn about(p: String) -> [(Line, Act); 4] {
@@ -3313,6 +3537,7 @@ impl IDropTarget_Impl for Target_Impl {
         }
         with(|a| {
             a.m.drop = None;
+            a.m.carrying = false;
             a.all();
         });
         Ok(())
@@ -3334,6 +3559,7 @@ impl IDropTarget_Impl for Target_Impl {
             } else {
                 with(|a| {
                     a.m.drop = None;
+                    a.m.carrying = false;
                     a.all();
                 });
             }
@@ -3558,6 +3784,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     if a.m.focused {
                         a.restyle();
                         a.m.notes = more::read_notes();
+                        a.m.faces = more::read_faces();
                         let l = more::read_labels();
                         if l != a.m.labels {
                             a.m.labels = l;
@@ -3615,6 +3842,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 i.ptMinTrackSize = POINT { x: (560.0 * k) as i32, y: (380.0 * k) as i32 };
                 return LRESULT(0);
             }
+            WM_SYSCOMMAND if w.0 & 0xfff0 == SC_MINIMIZE as usize => {
+                minimize(h);
+                return LRESULT(0);
+            }
             WM_CLOSE => {
                 // It is kept where it was before.
                 cover(h, false);
@@ -3633,6 +3864,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     return LRESULT(0);
                 }
                 let _ = RevokeDragDrop(h);
+                nestle(h);
                 let _ = DestroyWindow(h);
                 return LRESULT(0);
             }
@@ -3671,9 +3903,7 @@ pub fn run(path: &str) -> Result<()> {
         let _queue = CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?;
         // Its own button on the taskbar, apart from the shell.
         let _ = SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(crate::icons::FILES));
-        let mut lang = [0u16; 85];
-        windows::Win32::Globalization::GetUserDefaultLocaleName(&mut lang);
-        RU.store(util::text(&lang).starts_with("ru"), Relaxed);
+        speak();
         let mut saved = read().unwrap_or_default();
         if saved.favourites.is_none() {
             let base = std::env::var("APPDATA").unwrap_or_default();
@@ -3751,6 +3981,7 @@ pub fn run(path: &str) -> Result<()> {
             nought: false,
             grab: None,
             mouse: (0.0, 0.0),
+            unshelved: false,
             player: None,
             film: None,
             looked: None,
@@ -3780,8 +4011,10 @@ pub fn run(path: &str) -> Result<()> {
         };
         app.m.labels = more::read_labels();
         app.m.notes = more::read_notes();
+        app.m.faces = more::read_faces();
         app.m.homes = homes;
         app.restyle();
+        app.shelved();
         app.works.drives();
         for n in 0..if app.m.saved.dual { 2 } else { 1 } {
             let p = app.m.panes[n].tab().path.clone();

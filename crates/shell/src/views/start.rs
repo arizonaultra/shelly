@@ -5,6 +5,10 @@ use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 
 const PAD: f32 = 18.0;
+/// The column of signs at each side, and the gap next to it.
+const SIDE: f32 = 48.0;
+const GAP: f32 = 16.0;
+const LAST: f32 = 44.0;
 const COLS: usize = 6;
 const TILE: f32 = 92.0;
 pub const ROWS: usize = 7;
@@ -39,12 +43,13 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
         let list = st.results.iter().take(ROWS).map(|h| CARD + h.more.len() as f32 * LINE).fold(list, f32::max);
         return (800.0f32.min(ctx.w - 24.0), PAD + 48.0 + 12.0 + list + 12.0 + 20.0 + PAD);
     }
-    let pins = pinned(st).len().div_ceil(COLS).clamp(1, 3) as f32;
-    let recent = if st.cfg.search.recent { st.recent.len().min(6).div_ceil(2) as f32 } else { 0.0 };
+    let pins = tiles(st).clamp(1, 3) as f32;
+    let recent = recent(st) as f32;
     // Pins, recent files and the beginning of all apps, so that it is clear there is more below.
     let apps = if listed(st).is_empty() { 0.0 } else { 34.0 + 2.4 * TILE };
-    let list = 30.0 + pins * TILE + if recent > 0.0 { 34.0 + recent * 48.0 } else { 0.0 } + apps;
-    (640.0, (PAD + 48.0 + 12.0 + list + 10.0 + 40.0 + PAD).min(ctx.h - 24.0))
+    let list = 30.0 + pins * TILE + if recent > 0.0 { 34.0 + recent * LAST } else { 0.0 } + apps;
+    let sides = if with_sides(st, ctx) { 2.0 * (SIDE + GAP) } else { 0.0 };
+    (640.0 + sides, (PAD + 48.0 + 12.0 + list + 10.0 + 40.0 + PAD).min(ctx.h - 24.0))
 }
 
 pub fn draw(ui: &mut Ui) {
@@ -58,9 +63,12 @@ pub fn draw(ui: &mut Ui) {
     }
     let mut foot = a.cut_bottom(40.0);
     a.cut_bottom(10.0);
+    if with_sides(st, ui.ctx) {
+        sides(ui, &mut a);
+    }
     let list = 30.0
-        + pinned(st).len().div_ceil(COLS).max(1) as f32 * TILE
-        + if recent(st) > 0 { 34.0 + recent(st).div_ceil(2) as f32 * 48.0 } else { 0.0 }
+        + tiles(st).max(1) as f32 * TILE
+        + if recent(st) > 0 { 34.0 + recent(st) as f32 * LAST } else { 0.0 }
         + if listed(st).is_empty() { 0.0 } else { 34.0 + listed(st).len().div_ceil(COLS) as f32 * TILE };
     ui.out.body = Some((a, list));
 
@@ -82,17 +90,103 @@ pub fn draw(ui: &mut Ui) {
         ui.icon_button(b.center(36.0, 36.0), gl, l, act).tip = Some(l.into());
     }
 }
+/// How many lines the recent files and folders take.
 fn recent(st: &State) -> usize {
     if st.cfg.search.recent {
-        st.recent.len().min(6)
+        st.recent.len().max(st.folders.len()).min(crate::jobs::RECENT)
     } else {
         0
+    }
+}
+/// How many rows of tiles are pinned.
+fn tiles(st: &State) -> usize {
+    (pinned(st).len() + st.cfg.bar.start_files.len()).div_ceil(COLS)
+}
+fn with_sides(st: &State, ctx: Ctx) -> bool {
+    st.cfg.search.sides && ctx.w > 640.0 + 2.0 * (SIDE + GAP) + 24.0
+}
+/// Where the name of a sign in the side columns goes, if `from` is one: next to it, clear of the panel at `r`.
+pub fn outside(st: &State, ctx: Ctx, r: Rect, from: Rect, s: (f32, f32)) -> Option<Rect> {
+    let y = (r.y + PAD + 60.0, r.bottom() - PAD - 50.0);
+    if !with_sides(st, ctx) || searching(st) || from.cy() < y.0 || from.cy() > y.1 {
+        return None;
+    }
+    let x = if from.cx() < r.x + PAD + SIDE {
+        r.x - 9.0 - s.0
+    } else if from.cx() > r.right() - PAD - SIDE {
+        r.right() + 9.0
+    } else {
+        return None;
+    };
+    (x >= 4.0 && x + s.0 <= ctx.w - 4.0).then(|| rect(x, (from.cy() - s.1 / 2.0).round(), s.0, s.1))
+}
+/// Folders on the left, tools on the right.
+fn sides(ui: &mut Ui, a: &mut Rect) {
+    const HOMES: [(char, &str); 6] = [(g::SCREEN, "Desktop"), (g::DOWNLOAD, "Downloads"), (g::FILE, "Documents"), (g::PICTURE, "Pictures"), (g::VIDEO, "Videos"), ('\u{EC4F}', "Music")];
+    let left: Vec<_> = ui.st.homes.iter().filter_map(|(n, p)| HOMES.get(*n).map(|h| (h.0, tr(h.1), Act::Url(p.clone())))).collect();
+    let right = vec![
+        (g::CAMERA, tr("Screenshot"), Act::Url("ms-screenclip:".into())),
+        (g::TEXT, tr("Screen text"), Act::ReadScreen),
+        (g::PICKER, tr("Colour picker"), Act::ColorPicker),
+        (g::VIDEO, tr("Video"), Act::Record(false)),
+        (g::RULER, tr("Ruler"), Act::Ruler),
+        (g::STASH, tr("Clipboard"), Act::Open(What::Clips)),
+        (g::JOURNAL, tr("Day journal"), Act::Open(What::Widget(smooth_core::config::Island::ScreenTime))),
+    ];
+    let columns = [a.cut_left(SIDE), a.cut_right(SIDE)];
+    a.cut_left(GAP);
+    a.cut_right(GAP);
+    for (col, v) in columns.into_iter().zip([left, right]) {
+        ui.p.fill(col, 16.0, ui.c.well);
+        let step = ((col.h - 8.0) / v.len().max(1) as f32).min(46.0);
+        for (n, (sign, name, act)) in v.into_iter().enumerate() {
+            let b = rect(col.x, col.y + 4.0 + n as f32 * step, col.w, step).center(40.0, step.min(40.0));
+            ui.icon_button(b, sign, name, act).tip = Some(name.into());
+            let g = &ui.st.cfg.general;
+            let keys = if sign != g::STASH {
+                super::quick::keys_of(ui.st, name)
+            } else if g.clips_key && ui.st.cfg.feeds.clipboard {
+                "Win+V"
+            } else {
+                ""
+            };
+            super::quick::hint(ui, name, keys);
+        }
     }
 }
 
 /// The whole text for pointing at it, where it does not fit in `w`.
 fn whole(ui: &Ui, text: &str, size: f32, weight: u16, w: f32) -> Option<String> {
     (ui.p.measure(text, size, weight) > w).then(|| text.to_string())
+}
+/// A file or a folder among the apps.
+fn file_tile(ui: &mut Ui, r: Rect, path: &str) {
+    let name = smooth_core::files::name_of(path);
+    let q = r.inset(4.0, 3.0);
+    let s = ui.spot(q, name, 16.0, Act::Url(path.into()));
+    s.alt = Act::Open(What::Menu(Menu::File(path.into())));
+    s.tip = Some(path.into());
+    ui.picture(&IconRef::File(path.into()), rect(q.cx() - 20.0, q.y + 12.0, 40.0, 40.0));
+    ui.center(name, rect(q.x + 5.0, q.bottom() - 28.0, q.w - 10.0, 20.0), 12.0, 400, ui.c.text);
+}
+fn last(ui: &mut Ui, mut a: Rect, title: &str, v: &[(String, String)]) {
+    let c = ui.c;
+    ui.text(title, a.cut_top(34.0).inset(6.0, 0.0), 13.0, 600, c.dim);
+    for (name, path) in v.iter().take(crate::jobs::RECENT) {
+        let mut r = a.cut_top(LAST).inset(2.0, 1.0);
+        let s = ui.spot(r, name, 12.0, Act::Url(path.clone()));
+        s.alt = Act::Open(What::Menu(Menu::File(path.clone())));
+        s.tip = Some(path.clone());
+        r.cut_left(8.0);
+        ui.picture(&IconRef::File(path.clone()), r.cut_left(28.0).center(26.0, 26.0));
+        r.cut_left(10.0);
+        r.cut_right(6.0);
+        ui.text(name, rect(r.x, r.cy() - 17.0, r.w, 18.0), 12.5, 400, c.text);
+        // Which of several with the same name.
+        let up = smooth_core::files::parent(path);
+        let up = if smooth_core::files::is_root(&up) { up.as_str() } else { smooth_core::files::name_of(&up) };
+        ui.text(up, rect(r.x, r.cy() + 1.0, r.w, 15.0), 11.0, 400, c.faint);
+    }
 }
 fn tile(ui: &mut Ui, r: Rect, id: &str) {
     let name = ui.st.app_name(id);
@@ -111,29 +205,25 @@ pub fn body(ui: &mut Ui) {
     let mut a = ui.p.area();
     ui.text(tr("Pinned"), a.cut_top(30.0).inset(6.0, 0.0), 13.0, 600, c.dim);
     let pins = pinned(st);
-    if pins.is_empty() {
+    let files = &st.cfg.bar.start_files;
+    if pins.is_empty() && files.is_empty() {
         ui.text(tr("Right-click an app to pin it here"), a.cut_top(TILE).inset(6.0, 0.0), 13.0, 400, c.faint);
     }
-    for row in pins.chunks(COLS) {
-        for (id, r) in row.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
-            tile(ui, r, id);
-        }
-    }
-    if recent(st) > 0 {
-        ui.text(tr("Recent"), a.cut_top(34.0).inset(6.0, 0.0), 13.0, 600, c.dim);
-        for row in st.recent[..recent(st)].chunks(2) {
-            for ((name, path), mut r) in row.iter().zip(a.cut_top(48.0).columns(2, 6.0)) {
-                r = r.inset(2.0, 2.0);
-                let tip = whole(ui, name, 12.5, 400, r.w - 46.0);
-                let s = ui.spot(r, name, 12.0, Act::Url(path.clone()));
-                s.alt = Act::Open(What::Menu(Menu::File(path.clone())));
-                s.tip = tip;
-                r.cut_left(8.0);
-                ui.picture(&IconRef::File(path.clone()), r.cut_left(28.0).center(26.0, 26.0));
-                r.cut_left(10.0);
-                ui.text(name, r, 12.5, 400, c.text);
+    let all: Vec<(bool, &String)> = pins.iter().map(|p| (false, p)).chain(files.iter().map(|p| (true, p))).collect();
+    for row in all.chunks(COLS) {
+        for ((file, id), r) in row.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
+            if *file {
+                file_tile(ui, r, id);
+            } else {
+                tile(ui, r, id);
             }
         }
+    }
+    let n = recent(st);
+    if n > 0 {
+        let v = a.cut_top(34.0 + n as f32 * LAST).columns(2, 8.0);
+        last(ui, v[0], tr("Recent files"), &st.recent);
+        last(ui, v[1], tr("Recent folders"), &st.folders);
     }
     // The list takes a moment after the start.
     if !listed(st).is_empty() {

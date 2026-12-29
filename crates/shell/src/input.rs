@@ -319,7 +319,9 @@ impl App {
             Some((Act::App(id), _)) if matches!(hit, Some((_, Slot::Bar(_), _))) => self.st.tasks.iter().find(|t| t.id == *id).filter(|t| !t.windows.is_empty()).map(|t| t.id.clone()),
             _ => None,
         };
-        if self.soft {
+        if self.soft && self.panel() == Some(&What::Keys) {
+            // It goes with its key, not with the pointer.
+        } else if self.soft {
             let over_it =
                 matches!(hit, Some((_, s, _)) if s == Slot::Pop || matches!(s, Slot::Bar(i) if self.shown.panel.as_ref().is_some_and(|p| crate::overlay::grows_from(&self.st, &p.what) == Some(i))));
             match (&windows, self.panel()) {
@@ -594,7 +596,9 @@ impl App {
                 for x in self.st.screens.iter_mut().filter(|x| x.monitor == *m) {
                     x.level = v;
                 }
-                let _ = self.to.light.send(smooth_platform::power::Cmd::Set(*m, v));
+                if !self.run.trial {
+                    let _ = self.to.light.send(smooth_platform::power::Cmd::Set(*m, v));
+                }
                 self.dirty |= topic::SOUND;
             }
             Slide::Seek => {
@@ -667,6 +671,27 @@ impl App {
         let Some((slot, _)) = self.screens[n].hit(&self.st, x, y) else { return };
         let bar = matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(Island::Pill | Island::Status)));
         let music = self.screens[n].surface(slot).is_some_and(|s| s.what == What::Player || s.what == What::Home && crate::views::home::on_music(&self.st, x - s.rect.x, y - s.rect.y));
+        if bar && win::held(VK_CONTROL) {
+            self.turned += delta;
+            let steps = self.turned / 60;
+            self.turned -= steps * 60;
+            return self.brighter(steps);
+        }
+        if let Some((What::Quick(Quick::Sleep), p)) = self.screens[n].surface(slot).map(|s| (s.what.clone(), s.page.hit(x - s.rect.x, y - s.rect.y))) {
+            let step = p.and_then(|p| match self.screens[n].spot(slot, p)?.0.act {
+                Act::OffStep(unit, _) => Some(unit),
+                _ => None,
+            });
+            if let Some(unit) = step {
+                self.turned += delta;
+                let steps = self.turned / 120;
+                self.turned -= steps * 120;
+                if steps != 0 {
+                    self.act(Act::OffStep(unit, steps), self.keyboard());
+                }
+                return;
+            }
+        }
         if bar || music {
             // Fine wheels send many small steps.
             self.turned += delta;
@@ -712,7 +737,10 @@ impl App {
     }
     /// Louder or quieter, and show how much.
     pub fn volume(&mut self, steps: i32) {
-        let _ = self.to.audio.send(audio::Cmd::Step(steps));
+        // A copy on trial leaves the computer as it is.
+        if !self.run.trial {
+            let _ = self.to.audio.send(audio::Cmd::Step(steps));
+        }
         self.st.sound.volume = (self.st.sound.volume + steps as f32 / 100.0).clamp(0.0, 1.0);
         if steps > 0 {
             self.st.sound.muted = false;
@@ -721,7 +749,26 @@ impl App {
     }
     fn volume_shown(&mut self) {
         self.st.volume_until = Some(Instant::now() + Duration::from_millis(1500));
+        self.st.light = None;
         self.dirty |= topic::SOUND | topic::PILL;
+    }
+    /// The screen with the pointer, brighter or darker.
+    pub fn brighter(&mut self, steps: i32) {
+        self.dim += steps;
+        if self.dim == 0 {
+            return;
+        }
+        let id = self.here();
+        let Some(s) = self.st.screens.iter().find(|s| s.monitor == id) else {
+            // Nobody has asked it yet; it goes on when the answer is there.
+            let _ = self.to.light.send(smooth_platform::power::Cmd::Refresh);
+            return;
+        };
+        let v = (s.level + std::mem::take(&mut self.dim) as f32 * 0.025).clamp(0.0, 1.0);
+        self.slide_to(&Slide::Brightness(id), v);
+        // In the place of the volume.
+        self.volume_shown();
+        self.st.light = Some(id);
     }
 
     // Text.
@@ -1164,7 +1211,14 @@ impl App {
                 a.open(w, Some(a.here()), None)
             }
         };
+        // Whatever is pressed now, it has been found.
+        let hint = self.panel() == Some(&What::Keys);
+        if hint && k != Key::Hint(true) {
+            self.close(false);
+        }
         match k {
+            Key::Hint(true) if !hint && (self.shown.panel.is_none() || self.soft) => self.open_soft(What::Keys, self.here(), rect(0.0, 0.0, 0.0, 0.0)),
+            Key::Hint(_) => {}
             Key::Win => {
                 if self.shown.panel.is_some() && !self.soft && self.panel() != Some(&What::Start) {
                     self.close(true)

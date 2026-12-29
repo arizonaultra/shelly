@@ -57,7 +57,7 @@ pub fn grows_from(st: &State, w: &What) -> Option<Island> {
     }
 }
 pub fn in_the_middle(w: &What) -> bool {
-    matches!(w, What::Settings(_) | What::Welcome(_) | What::Switcher) || matches!(w, What::Tour(n) if views::tour::STOPS[*n as usize].is_none()) || glides(w)
+    matches!(w, What::Settings(_) | What::Welcome(_) | What::Switcher | What::Keys) || matches!(w, What::Tour(n) if views::tour::STOPS[*n as usize].is_none()) || glides(w)
 }
 /// The small ones close to the bar, that come from behind the edge of the screen.
 pub fn glides(w: &What) -> bool {
@@ -169,6 +169,8 @@ pub struct Overlay {
     tip: Option<Surface>,
     /// The picture under the pointer, and the outline and the shade of the place the window goes to.
     cargo: Option<Surface>,
+    /// Where the panel that opens next was before everything was built anew.
+    pub resume: Option<(What, f32)>,
     target: Option<[Frame; 2]>,
     /// Around what the guide is talking about.
     shown: Option<[Frame; 2]>,
@@ -242,6 +244,7 @@ impl Overlay {
             menu: None,
             tip: None,
             cargo: None,
+            resume: None,
             target: None,
             shown: None,
             leaving: vec![],
@@ -308,6 +311,11 @@ impl Overlay {
         Ok(())
     }
 
+    /// How far the open panel has been scrolled.
+    pub fn scrolled(&self, w: &What) -> f32 {
+        [&self.pop, &self.sheet].into_iter().flatten().find(|s| s.what == *w).map_or(0.0, |s| s.page.scrolled())
+    }
+
     /// Keep maximised windows off the bar.
     pub fn reserve(&mut self, st: &State, on: bool) {
         let (bar, dock) = if on { layout::reserved(st) } else { (None, None) };
@@ -339,6 +347,14 @@ impl Overlay {
     }
     pub fn forget_strip(&mut self) {
         (self.strip, self.below) = (None, None);
+    }
+    /// Where on the screen the icon of this app is.
+    pub fn icon_at(&self, id: &str) -> Option<(i32, i32)> {
+        let i = [Island::Apps, Island::Tasks].into_iter().find(|i| self.shows(*i) && self.island(*i).is_some())?;
+        let f = self.surface(Slot::Bar(i))?;
+        let n = f.page.spots().iter().position(|s| matches!(&s.act, Act::App(a) if a == id))?;
+        let r = f.page.spots()[n].r.offset(f.rect.x, f.rect.y);
+        Some((self.m.x + (r.cx() * self.scale).round() as i32, self.m.y + (r.cy() * self.scale).round() as i32))
     }
     /// Whether an island can be seen.
     pub fn shows(&self, i: Island) -> bool {
@@ -385,7 +401,7 @@ impl Overlay {
 
         // A panel that closes while another one opens elsewhere becomes that one.
         let flows = st.cfg.look.fx.flow && !motion.reduced;
-        let flowing = |w: &What| flows && !glides(w) && !matches!(w, What::Switcher | What::Windows(_) | What::Shot | What::Island(_));
+        let flowing = |w: &What| flows && !glides(w) && !matches!(w, What::Switcher | What::Keys | What::Windows(_) | What::Shot | What::Island(_));
         let next = panel.as_ref().map(|p| &p.what).filter(|w| flowing(w));
         let mut becomes = None;
         if next.is_some_and(|w| grows_from(st, w).is_none()) {
@@ -452,6 +468,7 @@ impl Overlay {
         // What floats: at most one popover, one sheet, one menu, one tooltip.
         let floating = |p: &Option<Panel>, sheet: bool| p.clone().filter(|p| grows_from(st, &p.what).is_none() && in_the_middle(&p.what) == sheet);
         let apps = places.iter().find(|i| i.0 == Island::Apps && st.cfg.bar.magnify).map(|i| i.1);
+        let start = panel.as_ref().filter(|p| p.what == What::Start).map(|p| layout::above(st, cx.ctx, p.from, views::size(st, &sh, cx.ctx, &p.what), 10.0));
         let rect_of = |p: &Panel| {
             let s = views::size(st, &sh, cx.ctx, &p.what);
             match &p.what {
@@ -459,6 +476,7 @@ impl Overlay {
                 w if glides(w) => layout::above(st, cx.ctx, layout::middle(cx.ctx, (0.0, 0.0)).offset(0.0, if bottom { cx.ctx.h } else { -cx.ctx.h }), s, 12.0),
                 w if in_the_middle(w) => layout::middle(cx.ctx, s),
                 What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
+                What::Tip(_) if start.is_some_and(|r| views::start::outside(st, cx.ctx, r, p.from, s).is_some()) => views::start::outside(st, cx.ctx, start.unwrap(), p.from, s).unwrap(),
                 // Magnified apps reach above the bar.
                 What::Tip(_) => layout::above(st, cx.ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 * views::bar::zoom(st) } else { 9.0 }),
                 _ => layout::above(st, cx.ctx, p.from, s, 10.0),
@@ -486,7 +504,10 @@ impl Overlay {
                 }
                 (None, Some(p)) => {
                     let r = rect_of(&p);
-                    let s = Surface::new(&cx, &self.style, size, &p.what, r, anchor)?;
+                    let mut s = Surface::new(&cx, &self.style, size, &p.what, r, anchor)?;
+                    if let Some((_, y)) = self.resume.take_if(|(w, _)| *w == p.what) {
+                        s.page.stand(&cx, &p.what, y)?;
+                    }
                     self.panels.Children()?.InsertAtTop(&s.glass.root)?;
                     let at = match &p.what {
                         What::Menu(_) => (p.from.x, p.from.y),
@@ -513,6 +534,12 @@ impl Overlay {
                 }
                 (None, None) => {}
             }
+        }
+        if let Some(s) = self.surface(Slot::Bar(Island::Pill)) {
+            let line = st.thread().filter(|_| matches!(s.what, What::Island(_)));
+            let on_strip = layout::joined(st);
+            // Clear of the edge of the strip.
+            s.glass.thread(line.map(|l| l.0), line.map_or(st.pal.accent, |l| l.1), (1.5 * self.scale).max(1.0), if on_strip { 2.0 * self.scale } else { 0.0 }, motion.popover())?;
         }
         self.frame(st, motion, stop)?;
         self.haul(st, motion, shown.cargo.as_ref(), dirty)?;

@@ -209,6 +209,17 @@ fn rows(l: &mut List, p: Page) {
             }
             l.pick(tr("Rest screen"), tr("Clock, music and weather when nobody is there; not during films"), picks!(cfg.tools.rest, tools.rest; tr("Off") => 0, "5" => 5, "10" => 10, "20" => 20));
             l.toggle(tr("Sound in recordings"), "", cfg.tools.sound, |c| c.tools.sound ^= true);
+            l.section(tr("Downloads"));
+            l.toggle(tr("Sort new downloads"), tr("Each goes to its folder by itself; what is there already stays"), cfg.tools.sort, |c| c.tools.sort ^= true);
+            if cfg.tools.sort {
+                for (kind, name) in [("audio", tr("Music and sound")), ("video", tr("Films")), ("image", tr("Pictures")), ("document", tr("Documents")), ("archive", tr("Archives"))] {
+                    match cfg.tools.sorts.iter().find(|s| s.0 == kind) {
+                        Some((_, to)) => l.button(name, to, tr("Remove"), Act::Set(Rc::new(move |c| c.tools.sorts.retain(|s| s.0 != kind)))),
+                        None => l.button(name, tr("Stays in Downloads"), tr("Choose a folder"), Act::SortFolder(kind)),
+                    }
+                }
+                l.field(tr("Rules of your own"), tr("By the end of the name or a word in it; they come first"), Field::Sorting, r".aep .prproj = D:\Projects");
+            }
         }
         Page::Look => {
             dresses(l);
@@ -249,6 +260,10 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("New colours spread from the click"), "", cfg.look.fx.tide, |c| c.look.fx.tide ^= true);
             l.toggle(tr("Greeting at the start"), tr("The bar puts itself together"), cfg.look.fx.hello, |c| c.look.fx.hello ^= true);
             l.toggle(tr("The weather on the bar"), tr("Rain, snow or clouds behind the degrees, as it is outside"), cfg.look.fx.fall, |c| c.look.fx.fall ^= true);
+            l.toggle(tr("Progress around the pill"), tr("A faint line for copies, the timer and screen recording"), cfg.look.fx.thread, |c| c.look.fx.thread ^= true);
+            l.toggle(tr("Icons hop while a program starts"), "", cfg.look.fx.bounce, |c| c.look.fx.bounce ^= true);
+            l.toggle(tr("Shelly Files goes into its icon"), tr("When a window closes or gets out of the way"), cfg.look.fx.nest, |c| c.look.fx.nest ^= true);
+            l.toggle(tr("Glass in the light of the day"), tr("A little warmer at sunset, a little cooler at noon"), cfg.look.fx.sun, |c| c.look.fx.sun ^= true);
             if !st.look.animations {
                 l.note(tr("Animation effects are switched off in Windows, so everything appears at once here too."));
             }
@@ -325,7 +340,8 @@ fn rows(l: &mut List, p: Page) {
             );
             l.toggle(tr("Find files"), tr("Uses the index Windows already keeps"), cfg.search.files, |c| c.search.files ^= true);
             l.section(tr("Start"));
-            l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
+            l.toggle(tr("Recent files and folders"), "", cfg.search.recent, |c| c.search.recent ^= true);
+            l.toggle(tr("Columns at the sides"), tr("Your folders on the left, tools on the right"), cfg.search.sides, |c| c.search.sides ^= true);
             l.toggle(tr("Show all apps"), tr("Without them only the pinned ones; search still finds everything"), cfg.search.all_apps, |c| c.search.all_apps ^= true);
             l.section(tr("Good to know"));
             l.note(tr("Type a sum to calculate it, “timer 10” to start a timer, “yt”, “gh”, “wiki” or “maps” and a few words to search there."));
@@ -380,6 +396,7 @@ fn rows(l: &mut List, p: Page) {
             l.toggle("Win+E", tr("Shelly Files, also for folders that other programs open"), cfg.general.files_key, |c| c.general.files_key ^= true);
             l.toggle("Win+Ctrl+T", tr("Keeps a window on top; with Shift it becomes see-through"), cfg.general.top_key, |c| c.general.top_key ^= true);
             l.toggle(tr("Win+Shift+letter"), tr("The tiles of Quick settings; point at one to see its letter"), cfg.general.tile_keys, |c| c.general.tile_keys ^= true);
+            l.toggle(tr("Hold Win for a list of keys"), tr("It stays for as long as the key is held"), cfg.general.hint_key, |c| c.general.hint_key ^= true);
             l.toggle(tr("Window layouts"), tr("Win+Ctrl+1–9 remembers where windows are, Win+Alt+1–9 brings them back"), cfg.general.layout_keys, |c| c.general.layout_keys ^= true);
             for (n, v) in &st.layouts {
                 let mut names: Vec<&str> = v.iter().map(|k| k.name.as_str()).collect();

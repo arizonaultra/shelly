@@ -232,6 +232,10 @@ impl Motion {
     pub fn swing(&self) -> Option<Spring> {
         self.spring(13.0, 0.5)
     }
+    /// A hop of what is being started: lower for those who like it calm, but it tells them something too.
+    pub fn launch(&self) -> Duration {
+        self.time(if self.style == Style::Calm { 680.0 } else { 520.0 })
+    }
     /// One hop of an icon, from the ground to the ground.
     pub fn hop(&self) -> Duration {
         if self.style == Style::Calm {

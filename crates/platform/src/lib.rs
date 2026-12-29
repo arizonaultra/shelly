@@ -13,6 +13,7 @@ pub mod disk;
 pub mod edge;
 pub mod files;
 pub mod image;
+pub mod inbox;
 pub mod keys;
 pub mod knob;
 pub mod media;

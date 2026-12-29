@@ -1,6 +1,7 @@
 //! Everything the file manager waits for happens on other threads and comes back as a message.
 use smooth_core::files::{is_root, join, name_of, Entry, Film};
 use smooth_core::query::Query;
+use smooth_core::treemap::Node;
 use smooth_platform::bulk::{self, Diff, Gauge, Plan, Reel};
 use smooth_platform::disk::{self, Drive, Op, Outcome, Watch};
 use smooth_platform::image::Pixels;
@@ -52,6 +53,9 @@ pub enum Msg {
     /// How much was read, and how much there is to read.
     Progress(u64, u64, u64),
     Template(String, Vec<String>),
+    /// How much was found so far, and then all of it.
+    Counted(u64, u64),
+    Mapped(u64, Node),
     Media(String, std::result::Result<MediaSource, String>),
     /// The folder on the left, and the one that belongs beside it.
     Paired(String, String),
@@ -91,6 +95,7 @@ pub struct Works {
     search: Arc<AtomicU64>,
     weigh: Arc<AtomicU64>,
     peek: Arc<AtomicU64>,
+    map: Arc<AtomicU64>,
 }
 
 /// Longer side of a small picture and of the one in the preview, in pixels.
@@ -212,7 +217,7 @@ impl Works {
                 l.send(Msg::Frame(path, k, p));
             }
         });
-        Ok(Works { link, pictures, films, frames, compare: Default::default(), ops, watch, search: Default::default(), weigh: Default::default(), peek: Default::default() })
+        Ok(Works { link, pictures, films, frames, compare: Default::default(), ops, watch, search: Default::default(), weigh: Default::default(), peek: Default::default(), map: Default::default() })
     }
     pub fn list(&self, dir: String) {
         let link = self.link.clone();
@@ -341,6 +346,29 @@ impl Works {
             });
         }
         me
+    }
+    /// What takes up the space in a folder.
+    pub fn map(&self, dir: String) -> u64 {
+        let me = self.map.fetch_add(1, Relaxed) + 1;
+        let (link, now) = (self.link.clone(), self.map.clone());
+        let run = move || {
+            let mut told = Instant::now();
+            let all = disk::map(&dir, &|| now.load(Relaxed) != me, &mut |n| {
+                if told.elapsed() > Duration::from_millis(120) {
+                    link.send(Msg::Counted(me, n));
+                    told = Instant::now();
+                }
+            });
+            if let Some(n) = all {
+                link.send(Msg::Mapped(me, n));
+            }
+        };
+        // Folders in folders in folders need room.
+        let _ = std::thread::Builder::new().name("map".into()).stack_size(8 << 20).spawn(run);
+        me
+    }
+    pub fn stop_map(&self) {
+        self.map.fetch_add(1, Relaxed);
     }
     pub fn template(&self, dir: String) {
         let link = self.link.clone();

@@ -299,6 +299,38 @@ fn follow<T: Clone>(map: &mut std::collections::BTreeMap<String, T>, v: &[(Strin
     map.extend(new);
     any
 }
+/// How somebody dressed a folder: nought is as all others.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Face {
+    /// The numbers are those of the labels.
+    pub colour: u8,
+    pub sign: u8,
+}
+/// The signs a folder can wear.
+pub const SIGNS: u8 = 8;
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Faces(std::collections::BTreeMap<String, Face>);
+impl Faces {
+    pub fn of(&self, p: &str) -> Face {
+        if self.0.is_empty() {
+            return Face::default();
+        }
+        let f = self.0.get(&p.to_lowercase()).copied().unwrap_or_default();
+        Face { colour: if f.colour > LABELS { 0 } else { f.colour }, sign: if f.sign > SIGNS { 0 } else { f.sign } }
+    }
+    pub fn set(&mut self, p: &str, f: Face) {
+        if f == Face::default() {
+            self.0.remove(&p.to_lowercase());
+        } else {
+            self.0.insert(p.to_lowercase(), f);
+        }
+    }
+    pub fn moved(&mut self, v: &[(String, String)]) -> bool {
+        follow(&mut self.0, v)
+    }
+}
 /// A few words people keep with files, by their paths.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -668,6 +700,8 @@ pub struct Saved {
     pub rules: Vec<Rule>,
     /// Folders that stand on top of the tree.
     pub pins: Vec<String>,
+    /// Files put aside to be taken somewhere together.
+    pub shelf: Vec<String>,
     /// The desktop, downloads and the like were put among them. Taken out again, they stay out.
     pub homely: bool,
     /// Folders seen lately, the last one first.
@@ -712,6 +746,7 @@ impl Default for Saved {
             searches: vec![],
             rules: vec![],
             pins: vec![],
+            shelf: vec![],
             homely: false,
             recent: vec![],
             tabs: Default::default(),

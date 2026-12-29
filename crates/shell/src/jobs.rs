@@ -34,6 +34,7 @@ pub enum Msg {
     Tray(os::tray::Event),
     Windows(os::wins::Change),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
+    Eaters(Vec<os::net::Use>),
     Copied(Copied),
     /// What money is worth.
     Rates(Option<smooth_core::convert::Rates>),
@@ -56,7 +57,8 @@ pub enum Msg {
     /// What is pinned to the Windows taskbar.
     Pins(Vec<smooth_core::tasks::Shortcut>),
     Name(String, String),
-    Recent(Vec<(String, String)>),
+    /// Files, folders, and the desktop, downloads and the like.
+    Recent(Vec<(String, String)>, Vec<(String, String)>, Vec<(usize, String)>),
     /// The answer to this notification was handed over, or not.
     Answered(u32, bool),
     Files(String, Vec<os::files::Hit>),
@@ -80,6 +82,8 @@ pub enum Msg {
     Rendered(os::renders::Render),
     /// Look for films here, too.
     RenderFolder(String),
+    SortFolder(&'static str, String),
+    Sorted(os::inbox::Moved),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
 }
@@ -224,6 +228,11 @@ pub fn stats(link: &Link) -> Sender<Option<bool>> {
     tx
 }
 
+pub fn eaters(link: &Link) {
+    let link = link.clone();
+    thread("eaters", move || link.send(Msg::Eaters(os::net::eaters(5))));
+}
+
 static APPS: AtomicU64 = AtomicU64::new(0);
 pub fn apps(link: &Link) {
     let link = link.clone();
@@ -280,15 +289,37 @@ pub fn describe(link: &Link, exe: String) {
         link.send(Msg::Name(exe, name));
     });
 }
-pub fn recent(link: &Link) {
+/// What Start shows besides apps. Without `all` only the folders everyone has.
+pub fn recent(link: &Link, all: bool) {
     let link = link.clone();
-    thread("recent", move || link.send(Msg::Recent(os::apps::recent(6))));
+    thread("recent", move || {
+        let homes = os::apps::personal_dirs();
+        if !all {
+            return link.send(Msg::Recent(vec![], vec![], homes));
+        }
+        let folders = crate::files::seen(12);
+        let mut files = os::apps::recent(RECENT);
+        if files.len() < RECENT {
+            // Where new things turn up: the desktop, downloads, and where one has just been.
+            let dirs: Vec<String> = homes.iter().take(2).map(|h| h.1.clone()).chain(folders.iter().take(8).cloned()).collect();
+            for f in os::apps::fresh(&dirs, RECENT) {
+                if files.len() < RECENT && !files.iter().any(|x| x.1 == f.1) {
+                    files.push(f);
+                }
+            }
+        }
+        let own = |p: &String| homes.iter().any(|h| h.1.eq_ignore_ascii_case(p));
+        let folders = folders.into_iter().filter(|p| !own(p)).take(RECENT).map(|p| (smooth_core::files::name_of(&p).to_string(), p)).collect();
+        link.send(Msg::Recent(files, folders, homes));
+    });
 }
 pub fn wallpapers(link: &Link) {
     let link = link.clone();
     thread("wallpapers", move || link.send(Msg::Wallpapers(os::wallpaper::choices(60))));
 }
 
+/// So many recent files, and as many folders.
+pub const RECENT: usize = 5;
 static QUERY: AtomicU64 = AtomicU64::new(0);
 pub fn files(link: &Link, query: String) {
     let link = link.clone();

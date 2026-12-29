@@ -1,5 +1,51 @@
 //! Connection, Wi-Fi networks, Bluetooth.
 use crate::Post;
+
+/// What a program has sent and received.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Use {
+    pub exe: String,
+    pub down: u64,
+    pub up: u64,
+}
+/// Who used the network the most in the last hour. Windows keeps count itself, and brings it up to date now and then.
+pub fn eaters(n: usize) -> Vec<Use> {
+    let ask = || -> Result<Vec<Use>> {
+        let p = NetworkInformation::GetInternetConnectionProfile()?;
+        // Hundreds of nanoseconds since 1601.
+        let now = (crate::util::now() + 11_644_473_600) * 10_000_000;
+        let at = |t| windows::Foundation::DateTime { UniversalTime: t };
+        let list = p.GetAttributedNetworkUsageAsync(at(now - 36_000_000_000), at(now), NetworkUsageStates::default())?.join()?;
+        let drives: Vec<(String, char)> = crate::stats::fixed().into_iter().filter_map(|c| Some((device(c)?, c))).collect();
+        let mut out: Vec<Use> = vec![];
+        for u in list {
+            let id = u.AttributionId()?.to_string();
+            // All of it is in small letters there.
+            let exe = drives.iter().find_map(|(d, c)| Some(format!("{c}:{}", id.to_lowercase().strip_prefix(&format!("{}\\", d.to_lowercase())).map(|p| format!("\\{p}"))?))).unwrap_or(id);
+            let exe = std::fs::canonicalize(&exe).map_or(exe, |p| p.to_string_lossy().trim_start_matches(r"\\?\").to_string());
+            // What Windows does for itself has no program to show.
+            if !exe.to_lowercase().ends_with(".exe") {
+                continue;
+            }
+            let (down, up) = (u.BytesReceived()?, u.BytesSent()?);
+            match out.iter_mut().find(|o| o.exe.eq_ignore_ascii_case(&exe)) {
+                Some(o) => (o.down, o.up) = (o.down + down, o.up + up),
+                None => out.push(Use { exe, down, up }),
+            }
+        }
+        out.retain(|u| u.down + u.up > 0);
+        out.sort_by_key(|u| std::cmp::Reverse(u.down + u.up));
+        out.truncate(n);
+        Ok(out)
+    };
+    ask().unwrap_or_default()
+}
+/// What Windows calls a drive inside, `\\Device\\HarddiskVolume3`.
+fn device(letter: char) -> Option<String> {
+    let mut b = [0u16; 260];
+    let n = unsafe { windows::Win32::Storage::FileSystem::QueryDosDeviceW(&HSTRING::from(format!("{letter}:")), Some(&mut b)) };
+    (n > 0).then(|| crate::util::text(&b))
+}
 use std::sync::mpsc::{channel, Sender};
 use std::time::Duration;
 use windows::core::*;
@@ -337,5 +383,11 @@ mod tests {
         assert!(p.contains("<name>a&lt;b&gt;&amp;&quot;c</name>") && p.contains("<keyMaterial>p&amp;&lt;w</keyMaterial>"));
         let open = super::profile("open", "");
         assert!(!open.contains("sharedKey") && open.contains(">manual<") && p.contains(">auto<"));
+    }
+    #[test]
+    #[ignore = "asks Windows about the programs of this computer"]
+    fn somebody_used_the_network() {
+        let v = super::eaters(5);
+        assert!(!v.is_empty() && v.iter().all(|u| u.exe[1..].starts_with(":\\") && std::path::Path::new(&u.exe).exists()), "{} programs", v.len());
     }
 }

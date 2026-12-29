@@ -39,6 +39,8 @@ pub enum What {
     /// A new version, and what is new in it.
     Update,
     Switcher,
+    /// The keys that go with the Windows key, while it is held.
+    Keys,
     Quick(Quick),
     Widget(Island),
     Weather,
@@ -64,6 +66,7 @@ pub enum Quick {
     Scenes,
     /// What can be done with the screen.
     Tools,
+    Sleep,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -131,6 +134,8 @@ pub enum Field {
     Scene,
     /// Ways to divide the screen.
     Zones,
+    /// Rules for downloads.
+    Sorting,
 }
 
 /// The to-do whose whole text is shown beside the list.
@@ -180,6 +185,8 @@ pub enum Act {
     Pin(String),
     Unpin(String),
     StartPin(String, bool),
+    /// A file or a folder.
+    StartFile(String, bool),
     Uninstall(String),
     HideApp(String),
     ChooseIcon(String),
@@ -275,6 +282,16 @@ pub enum Act {
     SceneDelete(usize),
     /// Choose a folder where films are rendered.
     RenderFolder,
+    /// The computer is switched off, or whatever was chosen, as the settings say.
+    OffStart,
+    /// So many minutes later; 0: not at all.
+    OffLater(u32),
+    /// The hours, minutes or seconds of that.
+    OffStep(usize, i32),
+    /// Choose where this kind of download goes.
+    SortFolder(&'static str),
+    /// The files of the message on the pill go back where they were.
+    PutBack,
     /// Forget where windows were.
     LayoutDelete(usize),
     Quit,
@@ -335,6 +352,8 @@ pub struct Toast {
     pub to: To,
     /// What it is about, for news of our own.
     pub sign: Option<char>,
+    /// Files that were moved, from where and to where, and can go back.
+    pub back: Vec<(String, String)>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum To {
@@ -345,6 +364,8 @@ pub enum To {
     /// Shows this file in its folder.
     File(String),
     Update,
+    /// Do not go to sleep after all.
+    StayUp,
 }
 
 /// What is known about new versions.
@@ -456,6 +477,8 @@ pub struct State {
     pub cpu: VecDeque<f32>,
     pub traffic: VecDeque<(f32, f32)>,
     pub top: Vec<os::stats::Process>,
+    /// Who used the network lately.
+    pub eaters: Vec<os::net::Use>,
 
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
@@ -466,6 +489,8 @@ pub struct State {
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
+    /// It is the brightness of this screen that is shown there.
+    pub light: Option<isize>,
     pub tray: Vec<os::tray::Icon>,
 
     pub weather: Option<Weather>,
@@ -478,6 +503,9 @@ pub struct State {
     pub scenes: Vec<Scene>,
     /// Until somebody says otherwise, or the shell ends.
     pub awake: bool,
+    /// When the computer goes to sleep or off, in seconds, and whether that waits for some work.
+    pub sleep_at: Option<i64>,
+    pub sleep_waits: bool,
     /// How far windows are with their work, and whether it has stopped.
     pub progress: HashMap<isize, (f32, bool)>,
     pub rates: Option<(Instant, smooth_core::convert::Rates)>,
@@ -495,6 +523,10 @@ pub struct State {
     pub wallpaper: Option<Rc<Bitmap>>,
     pub wallpapers: Vec<String>,
     pub recent: Vec<(String, String)>,
+    /// Folders seen lately in Shelly Files.
+    pub folders: Vec<(String, String)>,
+    /// The desktop, downloads and the like: which one, and where it is.
+    pub homes: Vec<(usize, String)>,
     pub timer: Option<Timer>,
 
     // The interface itself.
@@ -560,6 +592,7 @@ impl State {
             cpu: Default::default(),
             traffic: Default::default(),
             top: vec![],
+            eaters: vec![],
             notes: vec![],
             notes_denied: false,
             toast: None,
@@ -567,6 +600,7 @@ impl State {
             code: None,
             shot: None,
             volume_until: None,
+            light: None,
             tray: vec![],
             weather: None,
             towns: vec![],
@@ -576,6 +610,8 @@ impl State {
             layouts: BTreeMap::new(),
             scenes: vec![],
             awake: false,
+            sleep_at: None,
+            sleep_waits: false,
             progress: HashMap::new(),
             rates: None,
             note: None,
@@ -591,6 +627,8 @@ impl State {
             wallpaper: None,
             wallpapers: vec![],
             recent: vec![],
+            folders: vec![],
+            homes: vec![],
             timer: None,
             tab: Tab::Stash,
             day: Date::of(now),
@@ -655,7 +693,8 @@ impl State {
         if let Some(a) = self.app(id) {
             return a.name.clone();
         }
-        self.names.get(id).cloned().unwrap_or_else(|| os::util::file_stem(id))
+        let known = || self.apps.iter().find(|a| id.contains(':') && a.target.eq_ignore_ascii_case(id)).map(|a| a.name.clone());
+        self.names.get(id).cloned().or_else(known).unwrap_or_else(|| os::util::file_stem(id))
     }
     /// How loud the music is, whether it is muted, and what changes the two. A player that has a slider
     /// of its own is asked for that one, so that both always say the same.
@@ -709,6 +748,22 @@ impl State {
         } else {
             Pill::Idle
         }
+    }
+    /// The line around the pill, and its colour: half there, so that it does not draw the eye.
+    pub fn thread(&self) -> Option<(smooth_compose::glass::Thread, smooth_core::color::Color)> {
+        use smooth_compose::glass::Thread;
+        if !self.cfg.look.fx.thread {
+            return None;
+        }
+        let copies = |h: &isize| self.wins.iter().find(|w| w.hwnd == *h).is_some_and(|w| w.aumid == crate::icons::FILES || w.exe.to_lowercase().ends_with("\\explorer.exe"));
+        if self.recording.is_some() {
+            return Some((Thread::Runs, self.pal.bad.alpha(0.5)));
+        }
+        if let Some((v, stopped)) = self.progress.iter().filter(|p| copies(p.0)).map(|p| *p.1).min_by(|a, b| a.0.total_cmp(&b.0)) {
+            return Some((Thread::Far(v), if stopped { self.pal.bad } else { self.pal.accent }.alpha(0.42)));
+        }
+        let t = self.timer.as_ref()?;
+        Some((Thread::Far((t.left().as_secs_f32() / t.total.max(1) as f32).clamp(0.0, 1.0)), self.pal.accent.alpha(0.42)))
     }
     /// T3 Code, if it is installed.
     pub fn t3(&self) -> Option<&os::apps::App> {

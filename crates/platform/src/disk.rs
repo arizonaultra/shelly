@@ -3,6 +3,7 @@
 use crate::bulk::{self, Bar, Gauge, Item, Phase};
 use crate::util::{self, hwnd, take, text};
 use smooth_core::files::{is_root, join, name_of, parent, Entry};
+use smooth_core::treemap::Node;
 use std::cell::RefCell;
 use std::os::windows::fs::MetadataExt;
 use std::path::Path;
@@ -11,11 +12,13 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 use windows::core::*;
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::{CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, HBITMAP};
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::Memory::*;
 use windows::Win32::System::Ole::*;
+use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Shell::PropertiesSystem::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -88,6 +91,33 @@ pub fn weight(dir: &str, stop: &dyn Fn() -> bool) -> Option<u64> {
         }
     }
     Some(sum)
+}
+
+/// Everything below a folder with its size. `tell` hears how much was found so far.
+pub fn map(dir: &str, stop: &dyn Fn() -> bool, tell: &mut dyn FnMut(u64)) -> Option<Node> {
+    fn grow(dir: &Path, name: String, deep: usize, sum: &mut u64, stop: &dyn Fn() -> bool, tell: &mut dyn FnMut(u64)) -> Option<Node> {
+        if stop() {
+            return None;
+        }
+        let mut kids = vec![];
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let Ok(m) = e.metadata() else { continue };
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !m.is_dir() {
+                *sum += m.file_size();
+                kids.push(Node { name, size: m.file_size(), ..Default::default() });
+            } else if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0 {
+                kids.push(if deep < 120 {
+                    grow(&e.path(), name, deep + 1, sum, stop, tell)?
+                } else {
+                    Node { size: weight(&e.path().to_string_lossy(), stop)?, name, folder: true, ..Default::default() }
+                });
+            }
+        }
+        tell(*sum);
+        Some(Node::of(name, kids))
+    }
+    grow(Path::new(dir), dir.into(), 0, &mut 0, stop, tell)
 }
 
 // ---- Changing things ----------------------------------------------------------------------------
@@ -515,6 +545,26 @@ pub fn free_name(dir: &str, stem: &str, ext: &str) -> String {
 pub fn data(paths: &[String]) -> Result<IDataObject> {
     unsafe { items(paths)?.BindToHandler(None, &BHID_DataObject) }
 }
+/// What is seen under the pointer while this is dragged: premultiplied pixels, and where the pointer holds them.
+pub fn dress(d: &IDataObject, (w, h): (i32, i32), bgra: &[u8], grip: (i32, i32)) -> Result<()> {
+    if bgra.len() != (w * h * 4) as usize {
+        return Err(E_INVALIDARG.into());
+    }
+    unsafe {
+        let head = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() };
+        let mut bits = std::ptr::null_mut();
+        let bmp = CreateDIBSection(None, &BITMAPINFO { bmiHeader: head, ..Default::default() }, DIB_RGB_COLORS, &mut bits, None, 0)?;
+        std::ptr::copy_nonoverlapping(bgra.as_ptr(), bits as *mut u8, bgra.len());
+        let helper: Result<IDragSourceHelper> = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER);
+        let image = SHDRAGIMAGE { sizeDragImage: SIZE { cx: w, cy: h }, ptOffset: POINT { x: grip.0, y: grip.1 }, hbmpDragImage: bmp, crColorKey: COLORREF(u32::MAX) };
+        // When it is taken, the picture belongs to the helper.
+        let r = helper.and_then(|x| x.InitializeFromBitmap(&image, d));
+        if r.is_err() {
+            let _ = DeleteObject(bmp.into());
+        }
+        r
+    }
+}
 fn items(paths: &[String]) -> Result<IShellItemArray> {
     unsafe {
         let ids: Vec<_> = paths.iter().map(|p| ILCreateFromPathW(&HSTRING::from(p)) as *const Common::ITEMIDLIST).filter(|p| !p.is_null()).collect();
@@ -631,10 +681,12 @@ pub struct Line {
     pub name: String,
     pub on: bool,
     pub grey: bool,
+    /// A dot in this colour, `0xrrggbb`.
+    pub dot: Option<u32>,
 }
 impl Line {
     pub fn new(name: impl Into<String>) -> Line {
-        Line { name: name.into(), on: false, grey: false }
+        Line { name: name.into(), on: false, grey: false, dot: None }
     }
 }
 #[derive(Debug, PartialEq)]
@@ -647,11 +699,40 @@ pub enum Picked {
     /// The shell has done it.
     Done,
 }
+/// Tell the taskbar how far a window is with its work, 0..=1; `None` when it is done.
+pub fn progress(win: isize, v: Option<f32>) {
+    thread_local!(static BAR: Option<ITaskbarList3> = unsafe { CoCreateInstance(&TaskbarList, None, CLSCTX_ALL).ok() });
+    BAR.with(|b| unsafe {
+        let _ = match (b, v) {
+            (Some(b), Some(v)) => b.SetProgressValue(hwnd(win), (v.clamp(0.0, 1.0) * 1000.0) as u64, 1000),
+            (Some(b), None) => b.SetProgressState(hwnd(win), TBPF_NOPROGRESS),
+            _ => Ok(()),
+        };
+    });
+}
+/// A round dot for a line of a menu, `size` pixels wide and high.
+fn dot(rgb: u32, size: i32) -> Option<HBITMAP> {
+    unsafe {
+        let head = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: size, biHeight: -size, biPlanes: 1, biBitCount: 32, ..Default::default() };
+        let mut bits = std::ptr::null_mut();
+        let b = CreateDIBSection(None, &BITMAPINFO { bmiHeader: head, ..Default::default() }, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+        let px = std::slice::from_raw_parts_mut(bits as *mut u32, (size * size) as usize);
+        let (mid, r) = ((size - 1) as f32 / 2.0, size as f32 * 0.39);
+        for (i, p) in px.iter_mut().enumerate() {
+            let (x, y) = ((i as i32 % size) as f32 - mid, (i as i32 / size) as f32 - mid);
+            let a = (r - x.hypot(y) + 0.5).clamp(0.0, 1.0);
+            let c = |s: u32| ((rgb >> s & 255) as f32 * a) as u32;
+            *p = ((a * 255.0) as u32) << 24 | c(16) << 16 | c(8) << 8 | c(0);
+        }
+        Some(b)
+    }
+}
 /// Our lines, and below them those of the shell for these files.
 pub fn menu(owner: isize, at: (i32, i32), lines: &[Line], paths: &[String]) -> Picked {
     const SHELL: u32 = 1000;
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return Picked::Nothing };
+        let mut dots = vec![];
         for (i, l) in lines.iter().enumerate() {
             let mut f = if l.name.is_empty() { MF_SEPARATOR } else { MF_STRING };
             if l.on {
@@ -661,6 +742,10 @@ pub fn menu(owner: isize, at: (i32, i32), lines: &[Line], paths: &[String]) -> P
                 f |= MF_GRAYED;
             }
             let _ = AppendMenuW(m, f, i + 1, &HSTRING::from(&l.name));
+            if let Some(b) = l.dot.and_then(|c| dot(c, GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForWindow(hwnd(owner)).max(96)))) {
+                let _ = SetMenuItemInfoW(m, i as u32, true, &MENUITEMINFOW { cbSize: size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_BITMAP, hbmpItem: b, ..Default::default() });
+                dots.push(b);
+            }
         }
         let shell: Option<IContextMenu> = if paths.is_empty() { None } else { items(paths).and_then(|a| a.BindToHandler(None, &BHID_SFUIObject)).ok() };
         if let Some(c) = &shell {
@@ -702,6 +787,9 @@ pub fn menu(owner: isize, at: (i32, i32), lines: &[Line], paths: &[String]) -> P
             _ => Picked::Nothing,
         };
         let _ = DestroyMenu(m);
+        for b in dots {
+            let _ = DeleteObject(b.into());
+        }
         out
     }
 }

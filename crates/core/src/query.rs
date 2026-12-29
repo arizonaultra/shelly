@@ -36,7 +36,7 @@ const DAYS: [(u32, &str, &str); 4] = [(1, "today", "сегодня"), (7, "week"
 const UNITS: [(&str, &str); 4] = [("kb", "кб"), ("mb", "мб"), ("gb", "гб"), ("tb", "тб")];
 
 impl Class {
-    fn has(&self, ext: &str) -> bool {
+    pub fn has(&self, ext: &str) -> bool {
         let one = |v: &[&str]| v.contains(&ext);
         match self {
             Class::Folder => false,

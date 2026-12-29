@@ -40,6 +40,8 @@ pub enum Key {
     SwitchDone,
     /// A key pressed while the switcher is open.
     SwitchKey(u16),
+    /// The Windows key has been held down for a while and nothing else; `false`: that is over.
+    Hint(bool),
     VolumeUp,
     VolumeDown,
     Mute,
@@ -57,6 +59,9 @@ pub static LAYOUTS: AtomicBool = AtomicBool::new(false);
 pub const TILE_KEYS: &str = "ACDFNTWXZ";
 pub static TILES: AtomicBool = AtomicBool::new(false);
 pub static ABOVE: AtomicBool = AtomicBool::new(false);
+pub static HINTS: AtomicBool = AtomicBool::new(false);
+/// Held so long, in milliseconds, the Windows key asks what goes with it.
+const HOLD: u64 = 1200;
 /// Set by the shell while the window switcher is open.
 pub static SWITCHING: AtomicBool = AtomicBool::new(false);
 static THREAD: AtomicU32 = AtomicU32::new(0);
@@ -82,13 +87,17 @@ struct Machine {
     alt: bool,
     shift: bool,
     alt_kept: bool,
+    /// The time now and when Win went down, in milliseconds, and whether its keys are being shown.
+    now: u64,
+    since: u64,
+    hint: bool,
     down: [bool; 256],
     /// Keys whose press never got to Windows.
     eaten: [bool; 256],
 }
 impl Default for Machine {
     fn default() -> Self {
-        Self { win: false, both: false, used: false, kept: false, alt: false, shift: false, alt_kept: false, down: [false; 256], eaten: [false; 256] }
+        Self { win: false, both: false, used: false, kept: false, alt: false, shift: false, alt_kept: false, now: 0, since: 0, hint: false, down: [false; 256], eaten: [false; 256] }
     }
 }
 #[derive(Debug, PartialEq, Default)]
@@ -109,6 +118,7 @@ struct On {
     layouts: bool,
     above: bool,
     tiles: bool,
+    hints: bool,
     switching: bool,
 }
 
@@ -168,9 +178,19 @@ impl Machine {
                     if !was {
                         (self.win, self.used, self.kept) = (true, false, false);
                         self.both = on.home && self.ctrl();
+                        (self.since, self.hint) = (self.now, false);
+                    } else if on.hints && !self.hint && !self.used && !self.kept && !self.both && !self.shift && !self.alt && self.now.saturating_sub(self.since) >= HOLD {
+                        // It repeats while it is held; that is the clock here.
+                        self.hint = true;
+                        return Verdict { swallow: false, mask: false, key: Some(Key::Hint(true)) };
                     }
                 } else {
                     self.win = false;
+                    if std::mem::take(&mut self.hint) {
+                        // Whoever only looked does not want Start.
+                        self.both = false;
+                        return Verdict { swallow: false, mask: !self.used, key: Some(Key::Hint(false)) };
+                    }
                     if std::mem::take(&mut self.both) && !self.used && !self.kept && !self.shift && !self.alt {
                         return Verdict { swallow: false, mask: true, key: Some(Key::Home) };
                     }
@@ -261,6 +281,10 @@ impl Machine {
             }
             if down {
                 self.used = true;
+                // Not on a screenshot, and not over what Windows does now.
+                if std::mem::take(&mut self.hint) {
+                    out.key = Some(Key::Hint(false));
+                }
             }
         }
         out
@@ -311,6 +335,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     layouts: LAYOUTS.load(Relaxed),
                     above: ABOVE.load(Relaxed),
                     tiles: TILES.load(Relaxed),
+                    hints: HINTS.load(Relaxed),
                     switching: SWITCHING.load(Relaxed),
                 };
                 let v = STATE.with_borrow_mut(|(m, post)| {
@@ -320,6 +345,13 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                         SNIP.store(GetTickCount64(), Relaxed);
                     }
                     m.agree(k.vkCode as u16, Held { win: held(VK_LWIN) || held(VK_RWIN), alt: held(VK_MENU), shift: held(VK_SHIFT), ctrl: held(VK_CONTROL) });
+                    m.now = GetTickCount64();
+                    if !m.win && std::mem::take(&mut m.hint) {
+                        // Win was released where we could not see it.
+                        if let Some(p) = post.as_ref() {
+                            p(Key::Hint(false));
+                        }
+                    }
                     if on.switching && !m.alt && !held(VK_MENU) {
                         // Alt was released where we could not see it.
                         SWITCHING.store(false, Relaxed);
@@ -390,7 +422,7 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, player: true, files: false, home: true, layouts: true, above: true, tiles: true, switching: false };
+    const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, player: true, files: false, home: true, layouts: true, above: true, tiles: true, hints: true, switching: false };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on)).collect()
     }
@@ -403,6 +435,33 @@ mod tests {
         let v = run(&mut Machine::default(), &ALL, &[(LWIN, true), (LWIN, true), (LWIN, false)]);
         assert_eq!(v[2], Verdict { swallow: false, mask: true, key: Some(Key::Win) });
         assert!(v.iter().all(|v| !v.swallow));
+    }
+    #[test]
+    fn holding_win_shows_what_goes_with_it() {
+        let held = |on: &On| {
+            let mut m = Machine::default();
+            let mut v = vec![];
+            for t in [1000, 1500, 2100, 2300, 2400] {
+                m.now = t;
+                v.push(m.step(LWIN, true, on).key);
+            }
+            (m, v)
+        };
+        let (mut m, v) = held(&ALL);
+        assert_eq!(v, [None, None, None, Some(Key::Hint(true)), None]);
+        // Let go: they go, and Start does not open, neither ours nor that of Windows.
+        assert_eq!(m.step(LWIN, false, &ALL), Verdict { swallow: false, mask: true, key: Some(Key::Hint(false)) });
+        assert_eq!(run(&mut m, &ALL, &[(LWIN, true), (LWIN, false)])[1].key, Some(Key::Win));
+        // A shortcut of ours works from there, one of Windows makes room for itself.
+        let mut m = held(&ALL).0;
+        assert_eq!(m.step(0x33, true, &ALL).key, Some(Key::App(2, false)));
+        assert_eq!(m.step(LWIN, false, &ALL).key, Some(Key::Hint(false)));
+        let mut m = held(&ALL).0;
+        assert_eq!(run(&mut m, &ALL, &[(0x27, true), (LWIN, false)]).iter().map(|v| (v.swallow, v.mask, v.key)).collect::<Vec<_>>(), [(false, false, Some(Key::Hint(false))), (false, false, None)]);
+        // Switched off, a long press is a press.
+        let (mut m, v) = held(&On { hints: false, ..ALL });
+        assert!(v.iter().all(|k| k.is_none()));
+        assert_eq!(m.step(LWIN, false, &On { hints: false, ..ALL }).key, Some(Key::Win));
     }
     #[test]
     fn windows_shortcuts_stay_with_windows() {
@@ -564,7 +623,7 @@ mod tests {
     }
     #[test]
     fn everything_off_changes_nothing() {
-        let off = On { win: false, alt_tab: false, volume: false, clips: false, player: false, files: false, home: false, layouts: false, above: false, tiles: false, switching: false };
+        let off = On { win: false, alt_tab: false, volume: false, clips: false, player: false, files: false, home: false, layouts: false, above: false, tiles: false, hints: false, switching: false };
         let v = run(&mut Machine::default(), &off, &[(LWIN, true), (0x31, true), (0x56, true), (LWIN, false), (ALT, true), (TAB, true), (ALT, false), (VK_VOLUME_UP.0, true)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
     }

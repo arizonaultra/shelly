@@ -356,11 +356,31 @@ impl Ink<'_, '_> {
         if self.usual(&self.m.plain, r.center(17.0 * k, 17.0 * k), faded) {
             return;
         }
-        let c = self.paper().alpha(faded);
+        self.sheet(self.paper(), r, k, faded);
+    }
+    fn sheet(&self, c: Color, r: Rect, k: f32, faded: f32) {
+        let c = c.alpha(faded);
         let f = r.center(16.0 * k, 13.0 * k);
         self.p.fill(rect(f.x, f.y, f.w * 0.46, f.h * 0.5), 2.0 * k, c.alpha(0.55 * faded));
         self.p.fill(rect(f.x, f.y + f.h * 0.18, f.w, f.h * 0.82), 2.2 * k, c.alpha(0.55 * faded));
         self.p.fill(rect(f.x, f.y + f.h * 0.34, f.w, f.h * 0.66), 2.2 * k, c);
+    }
+    /// A folder in its own colour and with its own sign, if somebody gave it any.
+    fn dressed(&self, path: &str, r: Rect, k: f32, faded: f32) {
+        let face = self.m.faces.of(path);
+        if face.colour > 0 {
+            self.sheet(panels::label_color(face.colour), r, k, faded);
+        } else {
+            self.folder(r, k, faded);
+        }
+        if face.sign > 0 {
+            let f = r.center(16.0 * k, 13.0 * k);
+            let front = rect(f.x, f.y + f.h * 0.34, f.w, f.h * 0.66);
+            // Dark on light paper, so that it can be read on every colour.
+            let on = if face.colour > 0 { panels::label_color(face.colour) } else { self.paper() };
+            let ink = if on.contrast(Color::BLACK) > 6.0 { Color::BLACK.alpha(0.72) } else { Color::WHITE };
+            self.p.icon(sign(face.sign), front, 7.6 * k, ink.alpha(ink.a * faded));
+        }
     }
     fn drive(&self, path: &str, r: Rect, k: f32) {
         if self.usual(path, r.center(17.0 * k, 17.0 * k), 1.0) {
@@ -389,7 +409,7 @@ impl Ink<'_, '_> {
             return self.drive(&e.path, r, r.h / 18.0);
         }
         if e.folder {
-            return self.folder(r, r.h / 18.0, faded);
+            return self.dressed(&e.path, r, r.h / 18.0, faded);
         }
         let ext = extension(&e.name);
         // These have a face of their own; the rest look like their kind.
@@ -609,7 +629,7 @@ fn top(i: &mut Ink, w: f32) {
         } else if smooth_core::files::is_root(&f.path) {
             i.drive(&f.path, ic, 0.9);
         } else {
-            i.folder(ic, 0.9, 1.0);
+            i.dressed(&f.path, ic, 0.9, 1.0);
         }
         i.p.text(name, rect(r.x + 27.0, r.y, r.w - 31.0, r.h), st(12.5, 400, pal.text, Align::Left));
         x += fw + 4.0;
@@ -681,7 +701,7 @@ fn tree(i: &mut Ink, w: f32, h: f32) {
         } else if let Some(home) = m.home(&r.path) {
             i.home(home, &r.path, ic);
         } else {
-            i.folder(ic, z, if r.hidden { 0.5 } else { 1.0 });
+            i.dressed(&r.path, ic, z, if r.hidden { 0.5 } else { 1.0 });
         }
         let pin = r.depth == 0 && !r.path.is_empty() && m.home(&r.path).is_none();
         // Moved aside, a name is written out; otherwise it ends where the tree does.
@@ -1277,6 +1297,7 @@ fn over(i: &mut Ink, w: f32, h: f32) {
     if i.m.dialog.is_none() {
         panels::strip(i, w, h);
         panels::jobs(i, w, h);
+        panels::shelf(i, w, h);
     }
     let m = i.m;
     let pal = m.pal;
@@ -1309,6 +1330,7 @@ fn over(i: &mut Ink, w: f32, h: f32) {
         Dialog::Project { .. } => (520.0, 420.0),
         Dialog::Folders { names, .. } => (460.0, 144.0 + names.len().min(LINES) as f32 * 36.0),
         Dialog::Tour(_) => return,
+        Dialog::Map { .. } => (w - 80.0, h - 72.0),
         Dialog::Help => (860.0, 72.0 + help().len().div_ceil(2) as f32 * 22.0),
     };
     let mut r = rect(0.0, 0.0, w, h).center(size.0.min(w - 24.0), size.1.min(h - 24.0));
@@ -1324,7 +1346,7 @@ fn over(i: &mut Ink, w: f32, h: f32) {
         Dialog::Convert { items, .. } => format!("{}: {}", t("Convert pictures", "Конвертировать картинки"), items.len()),
         Dialog::Folders { .. } => t("New folders", "Новые папки").into(),
         Dialog::Help => t("Keys", "Горячие клавиши").into(),
-        Dialog::Tour(_) => String::new(),
+        Dialog::Tour(_) | Dialog::Map { .. } => String::new(),
         Dialog::SetName => t("Save the tabs as a set", "Сохранить вкладки как набор").into(),
         Dialog::Clash { plan, .. } => format!("{}: {}", t("Such names are there already", "Такие имена там уже есть"), plan.clashes.len()),
         Dialog::Jump { .. } => Cmd::Jump.name().into(),
@@ -1334,6 +1356,9 @@ fn over(i: &mut Ink, w: f32, h: f32) {
         },
         Dialog::Project { .. } => t("New project", "Новый проект").into(),
     };
+    if let Dialog::Map { path, read, all, way, .. } = d {
+        return panels::map(i, r, path, *read, all.as_ref(), way);
+    }
     i.p.text(&head, r.cut_top(28.0), st(17.0, 600, pal.text, Align::Left));
     r.cut_top(8.0);
     let mut able = true;
@@ -1348,7 +1373,7 @@ fn over(i: &mut Ink, w: f32, h: f32) {
             }
             return;
         }
-        Dialog::Tour(_) => return,
+        Dialog::Tour(_) | Dialog::Map { .. } => return,
         Dialog::Sync { way, exact } => able = panels::sync(i, &mut r, *way, *exact),
         Dialog::Search { q } => able = panels::query(i, &mut r, q),
         Dialog::Convert { items, make } => panels::convert(i, &mut r, items, make),

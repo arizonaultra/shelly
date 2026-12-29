@@ -362,6 +362,14 @@ impl Tide {
     pub fn end(&self) -> Duration {
         self.after + self.time
     }
+    /// When it gets to a point.
+    pub fn when(&self, x: f32, y: f32) -> Duration {
+        let far = ((x - self.at.0).hypot(y - self.at.1) / self.reach.max(1.0)).clamp(0.0, 1.0);
+        // The same curve as in `turn`, walked until it is that far.
+        let bend = |s: f32, a: f32, b: f32| 3.0 * (1.0 - s) * (1.0 - s) * s * a + 3.0 * (1.0 - s) * s * s * b + s * s * s;
+        let s = (0..=64).map(|i| i as f32 / 64.0).find(|s| bend(*s, 0.1, 1.0) >= far).unwrap_or(1.0);
+        self.after + self.time.mul_f32(bend(s, 0.35, 0.35).clamp(0.0, 1.0))
+    }
     fn grow(&self, o: &impl Interface, name: &HSTRING, to: f32) -> Result<()> {
         self.turn(o, name, 0.0, to)
     }
@@ -402,7 +410,8 @@ impl Tide {
             g.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(Color::WHITE.alpha(a)))?)?;
         }
         for n in [h!("EllipseRadius.X"), h!("EllipseRadius.Y")] {
-            self.grow(&g, n, self.reach)?;
+            // Not from nothing: a gradient without a size hides everything until the tide comes.
+            self.turn(&g, n, 0.5, self.reach)?;
         }
         let m = c.CreateMaskBrush()?;
         m.SetSource(l.brush())?;

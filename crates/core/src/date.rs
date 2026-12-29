@@ -127,9 +127,41 @@ pub fn exact(secs: i64) -> String {
     }
 }
 
+/// How high the sun stands now and at noon of the same day, in degrees.
+pub fn sun(utc: i64, lat: f64, lon: f64) -> (f64, f64) {
+    let days = utc as f64 / 86400.0;
+    // Since the winter solstice of 1969, more or less.
+    let tilt = -23.44 * ((days + 10.0) / 365.2425 * std::f64::consts::TAU).cos();
+    let turn = (days.rem_euclid(1.0) * 360.0 + lon - 180.0).to_radians();
+    let (a, d) = (lat.to_radians(), tilt.to_radians());
+    ((a.sin() * d.sin() + a.cos() * d.cos() * turn.cos()).clamp(-1.0, 1.0).asin().to_degrees(), 90.0 - (lat - tilt).abs())
+}
+/// The colour of the daylight: 1 is as warm as at sunset, -1 as cool as at noon, and at night there is none.
+pub fn daylight((now, noon): (f64, f64)) -> f64 {
+    let step = |a: f64, b: f64| {
+        let t = ((now - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let high = (noon * 0.6).clamp(3.0, 18.0);
+    step(-10.0, 0.0) * (1.0 - step(high * 0.2, high)) - step(high, (noon * 0.95).max(high + 1.0))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_sun_rises_and_sets() {
+        // The 21st of June 2026 in Warsaw: high at noon, and just gone at nine in the evening.
+        let day = 1_782_000_000;
+        let at = |h: f64| sun(day + (h * 3600.0) as i64, 52.2, 21.0);
+        assert!((at(10.6).0 - 61.2).abs() < 1.0 && (at(10.6).1 - 61.2).abs() < 0.6);
+        assert!(at(19.1).0.abs() < 2.0 && at(22.6).0 < -10.0);
+        assert!(daylight(at(10.6)) < -0.9);
+        assert!(daylight(at(19.0)) > 0.8);
+        assert_eq!(daylight(at(22.6)), 0.0);
+        // In December it stays low, and is cool at noon all the same.
+        let w = |h: f64| daylight(sun(1_798_243_200 + (h * 3600.0) as i64, 52.2, 21.0));
+        assert!(w(10.6) < -0.8 && w(14.4) > 0.8 && w(22.0) == 0.0);
+    }
     #[test]
     fn round_trips_and_weekdays() {
         for z in -200_000..200_000 {

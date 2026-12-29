@@ -110,9 +110,26 @@ pub struct Glass {
     frost: RefCell<Option<SpriteVisual>>,
     /// What the pointer lights up.
     gleam: RefCell<Option<Gleam>>,
+    thread: RefCell<Option<Line>>,
     /// The colours of the glass now and before, and where they are.
     tinted: Cell<[Option<(Color, Color)>; 2]>,
     stops: RefCell<Vec<CompositionColorGradientStop>>,
+}
+
+/// How far something is, told by a line around the glass.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Thread {
+    /// So much of the way around, 0..=1.
+    Far(f32),
+    /// A short piece that runs around for as long as it lasts.
+    Runs,
+}
+struct Line {
+    visual: ShapeVisual,
+    geo: CompositionRoundedRectangleGeometry,
+    brush: CompositionColorBrush,
+    color: Cell<Color>,
+    now: Cell<Option<Thread>>,
 }
 
 /// Light on the edge of the glass near the pointer, and a little of it inside.
@@ -201,6 +218,7 @@ impl Glass {
             fade_until: Cell::new(None),
             frost: RefCell::new(None),
             gleam: RefCell::new(None),
+            thread: RefCell::new(None),
             tinted: Cell::new([None; 2]),
             stops: RefCell::new(vec![]),
         })
@@ -354,6 +372,87 @@ impl Glass {
             fade(&g.pool, None, 1.0, time, Duration::ZERO)?;
         }
         Ok(())
+    }
+    /// A line around the glass, `wide` pixels and `inside` its edge; `None` lets it go out.
+    pub fn thread(&self, want: Option<Thread>, color: Color, wide: f32, inside: f32, time: Duration) -> Result<()> {
+        let mut slot = self.thread.borrow_mut();
+        let Some(want) = want else {
+            if let Some(l) = &*slot {
+                match l.now.replace(None) {
+                    // It was as good as there.
+                    Some(Thread::Far(v)) if v > 0.9 => {
+                        self.trim(&l.geo, 1.0, time)?;
+                        fade(&l.visual, None, 0.0, time * 2, time)?;
+                    }
+                    Some(_) => fade(&l.visual, None, 0.0, time, Duration::ZERO)?,
+                    None => {}
+                }
+            }
+            return Ok(());
+        };
+        let c = &self.gfx.compositor;
+        if slot.is_none() {
+            let visual = c.CreateShapeVisual()?;
+            visual.SetSize(self.rim.Size()?)?;
+            visual.SetOpacity(0.0)?;
+            let geo = c.CreateRoundedRectangleGeometry()?;
+            let i = inside + wide / 2.0;
+            geo.StartAnimation(h!("Offset"), &self.expr(&HSTRING::from(format!("Vector2(g.px - g.w * g.ax + {i}, g.py - g.h * g.ay + {i})")))?)?;
+            geo.StartAnimation(h!("Size"), &self.expr(&HSTRING::from(format!("Vector2(Max(g.w - {0}, 0), Max(g.h - {0}, 0))", i * 2.0)))?)?;
+            geo.StartAnimation(h!("CornerRadius"), &self.expr(&HSTRING::from(format!("Vector2(Max(Min(g.r, g.h / 2) - {i}, 0), Max(Min(g.r, g.h / 2) - {i}, 0))")))?)?;
+            let brush = c.CreateColorBrushWithColor(ui_color(color))?;
+            let shape = c.CreateSpriteShapeWithGeometry(&geo)?;
+            shape.SetStrokeThickness(wide)?;
+            shape.SetStrokeStartCap(CompositionStrokeCap::Round)?;
+            shape.SetStrokeEndCap(CompositionStrokeCap::Round)?;
+            shape.SetStrokeBrush(&brush)?;
+            visual.Shapes()?.Append(&shape)?;
+            self.root.Children()?.InsertAbove(&visual, &self.rim)?;
+            *slot = Some(Line { visual, geo, brush, color: Cell::new(color), now: Cell::new(None) });
+        }
+        let l = slot.as_ref().unwrap();
+        if l.color.replace(color) != color {
+            l.brush.SetColor(ui_color(color))?;
+        }
+        let was = l.now.replace(Some(want));
+        if was == Some(want) {
+            return Ok(());
+        }
+        if was.is_none() {
+            fade(&l.visual, None, 1.0, time, Duration::ZERO)?;
+        }
+        match want {
+            Thread::Far(v) => {
+                if !matches!(was, Some(Thread::Far(_))) {
+                    put(&l.geo, h!("TrimOffset"), 0.0)?;
+                    put(&l.geo, h!("TrimEnd"), v)?;
+                }
+                self.trim(&l.geo, v, time)
+            }
+            Thread::Runs => {
+                put(&l.geo, h!("TrimEnd"), if time.is_zero() { 1.0 } else { 0.24 })?;
+                if time.is_zero() {
+                    return Ok(());
+                }
+                let a = c.CreateScalarKeyFrameAnimation()?;
+                let even = c.CreateLinearEasingFunction()?;
+                a.InsertKeyFrame(0.0, 0.0)?;
+                a.InsertKeyFrameWithEasingFunction(1.0, 1.0, &even)?;
+                a.SetDuration(span(Duration::from_secs(6)))?;
+                a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+                l.geo.StartAnimation(h!("TrimOffset"), &a)
+            }
+        }
+    }
+    fn trim(&self, geo: &CompositionRoundedRectangleGeometry, to: f32, time: Duration) -> Result<()> {
+        if time.is_zero() {
+            return put(geo, h!("TrimEnd"), to);
+        }
+        let c = &self.gfx.compositor;
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        a.InsertKeyFrameWithEasingFunction(1.0, to, &ease(c)?)?;
+        a.SetDuration(span(time * 2))?;
+        geo.StartAnimation(h!("TrimEnd"), &a)
     }
     /// Be there at once in another shape, and turn into its own.
     pub fn grow_from(&self, from: Shape, on: Option<Spring>) -> Result<()> {

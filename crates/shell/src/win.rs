@@ -90,6 +90,8 @@ thread_local! {
     static TEXT_CURSOR: Cell<bool> = const { Cell::new(false) };
     static HIGH: Cell<u16> = const { Cell::new(0) };
     static CALLED: Cell<bool> = const { Cell::new(false) };
+    /// Where the icons of the windows of the file manager are.
+    pub static NESTS: Cell<Vec<(isize, (i32, i32))>> = const { Cell::new(vec![]) };
     static WATCHED: Cell<isize> = const { Cell::new(0) };
     static IDS: Cell<[u32; 3]> = const { Cell::new([0; 3]) };
 }
@@ -130,6 +132,17 @@ pub fn text_cursor(on: bool) {
                 SetCursor(Some(c));
             }
         }
+    }
+}
+
+/// A window of the file manager asks where its icon is.
+const NEST: usize = 7;
+pub fn nest(h: isize) -> Option<(i32, i32)> {
+    unsafe {
+        let host = FindWindowW(HOST, &home()).ok()?;
+        let mut r = 0usize;
+        SendMessageTimeoutW(host, call_message(), WPARAM(NEST), LPARAM(h), SMTO_ABORTIFHUNG, 150, Some(&mut r));
+        (r != 0).then_some((r as u32 as i32, (r >> 32) as u32 as i32))
     }
 }
 
@@ -237,6 +250,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 if let Some((n, path)) = smooth_platform::util::take_atom(l.0 as u16).as_deref().and_then(|s| s.split_once('|')) {
                     push(Ev::Filed(what, n.parse().unwrap_or(1), path.into()));
                 }
+            }
+            _ if m == call && call != 0 && w.0 == NEST => {
+                let v = NESTS.take();
+                let at = v.iter().find(|n| n.0 == l.0).map(|n| n.1);
+                NESTS.set(v);
+                return LRESULT(at.map_or(0, |(x, y)| x as u32 as isize | (y as isize) << 32));
             }
             _ if m == call && call != 0 => push(Ev::Call(if w.0 == Call::Quit as usize { Call::Quit } else { Call::Show })),
             _ => return DefWindowProcW(h, m, w, l),

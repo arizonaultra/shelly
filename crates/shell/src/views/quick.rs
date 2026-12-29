@@ -2,6 +2,7 @@
 use super::bar::{battery_glyph, net_glyph, percent, volume_glyph};
 use crate::state::*;
 use crate::ui::*;
+use smooth_core::color::Color;
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 use smooth_platform::power::Mode;
@@ -34,9 +35,11 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
         Quick::Main => {
             let sliders = 1.0 + brightness(st, ctx).is_some() as u8 as f32;
             let n = tray(st).len().div_ceil(TRAY_COLS) as f32;
-            PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 3.0 * 66.0 + 2.0 * 8.0 + 12.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
+            PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 3.0 * 66.0 + 2.0 * 8.0 + 12.0 + if n > 0.0 { 30.0 + n * 42.0 + 6.0 + 12.0 } else { 0.0 } + 36.0
         }
         Quick::Wifi | Quick::Bluetooth => 440.0,
+        Quick::Sleep if st.sleep_at.is_some() => PAD * 2.0 + 48.0 + 150.0 + 36.0,
+        Quick::Sleep => PAD * 2.0 + 48.0 + 2.0 * 74.0 + 4.0 + 46.0 + 112.0 + 3.0 * 40.0 + 12.0 + 40.0,
         Quick::Scenes => (PAD * 2.0 + 48.0 + 46.0 + if st.scenes.is_empty() { 130.0 } else { st.scenes.len() as f32 * 56.0 }).min(560.0),
         Quick::Tools => PAD * 2.0 + 48.0 + 2.0 * 74.0 + 4.0 + 58.0 + 30.0 + if st.colours.is_empty() { 34.0 } else { st.colours.len().div_ceil(8) as f32 * 44.0 },
         Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + st.sound.sessions.len().max(1) as f32 * 56.0).min(620.0),
@@ -53,6 +56,7 @@ pub fn draw(ui: &mut Ui, q: Quick) {
         Quick::Bluetooth => bluetooth(ui, a),
         Quick::Scenes => scenes(ui, a),
         Quick::Tools => tools(ui, a),
+        Quick::Sleep => sleep(ui, a),
         Quick::Sound => {
             let mut a = a;
             head(ui, &mut a, tr("Sound"), None);
@@ -74,11 +78,35 @@ fn head(ui: &mut Ui, a: &mut Rect, title: &str, switch: Option<(bool, Act)>) {
     ui.text(title, h, 15.0, 600, ui.c.text);
 }
 
+/// The ground of a tile that is off. Beside white it is dark, so that on and off differ in tone.
+fn tile(ui: &mut Ui, r: Rect, round: f32) {
+    let c = ui.c;
+    ui.p.fill(
+        r,
+        round,
+        if !c.dark {
+            c.card
+        } else if c.colourless() {
+            Color::BLACK.alpha(0.42)
+        } else {
+            c.text.alpha(0.115)
+        },
+    );
+}
+/// Small writing on a tile, clearer than the dim one elsewhere.
+fn soft(ui: &Ui) -> Color {
+    ui.c.text.alpha(if ui.c.dark { 0.84 } else { 0.78 })
+}
+
 /// A wide tile: the left part switches, the arrow leads further.
 #[allow(clippy::too_many_arguments)]
 fn wide(ui: &mut Ui, r: Rect, glyph: char, title: &str, sub: &str, on: bool, act: Act, more: Option<Act>) {
     let c = ui.c;
-    ui.p.fill(r, 17.0, if on { c.accent.alpha(0.24) } else { c.card });
+    if on {
+        ui.p.fill(r, 17.0, c.accent.alpha(0.3));
+    } else {
+        tile(ui, r, 17.0);
+    }
     let s = ui.spot(r, &format!("{title}: {sub}"), 17.0, act);
     s.role = Role::Toggle(on);
     let mut a = r.inset(11.0, 0.0);
@@ -92,15 +120,19 @@ fn wide(ui: &mut Ui, r: Rect, glyph: char, title: &str, sub: &str, on: bool, act
         ui.spot(rect(b.x - 6.0, r.y, r.right() - b.x + 6.0, r.h), &format!("{title}: {}", tr("more")), 17.0, m);
     }
     ui.text(title, rect(a.x, a.cy() - 18.0, a.w, 18.0), 13.0, 600, c.text);
-    ui.text(sub, rect(a.x, a.cy() + 1.0, a.w, 16.0), 11.5, 400, c.dim);
+    ui.text(sub, rect(a.x, a.cy() + 1.0, a.w, 16.0), 11.5, 400, soft(ui));
 }
 
 fn small(ui: &mut Ui, r: Rect, glyph: char, label: &str, on: Option<bool>, act: Act) {
     let c = ui.c;
     let lit = on == Some(true);
-    ui.p.fill(r, 15.0, if lit { c.accent } else { c.card });
+    if lit {
+        ui.p.fill(r, 15.0, c.accent);
+    } else {
+        tile(ui, r, 15.0);
+    }
     ui.p.icon(glyph, rect(r.x, r.y + 9.0, r.w, 24.0), 17.0, if lit { c.on_accent } else { c.text });
-    ui.center(label, rect(r.x + 3.0, r.bottom() - 25.0, r.w - 6.0, 16.0), 10.8, 400, if lit { c.on_accent } else { c.dim });
+    ui.center(label, rect(r.x + 3.0, r.bottom() - 25.0, r.w - 6.0, 16.0), 11.0, 500, if lit { c.on_accent } else { soft(ui) });
     let s = ui.spot(r, label, 15.0, act);
     if let Some(v) = on {
         s.role = Role::Toggle(v);
@@ -128,6 +160,7 @@ fn tiles(st: &State, dark: bool) -> [Tile; 12] {
     let theme = Act::Set(Rc::new(move |c| c.look.theme = if dark { smooth_core::config::Theme::Light } else { smooth_core::config::Theme::Dark }));
     [
         (g::EYE, tr("Stay awake"), Some(st.awake), Act::Awake, "A"),
+        (g::MOON, tr("Auto-off"), Some(st.sleep_at.is_some()), Act::Open(What::Quick(Quick::Sleep)), ""),
         (g::SCREEN, tr("Scenes"), None, Act::Open(What::Quick(Quick::Scenes)), "W"),
         (g::TEXT, tr("Screen text"), None, Act::ReadScreen, "T"),
         (g::NIGHT, tr("Night colours"), Some(st.cfg.look.warm(st.now)), Act::Night, "N"),
@@ -138,7 +171,6 @@ fn tiles(st: &State, dark: bool) -> [Tile; 12] {
         (g::PICKER, tr("Colour picker"), None, Act::ColorPicker, "C"),
         (g::TOOLS, tr("Tools"), None, Act::Open(What::Quick(Quick::Tools)), "X"),
         (g::CAST, tr("Cast"), None, Act::Url("ms-settings-connectabledevices:devicediscovery".into()), "Win+K"),
-        (g::ACCESS, tr("Accessibility"), None, Act::Url("ms-settings:easeofaccess".into()), "Win+U"),
     ]
     .map(|(glyph, name, on, act, keys)| Tile { glyph, name, on, act, keys })
 }
@@ -146,8 +178,16 @@ fn tiles(st: &State, dark: bool) -> [Tile; 12] {
 pub fn by_letter(st: &State, dark: bool, letter: char) -> Option<(Act, char, &'static str, Option<bool>)> {
     tiles(st, dark).into_iter().find(|t| t.keys.len() == 1 && t.keys.starts_with(letter)).map(|t| (t.act, t.glyph, t.name, t.on))
 }
+/// The letters of all tiles, and what they are called.
+pub fn letters(st: &State) -> Vec<(&'static str, &'static str)> {
+    tiles(st, st.pal.dark).iter().filter(|t| t.keys.len() == 1).map(|t| (t.keys, t.name)).collect()
+}
+/// The keys of the tile with this name, if there is one and it has any.
+pub fn keys_of(st: &State, name: &str) -> &'static str {
+    tiles(st, st.pal.dark).iter().find(|t| t.name == name).map_or("", |t| t.keys)
+}
 /// Keys for what was drawn last, when the pointer rests on it.
-fn hint(ui: &mut Ui, name: &str, keys: &str) {
+pub fn hint(ui: &mut Ui, name: &str, keys: &str) {
     let ours = keys.len() == 1;
     let g = &ui.st.cfg.general;
     let keys = match keys {
@@ -226,25 +266,30 @@ fn main(ui: &mut Ui, mut a: Rect) {
     a.cut_top(4.0);
     let icons = tray(st);
     if !icons.is_empty() {
-        ui.text(tr("In the background"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
+        // On a plate of their own: these are not switches.
+        let plate = rect(a.x, a.y, a.w, 30.0 + icons.len().div_ceil(TRAY_COLS) as f32 * 42.0 + 6.0);
+        ui.p.fill(plate, 17.0, if c.dark { c.text.alpha(0.13) } else { Color::BLACK.alpha(0.05) });
+        ui.text(tr("In the background"), a.cut_top(30.0).inset(14.0, 0.0), 12.0, 600, soft(ui));
         for row in icons.chunks(TRAY_COLS) {
-            for (i, r) in row.iter().zip(a.cut_top(42.0).columns(TRAY_COLS, 0.0)) {
+            for (i, r) in row.iter().zip(a.cut_top(42.0).inset(6.0, 0.0).columns(TRAY_COLS, 0.0)) {
                 let t = &st.tray[*i];
                 let q = r.center(38.0, 38.0);
                 let tip = if t.tip.is_empty() { tr("App in the background").to_string() } else { t.tip.replace(['\r', '\n'], " ") };
                 let s = ui.spot(q, &tip, 11.0, Act::Tray(*i));
                 s.alt = Act::TrayMenu(*i);
                 s.tip = Some(tip);
-                ui.picture(&IconRef::File(format!("tray:{i}")), q.center(16.0, 16.0));
+                ui.picture(&IconRef::File(format!("tray:{i}")), q.center(18.0, 18.0));
             }
         }
-        a.cut_top(8.0);
+        a.cut_top(18.0);
     }
     let mut foot = a.cut_top(36.0);
     ui.icon_button(foot.cut_right(36.0), g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power))).tip = Some(tr("Power").into());
     ui.icon_button(foot.cut_right(36.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))).tip = Some(tr("Settings").into());
     ui.icon_button(foot.cut_right(36.0), g::LOCK, tr("Lock"), Act::Session(Session::Lock));
     hint(ui, tr("Lock"), "Win+L");
+    ui.icon_button(foot.cut_right(36.0), g::ACCESS, tr("Accessibility"), Act::Url("ms-settings:easeofaccess".into()));
+    hint(ui, tr("Accessibility"), "Win+U");
     if let Some(b) = &st.battery {
         ui.p.icon(battery_glyph(b), foot.cut_left(24.0), 18.0, c.text);
         foot.cut_left(6.0);
@@ -275,6 +320,87 @@ fn wifi(ui: &mut Ui, mut a: Rect) {
         let ask = st.wifi_ask.is_some() as u8 as f32 * 46.0;
         ui.out.body = Some((a, st.net.networks.len() as f32 * 48.0 + ask));
     }
+}
+
+/// The sign and the name of what the timer does.
+pub fn ending(e: smooth_core::config::End) -> (char, &'static str) {
+    use smooth_core::config::End::*;
+    match e {
+        Sleep => (g::MOON, tr("Sleep")),
+        ShutDown => (g::POWER, tr("Shut down")),
+        Restart => (g::RESTART, tr("Restart")),
+        Hibernate => (g::DEEP, tr("Hibernate")),
+        SignOut => (g::SIGN_OUT, tr("Sign out")),
+        Lock => (g::LOCK, tr("Lock")),
+    }
+}
+fn sleep(ui: &mut Ui, mut a: Rect) {
+    use smooth_core::config::{Config, End};
+    let (st, c) = (ui.st, ui.c);
+    let off = &st.cfg.tools.off;
+    head(ui, &mut a, tr("Auto-off"), None);
+    if let Some(at) = st.sleep_at {
+        let foot = a.cut_bottom(36.0).columns(2, 8.0);
+        let (glyph, name) = ending(off.end);
+        let left = (at - smooth_platform::util::now()).max(0);
+        ui.p.icon(glyph, rect(a.x, a.y, a.w, 26.0), 20.0, c.accent);
+        ui.center(name, rect(a.x, a.y + 28.0, a.w, 20.0), 13.5, 600, c.text);
+        let sub = if st.sleep_waits {
+            tr("First what is being copied or rendered is finished").to_string()
+        } else {
+            tr("at {}").replace("{}", &st.clock(smooth_core::date::minutes(smooth_platform::util::to_local(at))))
+        };
+        let big = if st.sleep_waits { "…".into() } else { format!("{}:{:02}:{:02}", left / 3600, left / 60 % 60, left % 60) };
+        ui.center(&big, rect(a.x, a.y + 50.0, a.w, 54.0), 42.0, 600, c.text);
+        ui.center(&sub, rect(a.x, a.y + 108.0, a.w, 18.0), 12.5, 400, soft(ui));
+        ui.button(foot[0], None, tr("15 minutes more"), Kind::Normal, Act::OffLater(15));
+        ui.button(foot[1], None, tr("Cancel"), Kind::Normal, Act::OffLater(0));
+        return;
+    }
+    let deep = smooth_platform::util::session::can_hibernate();
+    let all: Vec<End> = End::ALL.iter().copied().filter(|e| deep || *e != End::Hibernate).collect();
+    for row in all.chunks(3) {
+        for (e, r) in row.iter().copied().zip(a.cut_top(66.0).columns(row.len(), 8.0)) {
+            let (glyph, name) = ending(e);
+            small(ui, r, glyph, name, Some(off.end == e), Act::Set(Rc::new(move |c| c.tools.off.end = e)));
+        }
+        a.cut_top(8.0);
+    }
+    a.cut_top(4.0);
+    let when = |at: bool| Act::Set(Rc::new(move |c: &mut Config| c.tools.off.at = at));
+    ui.segments(a.cut_top(36.0), &[(tr("After some time").into(), !off.at, when(false)), (tr("At a time of day").into(), off.at, when(true))]);
+    a.cut_top(10.0);
+    let time = a.cut_top(100.0);
+    a.cut_top(12.0);
+    let units: &[(u32, &str, i32)] =
+        if off.at { &[(off.time[0], tr("Hours"), 1), (off.time[1], tr("Minutes"), 5)] } else { &[(off.span[0], tr("Hours"), 1), (off.span[1], tr("Minutes"), 5), (off.span[2], tr("Seconds"), 10)] };
+    for (n, ((v, name, step), r)) in units.iter().zip(time.columns(units.len(), 8.0)).enumerate() {
+        tile(ui, r, 15.0);
+        // The wheel turns it one by one, anywhere on it.
+        let s = ui.spot(r, &format!("{name}: {v}"), 15.0, Act::OffStep(n, 1));
+        (s.glow, s.alt) = (None, Act::OffStep(n, -1));
+        for (up, y) in [(true, r.y + 3.0), (false, r.bottom() - 27.0)] {
+            let b = rect(r.cx() - 26.0, y, 52.0, 24.0);
+            let l = format!("{name}: {}{step}", if up { "+" } else { "−" });
+            ui.p.icon(if up { g::UP } else { g::DOWN }, b, 11.0, soft(ui));
+            ui.spot(b, &l, 9.0, Act::OffStep(n, if up { *step } else { -step }));
+        }
+        ui.center(&format!("{v:02}"), rect(r.x, r.y + 25.0, r.w, 34.0), 28.0, 600, c.text);
+        ui.center(name, rect(r.x, r.y + 58.0, r.w, 15.0), 11.0, 400, soft(ui));
+    }
+    type Row = (&'static str, bool, fn(&mut Config));
+    let rows: [Row; 3] = [
+        (tr("Let programs ask to save"), off.gentle, |c| c.tools.off.gentle ^= true),
+        (tr("Do not fall asleep before"), off.hold, |c| c.tools.off.hold ^= true),
+        (tr("Wait for copies and renders"), off.wait, |c| c.tools.off.wait ^= true),
+    ];
+    for (name, on, f) in rows {
+        let r = a.cut_top(40.0);
+        ui.text(name, rect(r.x + 6.0, r.y, r.w - 60.0, r.h), 13.0, 400, c.text);
+        ui.toggle(r, 4.0, 12.0, on, name, Act::Set(Rc::new(f)));
+    }
+    a.cut_top(12.0);
+    ui.button(a.cut_top(40.0), None, tr("Start the timer"), Kind::Primary, Act::OffStart);
 }
 
 fn scenes(ui: &mut Ui, mut a: Rect) {

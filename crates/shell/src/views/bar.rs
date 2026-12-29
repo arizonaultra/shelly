@@ -154,6 +154,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
                         To::Thread(id) => Act::Agent(id.clone()),
                         To::File(p) => Act::Reveal(p.clone()),
                         To::Update => Act::Open(What::Update),
+                        To::StayUp => Act::OffLater(0),
                     },
                 )
             }
@@ -327,6 +328,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 }
                 if st.awake {
                     f.icon(g::EYE, 14.0, c.accent);
+                    f.gap(7.0);
+                }
+                if st.sleep_at.is_some() {
+                    f.icon(g::MOON, 13.0, c.accent);
                     f.gap(7.0);
                 }
                 if !st.in_use.camera.is_empty() {
@@ -580,17 +585,19 @@ pub fn row(st: &State, room: f32) -> Option<f32> {
     let n = open(st).count().min(((room - 10.0) / SMALL).max(0.0) as usize);
     (n > 0).then_some(n as f32 * SMALL + 10.0)
 }
-/// How far the work of an app is, if it says so, and its colour.
+/// How large a ring around a picture is and how large the picture in it, measured by one without.
+pub const RINGED: (f32, f32) = (1.26, 0.66);
+/// How far the work of an app is, if it says so, and its colour. Some say nought all the time and do nothing.
 fn progress(st: &State, t: &smooth_core::tasks::Task) -> Option<(f32, Color)> {
-    let (v, stopped) = t.windows.iter().filter_map(|w| st.progress.get(w)).max_by(|a, b| a.0.total_cmp(&b.0))?;
+    let (v, stopped) = t.windows.iter().filter_map(|w| st.progress.get(w)).filter(|p| p.0 > 0.0 || p.1).max_by(|a, b| a.0.total_cmp(&b.0))?;
     Some((*v, if *stopped { st.pal.bad } else { st.pal.accent }))
 }
 /// The ring around a picture, and the picture made smaller to fit in.
 fn ringed(st: &State, t: &smooth_core::tasks::Task, icon: Rect, magnify: bool) -> (Rect, Option<Sprite>) {
     let Some((v, col)) = progress(st, t) else { return (icon, None) };
-    let r = icon.inset(-icon.w * 0.13, -icon.w * 0.13);
+    let r = icon.center(icon.w * RINGED.0, icon.h * RINGED.0);
     let s = Sprite { key: format!("ring:{}", t.id), r, draw: Drawn::Ring(v, col, st.pal.track), magnify };
-    (icon.inset(icon.w * 0.17, icon.w * 0.17), Some(s))
+    (icon.center(icon.w * RINGED.1, icon.h * RINGED.1), Some(s))
 }
 /// Of what calls: warmer than a warning, so that it is not taken for the accent.
 const CALL: Color = smooth_core::color::rgb(0xff7a1a);
@@ -797,7 +804,7 @@ fn pill(f: &mut Flow, st: &State) {
             f.gap(8.0);
         }
         Pill::Toast => {
-            let Some(Toast { note: n, sign, .. }) = &st.toast else { return };
+            let Some(Toast { note: n, sign, back, .. }) = &st.toast else { return };
             f.gap(16.0);
             f.add(32.0, |ui, r| match smooth_core::color::Color::parse(&n.body) {
                 _ if sign.is_some() => {
@@ -817,6 +824,11 @@ fn pill(f: &mut Flow, st: &State) {
                 ui.text(if body.is_empty() { &n.app } else { &body }, rect(r.x, 31.0, r.w, 18.0), 12.5, 400, c.dim);
             });
             f.gap(8.0);
+            if !back.is_empty() {
+                f.add(32.0, |ui, r| {
+                    ui.icon_button(r.center(28.0, 28.0), g::UNDO, tr("Put it back"), Act::PutBack);
+                });
+            }
             f.add(30.0, |ui, r| {
                 ui.icon_button(r.center(28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
             });
@@ -856,9 +868,12 @@ fn pill(f: &mut Flow, st: &State) {
             f.gap(18.0);
         }
         Pill::Volume => {
-            let v = if st.sound.muted { 0.0 } else { st.sound.volume };
+            let (v, glyph) = match st.light {
+                Some(m) => (st.screens.iter().find(|s| s.monitor == m).map_or(0.0, |s| s.level), g::SUN),
+                None => (if st.sound.muted { 0.0 } else { st.sound.volume }, volume_glyph(st)),
+            };
             f.gap(16.0);
-            f.icon(volume_glyph(st), 16.0, c.text);
+            f.icon(glyph, 16.0, c.text);
             f.gap(12.0);
             f.add(130.0, |ui, r| {
                 let b = rect(r.x, r.cy() - 3.0, r.w, 6.0);

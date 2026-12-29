@@ -81,6 +81,12 @@ impl App {
                 }
                 self.set(|c| c.bar.start_pins = Some(v));
             }
+            Act::StartFile(path, on) => self.set(|c| {
+                c.bar.start_files.retain(|p| *p != path);
+                if on {
+                    c.bar.start_files.push(path);
+                }
+            }),
             Act::Uninstall(id) => {
                 self.expect();
                 self.close(false);
@@ -287,9 +293,9 @@ impl App {
                 match s {
                     Session::Lock => util::session::lock(),
                     Session::Sleep => util::session::sleep(),
-                    Session::SignOut => util::session::sign_out(),
-                    Session::Restart => util::session::restart(),
-                    Session::ShutDown => util::session::shut_down(),
+                    Session::SignOut => util::session::sign_out(false),
+                    Session::Restart => util::session::restart(false),
+                    Session::ShutDown => util::session::shut_down(false),
                 }
             }
 
@@ -429,6 +435,18 @@ impl App {
                 self.close(false);
                 crate::pick::colour(&self.link);
             }
+            Act::SortFolder(kind) => {
+                let link = self.link.clone();
+                util::thread("folder", move || {
+                    if let Some(p) = crate::pick::folder() {
+                        link.send(jobs::Msg::SortFolder(kind, p));
+                    }
+                });
+            }
+            Act::PutBack => self.put_back(),
+            Act::OffStart => self.off_start(),
+            Act::OffLater(n) => self.off_later(n),
+            Act::OffStep(unit, by) => self.set(|c| c.tools.off.step(unit, by)),
             Act::RenderFolder => {
                 let link = self.link.clone();
                 util::thread("folder", move || {
@@ -474,7 +492,7 @@ impl App {
             Act::Dress(d) => self.set(|c| c.put_on(d)),
             Act::Awake => {
                 self.st.awake ^= true;
-                power::stay_awake(self.st.awake, true);
+                self.hold();
                 self.say(if self.st.awake { tr("Staying awake") } else { tr("May fall asleep again") }, if self.st.awake { tr("The screen stays on too") } else { "" });
                 self.dirty |= topic::VIEW | topic::POWER | topic::NET;
             }
@@ -797,7 +815,7 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Zones | Field::Github => self.set_field(None),
+            Field::Name | Field::Font | Field::Zones | Field::Sorting | Field::Github => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -807,6 +825,13 @@ impl App {
         match f {
             Field::Name => self.set(|c| c.general.name = t),
             Field::Font => self.set(|c| c.look.font = t),
+            Field::Sorting => {
+                let lost = smooth_core::sorting::rules(&t).into_iter().find(|r| !std::path::Path::new(&r.1).is_dir());
+                self.set(|c| c.tools.sort_own = t);
+                if let Some((_, dir)) = lost {
+                    self.say(tr("There is no such folder"), &dir);
+                }
+            }
             Field::Zones => self.set(|c| c.tools.ways = if t.is_empty() { smooth_core::zones::USUAL.into() } else { t }),
             Field::Github => {
                 // A pasted address of the profile is fine too.
