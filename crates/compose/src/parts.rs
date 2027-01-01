@@ -465,9 +465,8 @@ pub fn soft_edges(gfx: &Gfx, strip: &Layer, scroller: &Visual, y: f32, view: f32
     }
     g.StartAnimation(h!("Offset"), &expr(format!("Vector2(0, -s.Offset.Y - {y})"))?)?;
     let b = c.CreateMaskBrush()?;
-    b.SetSource(strip.brush())?;
     b.SetMask(&g)?;
-    strip.visual.SetBrush(&b)
+    strip.mask(&b)
 }
 
 /// Numbers that turn over: only the figures that change move, up when it gets more and down when less.

@@ -76,11 +76,52 @@ pub fn run(args: &[String]) -> Result<()> {
                 } else {
                     st.progress.insert(11, (0.64, false));
                 }
-                crate::rest::paint(&mut c, &crate::rest::face(&st, name.contains("night")), on, 3)?;
+                let mut f = crate::rest::face(&st, name.contains("red"));
+                use crate::vista::{self, Part};
+                use smooth_core::config::Vista;
+                use smooth_core::feeds::Sky;
+                let num = |n: &str| val(n).and_then(|s| s.parse::<f32>().ok());
+                f.view = f.view.map(|mut v| {
+                    v.vista =
+                        [("city", Vista::City), ("mountains", Vista::Mountains), ("sea", Vista::Sea), ("village", Vista::Village)].iter().find(|x| name.contains(x.0)).map_or(Vista::Forest, |x| x.1);
+                    v.part = [("morning", Part::Morning), ("evening", Part::Evening), ("night", Part::Night), ("red", Part::Night)].iter().find(|x| name.contains(x.0)).map_or(Part::Day, |x| x.1);
+                    v.sky = [("partly", Sky::Partly), ("cloudy", Sky::Cloudy), ("fog", Sky::Fog), ("rain", Sky::Rain), ("snow", Sky::Snow), ("storm", Sky::Storm)]
+                        .iter()
+                        .find(|x| name.contains(x.0))
+                        .map_or(Sky::Clear, |x| x.1);
+                    v
+                });
+                if name.contains("glow") {
+                    f.view = None;
+                }
+                if let Some(t) = val("time") {
+                    f.time = t.into();
+                }
+                let wear = crate::rest::Wear::after(num("after").unwrap_or(0.0) as u64, true);
+                crate::rest::paint(&mut c, &f, on, num("minute").unwrap_or(3.0) as i64, wear)?;
+                if let Some(v) = f.view.filter(|_| wear.land > 0.0) {
+                    let r = crate::rest::strip(on);
+                    let part = crate::canvas::Canvas::new(r.w as i32, r.h as i32)?;
+                    let s = vista::Scene::new(&part.on, v, r.w, r.h, on.h)?;
+                    let many = num("frames").unwrap_or(1.0) as usize;
+                    for n in 0..many {
+                        part.draw(|_| s.paint(num("at").unwrap_or(100.0) + n as f32 / num("fps").unwrap_or(12.0), wear.land))?;
+                        let _ = windows::Win32::Graphics::Gdi::BitBlt(c.dc, r.x as i32, r.y as i32, part.w, part.h, Some(part.dc), 0, 0, windows::Win32::Graphics::Gdi::SRCCOPY);
+                        if many > 1 {
+                            let mut bgra = c.bytes().to_vec();
+                            bgra.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
+                            os::image::save_png(std::path::Path::new(&format!("{}{n:04}.png", args.get(1).map_or("out", |s| s.as_str()))), &Pixels { w: w as u32, h: h as u32, bgra })?;
+                        }
+                    }
+                    if many > 1 {
+                        return Ok(());
+                    }
+                }
             } else {
                 crate::zones::sample(&c, on)?;
             }
-            let bgra = c.bytes().to_vec();
+            let mut bgra = c.bytes().to_vec();
+            bgra.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
             return os::image::save_png(std::path::Path::new(args.get(1).map_or("out.png", |s| s.as_str())), &Pixels { w: w as u32, h: h as u32, bgra });
         }
         if name.starts_with("files") {

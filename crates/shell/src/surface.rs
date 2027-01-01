@@ -72,6 +72,8 @@ struct Body {
     clip: ContainerVisual,
     scroller: ContainerVisual,
     strips: BTreeMap<i32, Layer>,
+    /// Those of the list that this one takes the place of.
+    before: BTreeMap<i32, Layer>,
     hover: Frame,
     ring: Option<Frame>,
     focus: Option<Frame>,
@@ -101,10 +103,11 @@ impl Body {
         thumb.SetOpacity(0.0)?;
         clip.Children()?.InsertAtTop(&thumb)?;
         host.Children()?.InsertAtTop(&clip)?;
-        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default() })
+        Ok(Body { clip, scroller, strips: BTreeMap::new(), before: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default() })
     }
     /// `hole`: a place that lies above by itself.
-    fn paint(&mut self, cx: &Cx, w: &What, again: bool, hole: Option<(Rect, f32)>) -> Result<()> {
+    /// `soft`: it may turn into its new look, instead of being there at once.
+    fn paint(&mut self, cx: &Cx, w: &What, again: bool, soft: bool, hole: Option<(Rect, f32)>) -> Result<()> {
         let k = cx.scale;
         let last = ((self.total / TILE).ceil() as i32 - 1).max(0);
         let from = (((self.scroll - TILE * 0.5) / TILE).floor() as i32).clamp(0, last);
@@ -124,12 +127,18 @@ impl Body {
             let y = i as f32 * TILE;
             let h = TILE.min(self.total - y).max(1.0);
             let fresh = !self.strips.contains_key(&i);
+            let mut time = if soft && self.caret.is_none() { cx.motion.blend() } else { Duration::ZERO };
             if fresh {
-                self.strips.insert(i, cx.gfx.layer()?);
+                let l = cx.gfx.layer()?;
+                match self.before.remove(&i) {
+                    Some(old) => l.inherit(&old)?,
+                    None => time = Duration::ZERO,
+                }
+                self.strips.insert(i, l);
             }
             let l = &self.strips[&i];
             let out = &mut self.out;
-            l.paint(self.area.w, h, k, |p| {
+            l.repaint(self.area.w, h, k, time, |p| {
                 p.inner(rect(0.0, -y, self.area.w, self.total), |p| {
                     let mut ui = Ui::new(p, cx.st, cx.ctx);
                     views::body(&mut ui, w);
@@ -207,7 +216,7 @@ impl Body {
     /// Be there from the start, without going there.
     fn stand(&mut self, cx: &Cx, w: &What, at: f32) -> Result<()> {
         self.scroll = at.clamp(0.0, self.limit());
-        self.paint(cx, w, false, None)?;
+        self.paint(cx, w, false, false, None)?;
         glide(&self.scroller, 0.0, -(self.scroll * cx.scale).round(), None)?;
         self.mark(cx.scale, None)
     }
@@ -217,7 +226,7 @@ impl Body {
             return Ok(());
         }
         self.scroll = to;
-        self.paint(cx, w, false, None)?;
+        self.paint(cx, w, false, false, None)?;
         glide(&self.scroller, 0.0, -(to * cx.scale).round(), spring)?;
         // Show for a moment where we are.
         self.mark(cx.scale, spring)?;
@@ -251,8 +260,8 @@ struct Pressed {
     until: Option<Instant>,
 }
 impl Pressed {
-    fn paint(&self, cx: &Cx, w: &What, whole: (f32, f32)) -> Result<()> {
-        self.layer.paint(self.r.w, self.r.h, cx.scale, |p| {
+    fn paint(&self, cx: &Cx, w: &What, whole: (f32, f32), time: Duration) -> Result<()> {
+        self.layer.repaint(self.r.w, self.r.h, cx.scale, time, |p| {
             p.inner(rect(-self.r.x, -self.r.y, whole.0, whole.1), |p| {
                 let mut ui = Ui::new(p, cx.st, cx.ctx);
                 match self.place {
@@ -349,6 +358,14 @@ impl Page {
         }
     }
 
+    /// Something that moves by itself goes out instead of being gone.
+    fn let_go(&mut self, cx: &Cx, v: &impl Interface) -> Result<()> {
+        let out = cx.motion.popover();
+        let v: Visual = v.cast()?;
+        fade(&v, None, 0.0, out, Duration::ZERO)?;
+        self.gone.push((self.root.clone(), v, Instant::now() + out));
+        Ok(())
+    }
     /// The list that was there fades out under the new one, then goes.
     fn retire(&mut self, cx: &Cx, old: Body) -> Result<()> {
         let out = cx.motion.content_out();
@@ -372,10 +389,12 @@ impl Page {
             }
         }
         // What lies still again goes back to where it came from.
-        if self.pressed.as_ref().is_some_and(|p| swap || p.until.is_some_and(|t| Instant::now() >= t)) {
+        // A place that is put back is not to be seen twice.
+        let soft = !self.pressed.as_ref().is_some_and(|p| swap || p.until.is_some_and(|t| Instant::now() >= t));
+        if !soft {
             self.lay_down();
         }
-        self.chrome(cx, w, (at.w, at.h))?;
+        self.chrome(cx, w, (at.w, at.h), soft)?;
         self.parts(cx)?;
         self.sprites(cx)?;
         match self.out.body {
@@ -392,6 +411,9 @@ impl Page {
                     } else if let Some(old) = was {
                         self.drop_part(&old.clip);
                         b.scroll = old.scroll.clamp(0.0, b.limit());
+                        if old.area == area {
+                            b.before = old.strips;
+                        }
                         glide(&b.scroller, 0.0, -(b.scroll * k).round(), None)?;
                     }
                     // It must be in its place before it is seen for the first time.
@@ -399,7 +421,9 @@ impl Page {
                     self.body = Some(b);
                 }
                 let hole = self.hole(false);
-                self.body.as_mut().unwrap().paint(cx, w, true, hole)?;
+                let b = self.body.as_mut().unwrap();
+                b.paint(cx, w, true, soft, hole)?;
+                b.before.clear();
             }
             None => {
                 if let Some(b) = self.body.take() {
@@ -418,13 +442,13 @@ impl Page {
                 Place::Body(_) => self.body.as_ref().map_or((0.0, 0.0), |b| (b.area.w, b.total)),
             };
             if self.spot(p.place).is_some_and(|s| on_pixels(s.r, k) == p.r) {
-                p.paint(cx, w, whole)?;
+                p.paint(cx, w, whole, cx.motion.blend())?;
             } else {
                 let body = matches!(p.place, Place::Body(_));
                 self.lay_down();
                 match &mut self.body {
-                    Some(b) if body => b.paint(cx, w, true, None)?,
-                    _ => self.chrome(cx, w, (at.w, at.h))?,
+                    Some(b) if body => b.paint(cx, w, true, false, None)?,
+                    _ => self.chrome(cx, w, (at.w, at.h), false)?,
                 }
             }
         }
@@ -436,10 +460,11 @@ impl Page {
         Ok(())
     }
 
-    fn chrome(&mut self, cx: &Cx, w: &What, size: (f32, f32)) -> Result<()> {
+    fn chrome(&mut self, cx: &Cx, w: &What, size: (f32, f32), soft: bool) -> Result<()> {
         let mut out = Out::default();
         let hole = self.hole(true);
-        self.chrome.paint(size.0, size.1, cx.scale, |p| {
+        let time = if soft && self.caret.is_none() { cx.motion.blend() } else { Duration::ZERO };
+        self.chrome.repaint(size.0, size.1, cx.scale, time, |p| {
             let mut ui = Ui::new(p, cx.st, cx.ctx);
             views::draw(&mut ui, w);
             if let Some((r, q)) = hole {
@@ -503,19 +528,19 @@ impl Page {
             }
         };
         let p = Pressed { place, host, visual, layer, r, q, until: None };
-        p.paint(cx, w, (whole.w, whole.h))?;
+        p.paint(cx, w, (whole.w, whole.h), Duration::ZERO)?;
         // As much on all sides as a finger would push it in, whatever its size.
         let far = 1.0 - (7.0 / r.w.max(r.h)).clamp(0.02, 0.1);
         scale(&p.visual, None, far, spring, Duration::ZERO)?;
         self.pressed = Some(p);
         let body = matches!(place, Place::Body(_));
         if !body || was == Some(false) {
-            self.chrome(cx, w, (self.size.w / k, self.size.h / k))?;
+            self.chrome(cx, w, (self.size.w / k, self.size.h / k), false)?;
         }
         let hole = self.hole(false);
         if body || was == Some(true) {
             if let Some(b) = &mut self.body {
-                b.paint(cx, w, true, hole)?;
+                b.paint(cx, w, true, false, hole)?;
             }
         }
         Ok(())
@@ -587,20 +612,21 @@ impl Page {
                         let w = Wave::new(cx.gfx, r, c)?;
                         // Under the words, where there are any.
                         kids.InsertAtBottom(&w.visual)?;
+                        fade(&w.visual, Some(0.0), 1.0, cx.motion.popover(), Duration::ZERO)?;
                         self.wave = Some((r, c, w));
                     }
                 }
             }
             None => {
                 if let Some(w) = self.wave.take() {
-                    self.drop_part(&w.2.visual);
+                    self.let_go(cx, &w.2.visual)?;
                 }
             }
         }
         let falls = self.out.fall.filter(|_| !cx.motion.reduced);
         if self.fall.as_ref().map(|f| f.0) != falls {
             if let Some(f) = self.fall.take() {
-                self.drop_part(&f.1.visual);
+                self.let_go(cx, &f.1.visual)?;
             }
             if let Some((r, what, col)) = falls {
                 let f = Fall::new(cx.gfx, px(r, k), k, what, col)?;
@@ -613,17 +639,18 @@ impl Page {
                 let r = px(r, k);
                 if self.record.as_ref().is_none_or(|x| x.0 != r || !Rc::ptr_eq(&x.1, &cover) || x.2.stale()) {
                     if let Some(x) = self.record.take() {
-                        self.drop_part(x.2.visual());
+                        self.let_go(cx, x.2.visual())?;
                     }
                     let x = Record::new(cx.gfx, r, k, &cover)?;
                     kids.InsertAtTop(x.visual())?;
+                    fade(x.visual(), Some(0.0), 1.0, cx.motion.popover(), Duration::ZERO)?;
                     self.record = Some((r, cover, x));
                 }
                 self.record.as_ref().unwrap().2.turn(on)?;
             }
             None => {
                 if let Some(x) = self.record.take() {
-                    self.drop_part(x.2.visual());
+                    self.let_go(cx, x.2.visual())?;
                 }
             }
         }
@@ -632,16 +659,17 @@ impl Page {
                 let r = px(r, k);
                 if self.marquee.as_ref().is_none_or(|m| m.0 != r || m.1 != t) {
                     if let Some(m) = self.marquee.take() {
-                        self.drop_part(&m.2.visual);
+                        self.let_go(cx, &m.2.visual)?;
                     }
                     let m = Marquee::new(cx.gfx, r, k, &t, s)?;
                     kids.InsertAtTop(&m.visual)?;
+                    fade(&m.visual, Some(0.0), 1.0, cx.motion.popover(), Duration::ZERO)?;
                     self.marquee = Some((r, t, m));
                 }
             }
             None => {
                 if let Some(m) = self.marquee.take() {
-                    self.drop_part(&m.2.visual);
+                    self.let_go(cx, &m.2.visual)?;
                 }
             }
         }
@@ -724,7 +752,8 @@ impl Page {
                     if fresh || changed || l.stale() {
                         // Twice the pixels where the picture may grow.
                         let more = if s.magnify { 2.0 } else { 1.0 };
-                        l.paint(s.r.w, s.r.h, k * more, |p| {
+                        let time = if fresh || resized || s.draw == Drawn::Mark { Duration::ZERO } else { cx.motion.blend() };
+                        l.repaint(s.r.w, s.r.h, k * more, time, |p| {
                             let a = p.area();
                             draw_sprite(p, &cx.st.pal, &s.draw, a)
                         })?;
@@ -1096,7 +1125,7 @@ impl Page {
             // New strips know nothing of it.
             self.lay_down();
             if let Some(b) = &mut self.body {
-                b.paint(cx, w, true, None)?;
+                b.paint(cx, w, true, false, None)?;
             }
         }
         match self.body.as_mut().filter(|b| b.limit() > 0.0) {

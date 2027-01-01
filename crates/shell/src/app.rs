@@ -495,6 +495,7 @@ impl App {
 
     fn refresh(&mut self, dirty: u32) {
         let mut failed = false;
+        self.motion.held = matches!(self.grab, crate::input::Grab::Slide(..) | crate::input::Grab::App(..) | crate::input::Grab::Text(..));
         for s in &mut self.screens {
             failed |= s.refresh(&self.st, self.motion, &self.shown, dirty).is_err();
         }
@@ -1286,6 +1287,7 @@ impl App {
                 MotionSpeed::Snappy => Speed::Snappy,
             },
             reduced: !sys.animations,
+            held: false,
         };
         self.warm = cfg.look.warm(util::local_now());
         smooth_compose::play::LINEAR.store(power::linear_light(), Relaxed);
@@ -1424,6 +1426,12 @@ impl App {
         keys::ABOVE.store(on && g.top_key, Relaxed);
         keys::TILES.store(on && g.tile_keys, Relaxed);
         keys::HINTS.store(on && g.hint_key, Relaxed);
+        // Not with the hook: this one stays during games.
+        if on && g.stuck_key {
+            smooth_platform::stuck::start(std::sync::Arc::new(crate::stuck::say));
+        } else {
+            smooth_platform::stuck::stop();
+        }
         self.to.renders.set(&self.st.cfg.alerts.renders);
         self.sort_downloads();
         let t = &self.st.cfg.tools;
@@ -2557,7 +2565,7 @@ impl App {
                 g.media_keys,
                 g.clips_key && c.feeds.clipboard,
                 (g.player_key, g.home_key),
-                (g.layout_keys, g.top_key, g.tile_keys, g.hint_key),
+                (g.layout_keys, g.top_key, g.tile_keys, g.hint_key, g.stuck_key),
                 c.bar.reserve_space,
                 c.bar.hide,
             )

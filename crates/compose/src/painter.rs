@@ -469,6 +469,11 @@ impl<'a> Painter<'a> {
             }
         }
     }
+    /// Pixel for pixel: `b` was painted for just this place.
+    pub fn stamp(&self, b: &Bitmap, a: Rect) {
+        let Some(img) = self.upload(b) else { return };
+        unsafe { self.dc.DrawBitmap(&img, Some(&r(a)), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None) }
+    }
     /// The whole image inside `a`, keeping its shape.
     pub fn image_fit(&self, b: &Bitmap, a: Rect, opacity: f32) {
         if !self.sees(a) {

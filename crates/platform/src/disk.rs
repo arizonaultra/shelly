@@ -3,13 +3,14 @@
 use crate::bulk::{self, Bar, Gauge, Item, Phase};
 use crate::util::{self, hwnd, take, text};
 use smooth_core::files::{is_root, join, name_of, parent, Entry};
-use smooth_core::treemap::Node;
+use smooth_core::treemap::{Node, Scan, Stuff};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::os::windows::fs::MetadataExt;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::atomic::Ordering::Relaxed;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::{CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, HBITMAP};
@@ -45,6 +46,20 @@ pub fn list(dir: &str) -> std::result::Result<Vec<Entry>, String> {
             })
         })
         .collect())
+}
+
+/// One file or folder, if it is there.
+pub fn entry(path: &str) -> Option<Entry> {
+    let m = std::fs::symlink_metadata(path).ok()?;
+    let a = m.file_attributes();
+    Some(Entry {
+        path: path.into(),
+        name: name_of(path).into(),
+        folder: a & FILE_ATTRIBUTE_DIRECTORY.0 != 0,
+        size: m.file_size(),
+        modified: util::to_local(m.last_write_time() as i64 / 10_000_000 - 11_644_473_600),
+        hidden: a & (FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0) != 0,
+    })
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -93,31 +108,80 @@ pub fn weight(dir: &str, stop: &dyn Fn() -> bool) -> Option<u64> {
     Some(sum)
 }
 
-/// Everything below a folder with its size. `tell` hears how much was found so far.
-pub fn map(dir: &str, stop: &dyn Fn() -> bool, tell: &mut dyn FnMut(u64)) -> Option<Node> {
-    fn grow(dir: &Path, name: String, deep: usize, sum: &mut u64, stop: &dyn Fn() -> bool, tell: &mut dyn FnMut(u64)) -> Option<Node> {
-        if stop() {
+/// Everything below a folder with its size. `sum` and `files` count along; `tell` is called now and then.
+pub fn map(dir: &str, stop: &(dyn Fn() -> bool + Sync), sum: &AtomicU64, files: &AtomicU64, tell: &(dyn Fn() + Sync)) -> Option<Scan> {
+    struct Job<'a> {
+        stop: &'a (dyn Fn() -> bool + Sync),
+        sum: &'a AtomicU64,
+        files: &'a AtomicU64,
+        tell: &'a (dyn Fn() + Sync),
+        types: Mutex<HashMap<String, (u64, u64)>>,
+    }
+    fn grow(j: &Job, dir: &Path, name: String, deep: usize) -> Option<Node> {
+        if (j.stop)() {
             return None;
         }
-        let mut kids = vec![];
+        let (mut kids, mut below) = (vec![], vec![]);
+        let mut types: HashMap<String, (u64, u64)> = HashMap::new();
+        let mut size = 0;
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let Ok(m) = e.metadata() else { continue };
             let name = e.file_name().to_string_lossy().into_owned();
             if !m.is_dir() {
-                *sum += m.file_size();
-                kids.push(Node { name, size: m.file_size(), ..Default::default() });
+                let t = types.entry(smooth_core::files::extension(&name)).or_default();
+                *t = (t.0 + m.file_size(), t.1 + 1);
+                size += m.file_size();
+                let time = util::to_local(m.last_write_time() as i64 / 10_000_000 - 11_644_473_600);
+                kids.push(Node { name, size: m.file_size(), files: 1, time, ..Default::default() });
             } else if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0 {
-                kids.push(if deep < 120 {
-                    grow(&e.path(), name, deep + 1, sum, stop, tell)?
-                } else {
-                    Node { size: weight(&e.path().to_string_lossy(), stop)?, name, folder: true, ..Default::default() }
-                });
+                below.push((e.path(), name));
             }
         }
-        tell(*sum);
+        j.sum.fetch_add(size, Relaxed);
+        j.files.fetch_add(kids.len() as u64, Relaxed);
+        (j.tell)();
+        if !types.is_empty() {
+            let mut all = j.types.lock().unwrap();
+            for (k, v) in types {
+                let t = all.entry(k).or_default();
+                *t = (t.0 + v.0, t.1 + v.1);
+            }
+        }
+        if deep >= 120 {
+            for (p, name) in below {
+                kids.push(Node { size: weight(&p.to_string_lossy(), j.stop)?, name, folder: true, ..Default::default() });
+            }
+        } else if deep < 2 && below.len() > 1 {
+            // Near the top some of them go side by side: most of the time is spent waiting for the disk.
+            let next = AtomicUsize::new(0);
+            let work = || {
+                let mut out = vec![];
+                while let Some((p, name)) = below.get(next.fetch_add(1, Relaxed)) {
+                    out.push(grow(j, p, name.clone(), deep + 1)?);
+                }
+                Some(out)
+            };
+            let parts: Vec<Option<Vec<Node>>> = std::thread::scope(|s| {
+                // Folders in folders in folders need room.
+                let v: Vec<_> = (0..3).filter_map(|_| std::thread::Builder::new().stack_size(8 << 20).spawn_scoped(s, work).ok()).collect();
+                let own = work();
+                v.into_iter().map(|t| t.join().unwrap_or(None)).chain([own]).collect()
+            });
+            for p in parts {
+                kids.extend(p?);
+            }
+        } else {
+            for (p, name) in below {
+                kids.push(grow(j, &p, name, deep + 1)?);
+            }
+        }
         Some(Node::of(name, kids))
     }
-    grow(Path::new(dir), dir.into(), 0, &mut 0, stop, tell)
+    let j = Job { stop, sum, files, tell, types: Default::default() };
+    let top = grow(&j, Path::new(dir), dir.into(), 0)?;
+    let mut types: Vec<Stuff> = j.types.into_inner().unwrap().into_iter().map(|(name, (size, files))| Stuff { name, size, files }).collect();
+    types.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.name.cmp(&b.name)));
+    Some(Scan { top, types })
 }
 
 // ---- Changing things ----------------------------------------------------------------------------
@@ -661,10 +725,15 @@ pub fn dark_menus(dark: bool) {
 
 thread_local! {
     static OPEN: RefCell<Option<IContextMenu>> = const { RefCell::new(None) };
+    /// Our own menus inside that one. The shell knows nothing about them.
+    static OWN: RefCell<Vec<isize>> = const { RefCell::new(vec![]) };
 }
 /// For the window procedure: parts of the shell's menu are made only when they open.
 pub fn menu_message(m: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
     let c = OPEN.with_borrow(|o| o.clone())?;
+    if m == WM_INITMENUPOPUP && OWN.with_borrow(|v| v.contains(&(w.0 as isize))) {
+        return None;
+    }
     unsafe {
         if let Ok(c) = c.cast::<IContextMenu3>() {
             let mut r = LRESULT(0);
@@ -683,11 +752,29 @@ pub struct Line {
     pub grey: bool,
     /// A dot in this colour, `0xrrggbb`.
     pub dot: Option<u32>,
+    /// In how many menus this one lies. A line with deeper ones after it opens a menu with those.
+    pub deep: u8,
+    /// What a double click does, in bold.
+    pub main: bool,
 }
 impl Line {
     pub fn new(name: impl Into<String>) -> Line {
-        Line { name: name.into(), on: false, grey: false, dot: None }
+        Line { name: name.into(), on: false, grey: false, dot: None, deep: 0, main: false }
     }
+    /// Here the shell puts what it knows; without this line, at the end.
+    pub fn shell() -> Line {
+        Line::new(SHELL_HERE)
+    }
+}
+const SHELL_HERE: &str = "\u{1}";
+/// Whose lines of the shell a menu has.
+#[derive(Clone, Debug, PartialEq)]
+pub enum About {
+    /// None at all.
+    Nothing,
+    Files(Vec<String>),
+    /// The ground of a folder: what can be made in it.
+    Ground(String),
 }
 #[derive(Debug, PartialEq)]
 pub enum Picked {
@@ -727,13 +814,46 @@ fn dot(rgb: u32, size: i32) -> Option<HBITMAP> {
         Some(b)
     }
 }
-/// Our lines, and below them those of the shell for these files.
-pub fn menu(owner: isize, at: (i32, i32), lines: &[Line], paths: &[String]) -> Picked {
-    const SHELL: u32 = 1000;
+/// These are ours already, with their keys.
+const OURS: [&str; 15] = ["open", "explore", "cut", "copy", "paste", "delete", "rename", "properties", "copyaspath", "opennewwindow", "opennewtab", "opennewprocess", "refresh", "undo", "redo"];
+/// The first number of the shell's lines.
+const SHELL: u32 = 1000;
+fn of_shell(a: &About) -> Option<IContextMenu> {
     unsafe {
-        let Ok(m) = CreatePopupMenu() else { return Picked::Nothing };
-        let mut dots = vec![];
+        match a {
+            About::Files(v) if !v.is_empty() => items(v).and_then(|a| a.BindToHandler(None, &BHID_SFUIObject)).ok(),
+            About::Ground(p) => {
+                let d: IShellFolder = item(p).ok()?.BindToHandler(None, &BHID_SFObject).ok()?;
+                d.CreateViewObject(HWND::default()).ok()
+            }
+            _ => None,
+        }
+    }
+}
+fn verb(c: &IContextMenu, n: usize) -> String {
+    let mut b = [0u16; 128];
+    let _ = unsafe { c.GetCommandString(n, GCS_VERBW, None, PSTR(b.as_mut_ptr() as _), b.len() as u32) };
+    text(&b).to_lowercase()
+}
+fn is_line(m: HMENU, at: i32) -> bool {
+    unsafe {
+        let mut i = MENUITEMINFOW { cbSize: size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_FTYPE, ..Default::default() };
+        GetMenuItemInfoW(m, at as u32, true, &mut i).is_ok() && i.fType.contains(MFT_SEPARATOR)
+    }
+}
+/// Put all of it into a menu. `size`: how large a dot is. Returns the dots, for later.
+fn fill(m: HMENU, lines: &[Line], shell: Option<&IContextMenu>, size: i32) -> Vec<HBITMAP> {
+    let mut dots = vec![];
+    let mut way = vec![m];
+    let mut here = None;
+    unsafe {
         for (i, l) in lines.iter().enumerate() {
+            way.truncate(l.deep as usize + 1);
+            let at = way[way.len() - 1];
+            if l.name == SHELL_HERE {
+                here = Some(GetMenuItemCount(Some(at)));
+                continue;
+            }
             let mut f = if l.name.is_empty() { MF_SEPARATOR } else { MF_STRING };
             if l.on {
                 f |= MF_CHECKED;
@@ -741,33 +861,72 @@ pub fn menu(owner: isize, at: (i32, i32), lines: &[Line], paths: &[String]) -> P
             if l.grey {
                 f |= MF_GRAYED;
             }
-            let _ = AppendMenuW(m, f, i + 1, &HSTRING::from(&l.name));
-            if let Some(b) = l.dot.and_then(|c| dot(c, GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForWindow(hwnd(owner)).max(96)))) {
-                let _ = SetMenuItemInfoW(m, i as u32, true, &MENUITEMINFOW { cbSize: size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_BITMAP, hbmpItem: b, ..Default::default() });
+            let mut id = i + 1;
+            if lines.get(i + 1).is_some_and(|n| n.deep > l.deep) {
+                let Ok(sub) = CreatePopupMenu() else { continue };
+                OWN.with_borrow_mut(|v| v.push(sub.0 as isize));
+                way.push(sub);
+                f |= MF_POPUP;
+                id = sub.0 as usize;
+            }
+            let _ = AppendMenuW(at, f, id, &HSTRING::from(&l.name));
+            let place = (GetMenuItemCount(Some(at)) - 1) as u32;
+            if l.main {
+                let _ = SetMenuDefaultItem(at, place, 1);
+            }
+            if let Some(b) = l.dot.and_then(|c| dot(c, size)) {
+                let _ = SetMenuItemInfoW(at, place, true, &MENUITEMINFOW { cbSize: size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_BITMAP, hbmpItem: b, ..Default::default() });
                 dots.push(b);
             }
         }
-        let shell: Option<IContextMenu> = if paths.is_empty() { None } else { items(paths).and_then(|a| a.BindToHandler(None, &BHID_SFUIObject)).ok() };
-        if let Some(c) = &shell {
-            let _ = c.QueryContextMenu(m, lines.len() as u32, SHELL, 0x7fff, CMF_NORMAL | CMF_CANRENAME | CMF_EXPLORE);
+        if let Some(c) = shell {
+            let before = GetMenuItemCount(Some(m));
+            let at = here.unwrap_or(before);
+            let _ = c.QueryContextMenu(m, at as u32, SHELL, 0x7fff, CMF_NORMAL | CMF_CANRENAME | CMF_EXPLORE);
+            for k in (at..at + GetMenuItemCount(Some(m)) - before).rev() {
+                let id = GetMenuItemID(m, k);
+                if (SHELL..0x8000).contains(&id) && !is_line(m, k) && OURS.contains(&verb(c, (id - SHELL) as usize).as_str()) {
+                    let _ = DeleteMenu(m, k as u32, MF_BYPOSITION);
+                }
+            }
         }
+        // No gap at either end, and never two of them.
+        for k in (0..GetMenuItemCount(Some(m))).rev() {
+            let n = GetMenuItemCount(Some(m));
+            if is_line(m, k) && (k == 0 || k + 1 == n || is_line(m, k + 1)) {
+                let _ = DeleteMenu(m, k as u32, MF_BYPOSITION);
+            }
+        }
+    }
+    dots
+}
+/// Our lines, and among them those of the shell for these files.
+pub fn menu(owner: isize, at: (i32, i32), lines: &[Line], about: &About) -> Picked {
+    unsafe {
+        let Ok(m) = CreatePopupMenu() else { return Picked::Nothing };
+        let shell = of_shell(about);
+        let dots = fill(m, lines, shell.as_ref(), GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForWindow(hwnd(owner)).max(96)));
+        let place = match about {
+            About::Files(v) => v.first().map(|p| parent(p)).unwrap_or_default(),
+            About::Ground(p) => p.clone(),
+            About::Nothing => String::new(),
+        };
         OPEN.set(shell.clone());
         let _ = SetForegroundWindow(hwnd(owner));
         let id = TrackPopupMenuEx(m, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, at.0, at.1, hwnd(owner), None).0 as u32;
         OPEN.set(None);
+        OWN.with_borrow_mut(|v| v.clear());
         let out = match (id, &shell) {
             (0, _) => Picked::Nothing,
             (i, _) if i < SHELL => Picked::Ours(i as usize - 1),
             (i, Some(c)) => {
                 let n = (i - SHELL) as usize;
-                let mut b = [0u16; 128];
-                let _ = c.GetCommandString(n, GCS_VERBW, None, PSTR(b.as_mut_ptr() as _), b.len() as u32);
-                let verb = text(&b).to_lowercase();
+                let verb = verb(c, n);
                 if ["rename", "delete", "cut", "copy", "paste", "open"].contains(&verb.as_str()) {
                     Picked::Verb(verb)
                 } else {
-                    let dir = HSTRING::from(parent(&paths[0]));
-                    let narrow: Vec<u8> = parent(&paths[0]).bytes().chain([0]).collect();
+                    let dir = HSTRING::from(&place);
+                    let narrow: Vec<u8> = place.bytes().chain([0]).collect();
                     let call = CMINVOKECOMMANDINFOEX {
                         cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32,
                         fMask: SEE_MASK_UNICODE | CMIC_MASK_PTINVOKE,
@@ -801,6 +960,19 @@ pub fn properties(owner: isize, paths: &[String]) {
         } else if let Ok(d) = data(paths) {
             let _ = SHMultiFileProperties(&d, 0);
         }
+    }
+}
+/// Ask for a folder.
+pub fn ask_folder(owner: isize, title: &str, from: &str) -> Option<String> {
+    unsafe {
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
+        d.SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
+        let _ = d.SetTitle(&HSTRING::from(title));
+        if let Ok(i) = item(from) {
+            let _ = d.SetFolder(&i);
+        }
+        d.Show(Some(hwnd(owner))).ok()?;
+        d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok().map(take)
     }
 }
 /// Open with the program made for it, in the folder it is in.
@@ -987,6 +1159,59 @@ mod tests {
         let mut v: Vec<_> = list(d).unwrap().into_iter().map(|e| e.name).collect();
         v.sort();
         v
+    }
+    /// All names in a menu, with the inner ones after a `>`.
+    fn read_menu(m: HMENU) -> Vec<String> {
+        unsafe {
+            let mut v = vec![];
+            for k in 0..GetMenuItemCount(Some(m)) {
+                let mut b = [0u16; 200];
+                GetMenuStringW(m, k as u32, Some(&mut b), MF_BYPOSITION);
+                v.push(if is_line(m, k) { "-".into() } else { text(&b) });
+                let sub = GetSubMenu(m, k);
+                if !sub.is_invalid() {
+                    v.extend(read_menu(sub).into_iter().map(|s| format!(">{s}")));
+                }
+            }
+            v
+        }
+    }
+    #[test]
+    fn menus_lie_in_each_other() {
+        let deep = |n: &str, deep| Line { deep, ..Line::new(n) };
+        let lines = [deep("", 0), deep("a", 0), deep("b", 0), deep("c", 1), deep("d", 1), deep("e", 2), deep("", 0), Line::shell(), deep("", 0), deep("f", 0), deep("", 0)];
+        unsafe {
+            let m = CreatePopupMenu().unwrap();
+            assert!(fill(m, &lines, None, 16).is_empty());
+            assert_eq!(read_menu(m), ["a", "b", ">c", ">d", ">>e", "-", "f"]);
+            // Its number is its place in the list.
+            assert_eq!(GetMenuItemID(GetSubMenu(m, 1), 0), 4);
+            let _ = DestroyMenu(m);
+        }
+    }
+    #[test]
+    fn the_shell_adds_only_what_we_do_not_have() {
+        ole();
+        let d = place("menu");
+        let f = join(&d, "x.txt");
+        std::fs::write(&f, "x").unwrap();
+        for a in [About::Files(vec![f]), About::Ground(d.clone())] {
+            unsafe {
+                let c = of_shell(&a).unwrap();
+                let m = CreatePopupMenu().unwrap();
+                fill(m, &[Line::new("first"), Line::shell(), Line::new("last")], Some(&c), 16);
+                let n = GetMenuItemCount(Some(m));
+                let v = read_menu(m);
+                println!("{a:?}: {v:#?}");
+                assert!(n > 3 && v[0] == "first" && v.last().unwrap() == "last");
+                for k in 0..n {
+                    let id = GetMenuItemID(m, k);
+                    assert!(!(SHELL..0x8000).contains(&id) || is_line(m, k) || !OURS.contains(&verb(&c, (id - SHELL) as usize).as_str()));
+                }
+                let _ = DestroyMenu(m);
+            }
+        }
+        std::fs::remove_dir_all(d).unwrap();
     }
     fn ole() {
         unsafe { OleInitialize(None).unwrap() };

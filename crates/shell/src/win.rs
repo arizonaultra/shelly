@@ -244,7 +244,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             // ABN_FULLSCREENAPP and friends: look at the windows again.
             STRIP => push(Ev::Shell(4, 0)),
             _ if m == shell && shell != 0 => push(Ev::Shell(w.0 as u32, l.0)),
-            _ if m == explorer && explorer != 0 => push(Ev::Explorer),
+            _ if m == explorer && explorer != 0 && w.0 != smooth_platform::tray::OURS => push(Ev::Explorer),
             _ if m == call && call != 0 && (3..=6).contains(&w.0) => {
                 let what = [Filed::Copied, Filed::Moved, Filed::Packed, Filed::Unpacked][w.0 - 3];
                 if let Some((n, path)) = smooth_platform::util::take_atom(l.0 as u16).as_deref().and_then(|s| s.split_once('|')) {
@@ -338,6 +338,10 @@ pub fn visible(h: isize, on: bool) {
     }
 }
 pub fn raise(h: isize) {
+    // Nothing but the clock is to be seen then.
+    if crate::rest::open() {
+        return;
+    }
     unsafe {
         let _ = SetWindowPos(hwnd(h), Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     }

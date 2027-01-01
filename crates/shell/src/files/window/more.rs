@@ -3,6 +3,234 @@
 use super::*;
 use smooth_platform::bulk::{Answer, Plan};
 
+/// The map of what takes up the space.
+impl App {
+    pub(super) fn chart(&mut self, dir: String) {
+        let room = is_root(&dir).then(|| disk::drive(&dir)).filter(|d| d.total > 0).map(|d| (d.free, d.total));
+        let token = self.works.map(dir.clone());
+        self.dialog(Some(Dialog::Map(Box::new(map::Chart { token, path: dir, room, ..Default::default() }))));
+    }
+    /// Counts again and comes back to the same folder.
+    fn recount(&mut self) {
+        let Some(Dialog::Map(c)) = &mut self.m.dialog else { return };
+        c.token = self.works.map(c.path.clone());
+        if let Some(r) = &mut c.room {
+            let d = disk::drive(&c.path);
+            *r = (d.free, d.total);
+        }
+        c.read = (0, 0);
+        c.all = None;
+        (c.way, c.pick, c.lit) = (vec![], None, None);
+        c.open.clear();
+        self.charted();
+    }
+    pub(super) fn mapped(&mut self, n: u64, all: smooth_core::treemap::Scan) {
+        if let Some(Dialog::Map(c)) = &mut self.m.dialog {
+            if c.token == n {
+                c.all = Some(all);
+                c.turn += 1;
+                self.charted();
+            }
+        }
+    }
+    /// Paints the boxes anew when something about them changed.
+    pub(super) fn shoot_map(&mut self) {
+        let Some(Dialog::Map(c)) = &self.m.dialog else { return };
+        let b = map::areas(map::inner(self.m.w, self.m.h)).boxes;
+        let of = (c.turn, b.w, b.h, self.scale);
+        if c.all.is_none() || c.shot.as_ref().is_some_and(|s| s.of == of) {
+            return;
+        }
+        let (w, h) = ((b.w * self.scale).round().max(1.0) as u32, (b.h * self.scale).round().max(1.0) as u32);
+        let mut spots = vec![];
+        let draw = |p: &mut smooth_compose::Painter| {
+            let mut i = view::Ink { p, m: &self.m, spots: vec![], z: 1.0 };
+            map::only_boxes(&mut i, b.w, b.h, c);
+            spots = i.spots;
+        };
+        let shot = self.gfx.offscreen(w, h, self.scale, draw).ok().map(|px| map::Shot { of, all: Bitmap::new(w, h, px), spots });
+        if let Some(Dialog::Map(c)) = &mut self.m.dialog {
+            c.shot = shot;
+        }
+    }
+    fn charted(&mut self) {
+        let r = map::inner(self.m.w, self.m.h);
+        if let Some(Dialog::Map(c)) = &mut self.m.dialog {
+            c.clamp(r);
+        }
+        self.touch(Part::Over);
+    }
+    pub(super) fn map_enter(&mut self, w: map::Way) {
+        let Some(Dialog::Map(c)) = &mut self.m.dialog else { return };
+        match c.node(&w) {
+            Some(n) if n.folder => {
+                c.enter(w);
+                self.m.hover = None;
+                self.charted();
+            }
+            Some(n) if !n.name.is_empty() => {
+                let p = c.path_of(&w);
+                self.reveal(p);
+            }
+            _ => {}
+        }
+    }
+    /// Shown in its folder; the map closes.
+    pub(super) fn reveal(&mut self, p: String) {
+        self.dialog(None);
+        self.works.resolve(self.m.active, p);
+    }
+    pub(super) fn map_hit(&mut self, h: Hit, double: bool) {
+        let r = map::inner(self.m.w, self.m.h);
+        let Some(Dialog::Map(c)) = &mut self.m.dialog else { return };
+        match h {
+            Hit::Box(w) | Hit::Leaf(w) if double => return self.map_enter(w),
+            Hit::Box(w) | Hit::Leaf(w) => {
+                c.choose(w);
+                c.follow(r);
+            }
+            Hit::Twig(w) => {
+                if !c.open.remove(&w) {
+                    c.open.insert(w);
+                }
+            }
+            Hit::Stuff(s) => {
+                c.lit = (c.lit.as_ref() != Some(&s)).then_some(s);
+                c.turn += 1;
+            }
+            Hit::Free => {
+                c.free ^= true;
+                c.turn += 1;
+            }
+            Hit::Step(n) => {
+                let w = c.way[..n.min(c.way.len())].to_vec();
+                return self.map_enter(w);
+            }
+            Hit::Rescan => return self.recount(),
+            _ => {}
+        }
+        self.charted();
+    }
+    /// `true` when the key was for the map.
+    pub(super) fn map_key(&mut self, k: VIRTUAL_KEY, mods: u8) -> bool {
+        let r = map::inner(self.m.w, self.m.h);
+        let Some(Dialog::Map(c)) = &mut self.m.dialog else { return false };
+        let pick = c.pick.clone();
+        let page = (map::areas(r).list.h / 24.0) as isize - 1;
+        match k {
+            VK_UP => c.walk(-1),
+            VK_DOWN => c.walk(1),
+            VK_PRIOR => c.walk(-page),
+            VK_NEXT => c.walk(page),
+            VK_HOME => c.walk(isize::MIN / 2),
+            VK_END => c.walk(isize::MAX / 2),
+            VK_RIGHT => {
+                if let Some(w) = pick.filter(|w| c.node(w).is_some_and(|n| !n.kids.is_empty())) {
+                    if !c.open.insert(w) {
+                        c.walk(1);
+                    }
+                }
+            }
+            VK_LEFT => {
+                if let Some(mut w) = pick {
+                    if !c.open.remove(&w) && w.len() > c.way.len() + 1 {
+                        w.pop();
+                        c.pick = Some(w);
+                    }
+                }
+            }
+            VK_RETURN if pick.is_some() => {
+                self.map_enter(pick.unwrap());
+                return true;
+            }
+            VK_BACK => {
+                let n = c.way.len().saturating_sub(1);
+                self.map_hit(Hit::Step(n), false);
+                return true;
+            }
+            VK_F5 => {
+                self.recount();
+                return true;
+            }
+            VK_DELETE => {
+                if let Some(p) = pick.filter(|w| c.node(w).is_some_and(|n| !n.name.is_empty())).map(|w| c.path_of(&w)) {
+                    self.op(Op::Delete(vec![p], mods & S != 0));
+                }
+                return true;
+            }
+            VK_Z if mods == C => {
+                self.run(Cmd::Undo);
+                return true;
+            }
+            _ => return false,
+        }
+        c.follow(r);
+        self.touch(Part::Over);
+        true
+    }
+    pub(super) fn map_wheel(&mut self, x: f32, y: f32, by: i32) {
+        let a = map::areas(map::inner(self.m.w, self.m.h));
+        let Some(Dialog::Map(c)) = &mut self.m.dialog else { return };
+        if x > a.list.right() {
+            return;
+        }
+        let s = if y < a.types.y { &mut c.list } else { &mut c.types };
+        s.to -= by as f32 / 120.0 * 72.0;
+        if !self.moving() {
+            self.stepped = Instant::now();
+        }
+        self.charted();
+    }
+    pub(super) fn map_menu(&mut self, x: f32, y: f32) {
+        let Some(Hit::Box(w) | Hit::Leaf(w) | Hit::Twig(w)) = self.hit(x, y) else { return };
+        self.map_hit(Hit::Leaf(w.clone()), false);
+        let Some(Dialog::Map(c)) = &self.m.dialog else { return };
+        let Some(n) = c.node(&w).filter(|n| !n.name.is_empty()) else { return };
+        let p = c.path_of(&w);
+        let line = |s: &str, a: Act| (Line::new(s), a);
+        let gap = || (Line::new(""), Act::None);
+        let mut v = vec![];
+        if n.folder {
+            v.push((Line { main: true, ..Line::new(t("Go into it", "Перейти внутрь")) }, Act::Enter(w)));
+        } else {
+            v.push((Line { main: true, ..Line::new(t("Show in the list", "Показать в списке")) }, Act::Reveal(p.clone())));
+            v.push(line(t("Open", "Открыть"), Act::Run(p.clone())));
+        }
+        if n.folder {
+            v.push(line(t("Show in the list", "Показать в списке"), Act::Reveal(p.clone())));
+            v.push(line(t("Open in a new window", "Открыть в новом окне"), Act::Window(p.clone())));
+        }
+        v.push(line(t("Copy the path", "Копировать путь"), Act::CopyPath(p.clone())));
+        v.push(gap());
+        v.push(line(t("Delete to the bin\tDel", "Удалить в корзину\tDel"), Act::Bin(p.clone(), false)));
+        v.push(line(t("Delete for good\tShift+Del", "Удалить навсегда\tShift+Del"), Act::Bin(p.clone(), true)));
+        v.push(gap());
+        v.push(line(t("Properties", "Свойства"), Act::Properties(p)));
+        self.menu(v, About::Nothing);
+    }
+    /// Files went away or came back while the map is open.
+    pub(super) fn map_done(&mut self, op: &Op) {
+        let Some(Dialog::Map(c)) = &mut self.m.dialog else { return };
+        match op {
+            Op::Delete(v, _) => {
+                let gone: Vec<&String> = v.iter().filter(|p| std::fs::symlink_metadata(p).is_err()).collect();
+                if gone.is_empty() {
+                    return;
+                }
+                gone.into_iter().for_each(|p| c.gone(p));
+                if let Some(r) = &mut c.room {
+                    r.0 = disk::drive(&c.path).free;
+                    c.turn += 1;
+                }
+                self.m.hover = None;
+                self.charted();
+            }
+            Op::Undo(_) => self.recount(),
+            _ => {}
+        }
+    }
+}
+
 fn labels() -> std::path::PathBuf {
     util::data_dir().join("labels.json")
 }
@@ -22,6 +250,43 @@ fn notes() -> std::path::PathBuf {
 }
 pub fn read_notes() -> Notes {
     smooth_core::store::load(&notes())
+}
+
+type Lines = Vec<(Line, Act)>;
+fn line(c: Cmd) -> (Line, Act) {
+    (Line::new(c.line()), Act::Do(c))
+}
+fn gap() -> (Line, Act) {
+    (Line::new(""), Act::None)
+}
+fn grey(mut l: (Line, Act), grey: bool) -> (Line, Act) {
+    l.0.grey |= grey;
+    l
+}
+/// A line that opens a menu with these; nothing without any.
+fn sub(name: &str, mut lines: Lines) -> Lines {
+    if lines.is_empty() {
+        return lines;
+    }
+    lines.iter_mut().for_each(|l| l.0.deep += 1);
+    lines.insert(0, (Line::new(name.trim_end_matches('…')), Act::None));
+    lines
+}
+/// The address of a file for programs that want one.
+fn file_link(p: &str) -> String {
+    let s: String = p
+        .bytes()
+        .map(|b| match b {
+            b'\\' => "/".into(),
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b':' | b'-' | b'_' | b'.' | b'~' | b'/' => (b as char).to_string(),
+            b => format!("%{b:02X}"),
+        })
+        .collect();
+    if p.starts_with("\\\\") {
+        format!("file:{s}")
+    } else {
+        format!("file:///{s}")
+    }
 }
 
 impl App {
@@ -282,9 +547,15 @@ impl App {
         self.keep_faces(f);
     }
     pub(super) fn paint_menu(&mut self) {
+        let l = self.paint_lines();
+        if !l.is_empty() {
+            self.menu(l, About::Nothing);
+        }
+    }
+    fn paint_lines(&self) -> Lines {
         let v = self.folders();
         if v.is_empty() {
-            return;
+            return vec![];
         }
         let all = |f: &dyn Fn(Face) -> bool| v.iter().all(|p| f(self.m.faces.of(p)));
         const NAMES: [(&str, &str); 10] = [
@@ -309,26 +580,329 @@ impl App {
             .collect();
         l.push((Line::new(""), Act::None));
         l.extend((1..=SIGNS).chain([0]).map(|n| (Line { on: all(&|f| f.sign == n), ..Line::new(sign_name(n)) }, Act::Paint(None, Some(n)))));
-        self.menu(l, vec![]);
+        l
     }
     /// All labels, for what is chosen.
     pub(super) fn mark_menu(&mut self) {
+        let l = self.mark_lines();
+        self.menu(l, About::Nothing);
+    }
+    fn mark_lines(&self) -> Lines {
         let v = self.paths();
         let lines = (1..=LABELS).chain([0]).map(|id| {
             let c = Cmd::Label(id);
             let dot = (id > 0).then(|| u32::from_str_radix(panels::label_color(id).hex().trim_start_matches('#'), 16).unwrap_or(0));
             (Line { on: v.iter().all(|p| self.m.labels.of(p) == id), dot, ..Line::new(c.line()) }, Act::Do(c))
         });
-        let lines = lines.collect();
-        self.menu(lines, vec![]);
+        lines.collect()
     }
     /// How files are put in groups.
     pub(super) fn group_menu(&mut self) {
+        let l = self.group_lines();
+        self.menu(l, About::Nothing);
+    }
+    fn group_lines(&self) -> Lines {
         let now = self.m.tab().group;
         let mut v: Vec<_> = [Group::None, Group::Date, Group::Kind, Group::Label].map(|g| (Line { on: now == g, ..Line::new(Cmd::Group(g).name()) }, Act::Do(Cmd::Group(g)))).into();
         v.push((Line::new(""), Act::None));
         v.push((Line::new(Cmd::Usual.name()), Act::Do(Cmd::Usual)));
-        self.menu(v, vec![]);
+        v
+    }
+
+    // ---- The menus of files, folders and the ground ----
+
+    /// For what is chosen.
+    pub(super) fn row_menu(&mut self) {
+        let v = self.m.chosen();
+        let Some(first) = v.first().cloned() else { return };
+        let one = v.len() == 1;
+        let (folder, file) = (v.iter().any(|e| e.folder), v.iter().any(|e| !e.folder));
+        let root = v.iter().any(|e| is_root(&e.path));
+        let inside = v.iter().any(|e| packed(&e.path));
+        let away = !self.m.tab().path.eq_ignore_ascii_case(&parent(&first.path));
+        let mut l: Lines = vec![];
+        if away && !root {
+            l.extend([line(Cmd::Locate), line(Cmd::LocateTab), gap()]);
+        }
+        let mut open = line(Cmd::Open);
+        open.0.main = true;
+        l.push(open);
+        if folder {
+            l.extend([line(Cmd::OpenTab), line(Cmd::OpenOther)]);
+            if one {
+                l.push((Line::new(t("Open in a new window", "Открыть в новом окне")), Act::Window(first.path.clone())));
+            }
+        }
+        if one && is_media(&first.name) && !folder {
+            l.push(line(Cmd::Play));
+        }
+        l.extend([line(Cmd::Look), gap()]);
+        l.extend([grey(line(Cmd::Cut), root || inside), line(Cmd::Copy)]);
+        if one && folder {
+            l.push((Line::new(t("Paste into this folder", "Вставить в эту папку")), Act::PasteTo(first.path.clone())));
+        }
+        l.extend(self.send_lines(false));
+        if !inside && !root {
+            l.extend(self.send_lines(true));
+            l.push(line(Cmd::Duplicate));
+        }
+        l.push(gap());
+        if !root {
+            l.push(grey(line(Cmd::Rename), inside));
+            l.push(grey(line(Cmd::RenameMany), inside));
+            l.push(grey(line(Cmd::Wrap), inside));
+            l.push(grey(line(Cmd::Delete), inside));
+            l.push(gap());
+        }
+        l.extend(sub(Cmd::Mark.name(), self.mark_lines()));
+        l.extend(sub(Cmd::Paint.name(), self.paint_lines()));
+        l.extend([line(Cmd::Note), line(Cmd::Shelve), gap()]);
+        let word = |en, ru, w| (Line::new(t(en, ru)), Act::Words(w));
+        l.extend(sub(
+            t("Copy as text", "Скопировать текстом"),
+            vec![
+                line(Cmd::Paths),
+                word("Path in quotes", "Путь в кавычках", Words::Quoted),
+                word("Path of the folder", "Путь к папке", Words::Folder),
+                gap(),
+                line(Cmd::Names),
+                word("Names without the ending", "Имена без расширения", Words::Stems),
+                gap(),
+                word("As a link (file://)", "Ссылкой (file://)", Words::Link),
+                word("As a table: name, size, date", "Таблицей: имя, размер, дата", Words::Table),
+            ],
+        ));
+        let alike = |en, ru, a| (Line::new(t(en, ru)), Act::Alike(a));
+        l.extend(sub(
+            t("Select", "Выделить"),
+            vec![
+                alike("All of this type", "Все такого же типа", Alike::Type),
+                alike("All with this label", "Все с такой же меткой", Alike::Label),
+                alike("All of the same day", "Все за тот же день", Alike::Day),
+                gap(),
+                line(Cmd::All),
+                line(Cmd::Invert),
+                line(Cmd::Pattern),
+            ],
+        ));
+        let mut pack = vec![grey(line(Cmd::Zip), inside || root)];
+        if v.iter().any(|e| is_zip(&e.path) && !packed(&e.path)) {
+            pack.push(line(Cmd::Unpack));
+        }
+        if file && v.iter().any(|e| !e.folder && is_picture(&e.name)) {
+            pack.push(line(Cmd::Convert));
+        }
+        l.extend(pack);
+        if folder {
+            let mut w = vec![line(Cmd::Sizes), line(Cmd::Favourite)];
+            if one {
+                if !root {
+                    w.push(self.pin_line(&first.path));
+                }
+                w.push((Line::new(t("Make a template of its folders", "Сделать шаблоном проекта")), Act::Template(first.path.clone())));
+                w.push((Line::new(Cmd::Terminal.name()), Act::Terminal(first.path.clone())));
+            }
+            l.extend(sub(t("Folder", "Папка"), w));
+        }
+        l.extend([gap(), (Line::shell(), Act::None), gap()]);
+        if !root && !inside {
+            l.push(line(Cmd::Held));
+        }
+        l.push(line(Cmd::Properties));
+        // The shell builds one menu for one folder.
+        let mut paths: Vec<String> = v.iter().map(|e| e.path.clone()).collect();
+        let d = parent(&first.path);
+        paths.retain(|p| parent(p) == d);
+        self.menu(l, About::Files(paths));
+    }
+    fn pin_line(&self, p: &str) -> (Line, Act) {
+        (Line::new(if self.m.pinned(p) { t("Unpin from the tree", "Открепить в дереве") } else { t("Pin in the tree", "Закрепить в дереве") }), Act::Pin(p.into()))
+    }
+    /// Where the chosen ones can be sent: the other list, folders that are at hand, any other.
+    fn send_lines(&self, cut: bool) -> Lines {
+        let mut l = vec![];
+        if self.m.saved.dual {
+            l.extend([line(if cut { Cmd::MoveTo } else { Cmd::CopyTo }), gap()]);
+        }
+        let here = &self.m.tab().path;
+        let mut seen: Vec<String> = vec![here.clone()];
+        let mut some = |v: Vec<&String>, most: usize| {
+            let mut n = 0;
+            for p in v {
+                if n < most && !p.is_empty() && !packed(p) && !seen.iter().any(|x| x.eq_ignore_ascii_case(p)) {
+                    seen.push(p.clone());
+                    n += 1;
+                    l.push((Line::new(p.replace('&', "&&")), Act::Send(Some(p.clone()), cut)));
+                }
+            }
+            if n > 0 {
+                l.push(gap());
+            }
+        };
+        some(self.m.favs().iter().filter(|f| f.set.is_none()).map(|f| &f.path).collect(), 10);
+        some(self.m.saved.recent.iter().collect(), 6);
+        l.push((Line::new(t("Another folder…", "Выбрать папку…")), Act::Send(None, cut)));
+        sub(if cut { t("Move to", "Переместить в") } else { t("Copy to", "Скопировать в") }, l)
+    }
+    /// Where there is no file under the pointer.
+    pub(super) fn ground_menu(&mut self) {
+        let dir = self.m.tab().path.clone();
+        let here = !dir.is_empty() && self.m.tab().found.is_none();
+        let tick = |c: Cmd, on: bool| (Line { on, ..Line::new(c.line()) }, Act::Do(c));
+        let (tab, s) = (self.m.tab(), &self.m.saved);
+        let mut l: Lines = vec![grey(line(Cmd::Paste), !here), grey(line(Cmd::Undo), self.m.undo.is_empty()), grey(line(Cmd::Redo), self.m.redo.is_empty()), gap()];
+        l.extend([grey(line(Cmd::NewFolder), !here), grey(line(Cmd::NewFile), !here), grey(line(Cmd::Project), !here), gap()]);
+        l.extend(sub(
+            t("View", "Вид"),
+            vec![
+                tick(Cmd::Details, !tab.grid),
+                tick(Cmd::Grid, tab.grid),
+                line(Cmd::Bigger),
+                line(Cmd::Smaller),
+                gap(),
+                tick(Cmd::Hidden, s.hidden),
+                tick(Cmd::Flat, tab.found.as_ref().is_some_and(|f| f.kind == Kind::Flat)),
+                tick(Cmd::Versions, s.versions),
+                tick(Cmd::Films, s.films),
+                gap(),
+                tick(Cmd::Tree, s.tree),
+                tick(Cmd::View, s.view),
+                tick(Cmd::Dual, s.dual),
+            ],
+        ));
+        let mut by = vec![(Col::Name, t("By name", "По имени")), (Col::Date, t("By date", "По дате")), (Col::Size, t("By size", "По размеру")), (Col::Kind, t("By type", "По типу"))];
+        if tab.films.1 {
+            by.push((Col::Length, t("By length", "По длительности")));
+        }
+        let mut sorts: Lines = by.into_iter().map(|(c, n)| (Line { on: tab.sort.col == c, ..Line::new(n) }, Act::Sort(c))).collect();
+        sorts.extend([gap(), (Line { on: tab.sort.down, ..Line::new(t("From the last to the first", "В обратном порядке")) }, Act::Turn)]);
+        l.extend(sub(t("Sort", "Сортировка"), sorts));
+        l.extend(sub(t("Groups", "Группировка"), self.group_lines()));
+        l.extend(sub(t("Select", "Выделить"), vec![line(Cmd::All), line(Cmd::Invert), line(Cmd::Pattern), line(Cmd::Labelled)]));
+        l.extend([line(Cmd::Refresh), gap()]);
+        l.extend([grey(line(Cmd::Search), dir.is_empty()), grey(line(Cmd::Sizes), !here), grey(line(Cmd::Map), dir.is_empty() && self.m.disk().is_none()), line(Cmd::Tools), gap()]);
+        if here {
+            l.extend([
+                (Line::new(t("Copy the path of the folder", "Скопировать путь к папке")), Act::CopyPath(dir.clone())),
+                line(Cmd::Favourite),
+                line(Cmd::Terminal),
+                line(Cmd::NewWindow),
+                gap(),
+                (Line::shell(), Act::None),
+                gap(),
+            ]);
+        }
+        l.push(grey(line(Cmd::Properties), dir.is_empty()));
+        let about = if here && !packed(&dir) && smooth_platform::zip::inside(&dir).is_none() { About::Ground(dir) } else { About::Nothing };
+        self.menu(l, about);
+    }
+    /// For a folder that is not in a list: in the tree, or a part of the path.
+    pub(super) fn place_menu(&mut self, p: String, more: Lines) {
+        let say = |s: &'static str, a: Act| (Line::new(s), a);
+        let mut l = vec![
+            (Line { main: true, ..Line::new(Cmd::Open.name()) }, Act::Go(p.clone())),
+            say(Cmd::OpenTab.name(), Act::Tab(p.clone())),
+            say(Cmd::OpenOther.name(), Act::Beside(p.clone())),
+            say(t("Open in a new window", "Открыть в новом окне"), Act::Window(p.clone())),
+        ];
+        if !more.is_empty() {
+            l.push(gap());
+            l.extend(more);
+        }
+        if p.is_empty() {
+            return self.menu(l, About::Nothing);
+        }
+        l.extend([gap(), say(t("Paste into this folder", "Вставить в эту папку"), Act::PasteTo(p.clone())), say(t("Copy the path", "Скопировать путь"), Act::CopyPath(p.clone())), gap()]);
+        l.push(say(Cmd::Favourite.name(), Act::Favour(p.clone())));
+        if !is_root(&p) {
+            l.push(self.pin_line(&p));
+        }
+        l.push(say(t("Make a template of its folders", "Сделать шаблоном проекта"), Act::Template(p.clone())));
+        l.push(say(Cmd::Terminal.name(), Act::Terminal(p.clone())));
+        l.extend([gap(), (Line::shell(), Act::None), gap(), say(Cmd::Properties.name(), Act::Properties(p.clone()))]);
+        self.menu(l, About::Files(vec![p]));
+    }
+    /// To where a found file is.
+    pub(super) fn locate(&mut self, tab: bool) {
+        let v = self.paths();
+        let Some(d) = v.first().map(|p| parent(p)) else { return };
+        let n = self.m.active;
+        if tab {
+            self.new_tab(n, &d);
+        } else {
+            self.go(n, &d, true);
+        }
+        self.m.tab_mut().filter.clear();
+        self.m.tab_mut().want = v.into_iter().filter(|p| parent(p) == d).collect();
+        self.m.rebuild_all();
+        self.all();
+    }
+    /// A new folder with the chosen files in it. Its name is asked for as soon as it is there.
+    pub(super) fn wrap(&mut self) {
+        let v = self.paths();
+        let Some(first) = v.first().cloned() else { return };
+        let d = parent(&first);
+        if v.iter().any(|p| parent(p) != d) {
+            return self.say(t("Choose files from one folder", "Выбери файлы из одной папки"));
+        }
+        if v.iter().any(|p| packed(p)) {
+            return self.only_reading();
+        }
+        let stem = if v.len() == 1 { files::split(name_of(&first)).0.trim() } else { t("New folder", "Новая папка") };
+        let to = join(&d, &disk::free_name(&d, stem, ""));
+        if let Err(e) = std::fs::create_dir(&to) {
+            return self.say(e.to_string());
+        }
+        self.m.tab_mut().want = vec![to.clone()];
+        self.put(v, &to, true);
+        self.list(&d);
+    }
+    pub(super) fn terminal(&mut self, dir: &str) {
+        if !util::run("wt.exe", &format!("-d \"{}\"", dir.trim_end_matches('\\')), false) {
+            self.say(t("Windows Terminal was not found", "Windows Terminal не найден"));
+        }
+    }
+    pub(super) fn alike(&mut self, a: Alike) {
+        let v = self.m.chosen();
+        let key = |e: &Entry| match a {
+            Alike::Type => {
+                if e.folder {
+                    "\\".into()
+                } else {
+                    extension(&e.name).to_lowercase()
+                }
+            }
+            Alike::Label => self.m.labels.of(&e.path).to_string(),
+            Alike::Day => e.modified.div_euclid(86_400).to_string(),
+        };
+        let keys: HashSet<String> = v.iter().map(|e| key(e)).collect();
+        let v: Vec<String> = self.m.tab().rows.iter().filter(|r| keys.contains(&key(&r.e))).map(|r| r.e.path.clone()).collect();
+        self.say(format!("{}: {}", t("Selected", "Выделено"), v.len()));
+        self.choose(v, true);
+    }
+    pub(super) fn write_down(&mut self, w: Words) {
+        let v = self.m.chosen();
+        let mut lines: Vec<String> = v
+            .iter()
+            .map(|e| match w {
+                Words::Quoted => format!("\"{}\"", e.path),
+                Words::Stems => {
+                    if e.folder {
+                        e.name.clone()
+                    } else {
+                        files::split(&e.name).0.into()
+                    }
+                }
+                Words::Folder => parent(&e.path),
+                Words::Link => file_link(&e.path),
+                Words::Table => format!("{}\t{}\t{}\t{}", e.name, if e.folder { String::new() } else { size_text(e.size, self.m.ru) }, date_text(e.modified), parent(&e.path)),
+            })
+            .collect();
+        lines.dedup();
+        use smooth_platform::clipboard::{write, Clip};
+        if !lines.is_empty() && write(self.win, &Clip::Text(lines.join("\r\n"))) {
+            self.say(format!("{}: {}", t("Copied as text", "Скопировано текстом"), lines.len()));
+        }
     }
     /// The list looks another way now, and this folder keeps it.
     pub(super) fn reshaped(&mut self) {
@@ -369,7 +943,7 @@ impl App {
         for id in 1..=LABELS {
             v.push((Line { on: now == id, ..Line::new(format!("{}: {}", t("Only", "Только"), label_name(id))) }, Act::Labelled(id)));
         }
-        self.menu(v, vec![]);
+        self.menu(v, About::Nothing);
     }
 
     // ---- Two folders, big files, double files ----
@@ -675,6 +1249,9 @@ impl App {
         let film = self.m.shown().is_some_and(|e| is_media(&e.name));
         match k {
             VK_SPACE if film => self.film(),
+            VK_M if film => self.film_key(FilmKey::Mute),
+            VK_OEM_COMMA if film => self.film_key(FilmKey::Back),
+            VK_OEM_PERIOD if film => self.film_key(FilmKey::On),
             VK_F => {
                 self.m.saved.look_full ^= true;
                 self.save();
@@ -731,5 +1308,21 @@ impl App {
         }
         self.m.scrub = Some(s);
         self.touch(n);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn links_to_files() {
+        assert_eq!(file_link(r"C:\my files\a#1.txt"), "file:///C:/my%20files/a%231.txt");
+        assert_eq!(file_link(r"\\nas\x\я.mov"), "file://nas/x/%D1%8F.mov");
+    }
+    #[test]
+    fn a_menu_in_a_menu() {
+        let v = sub("a", sub("b", vec![gap()]));
+        assert_eq!(v.iter().map(|l| l.0.deep).collect::<Vec<_>>(), [0, 1, 2]);
+        assert!(sub("a", vec![]).is_empty());
     }
 }

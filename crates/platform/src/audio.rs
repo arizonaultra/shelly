@@ -195,6 +195,9 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
         // Taken from the queue, but not yet its turn.
         let mut kept = None;
         loop {
+            if crate::util::trial() && !matches!(next, Cmd::Watch(_)) {
+                next = Cmd::Refresh;
+            }
             let current = e.GetDefaultAudioEndpoint(eRender, eMultimedia).ok();
             let id = current.as_ref().and_then(|d| d.GetId().ok()).map(take).unwrap_or_default();
             if open.as_ref().map_or("", |o| o.2.as_str()) != id {

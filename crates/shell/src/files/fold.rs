@@ -74,6 +74,10 @@ impl Folds {
     pub fn moving(&self) -> bool {
         !self.turns.is_empty() || self.slides.values().any(|f| f.by.is_some())
     }
+    /// Something was opened or closed, though its folder may not have been read yet.
+    pub fn busy(&self) -> bool {
+        !self.slides.is_empty()
+    }
     pub fn step(&mut self, dt: f32) {
         self.turns.retain(|_, l| {
             *l -= dt / TURN;

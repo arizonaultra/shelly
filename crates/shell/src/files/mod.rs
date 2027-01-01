@@ -3,7 +3,10 @@
 //! `view` paints it, `work` waits for slow things, `window` talks to Windows.
 mod card;
 mod ease;
+mod flow;
 mod fold;
+mod kit;
+mod map;
 mod panels;
 mod second;
 mod tabs;
@@ -46,6 +49,15 @@ pub fn t(en: &'static str, ru: &'static str) -> &'static str {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Cmd {
     Open,
+    /// To the folder a found file is in, here or in a new tab.
+    Locate,
+    LocateTab,
+    /// A second one beside it.
+    Duplicate,
+    /// A new folder around what is chosen.
+    Wrap,
+    /// The film or sound in the preview.
+    Play,
     OpenTab,
     OpenOther,
     NewWindow,
@@ -114,6 +126,11 @@ pub enum Cmd {
     Biggest,
     /// Boxes as big as what is in the folders.
     Map,
+    /// The tools for the whole computer: finding a file on any disk, and the others.
+    Everywhere,
+    Kit,
+    /// Which programs have what is chosen open.
+    Held,
     /// Put aside what is chosen.
     Shelve,
     Versions,
@@ -255,6 +272,9 @@ const KEYS: &[(u8, VIRTUAL_KEY, Cmd)] = &[
     (S, VK_F9, Cmd::Sync),
     (C, VK_B, Cmd::Flat),
     (C | S, VK_F, Cmd::Search),
+    (C | S, VK_E, Cmd::Everywhere),
+    (C | S, VK_I, Cmd::Kit),
+    (C | S, VK_H, Cmd::Held),
     (C, VK_G, Cmd::Grouping),
     (C | S, VK_1, Cmd::Label(1)),
     (C | S, VK_2, Cmd::Label(2)),
@@ -275,6 +295,11 @@ impl Cmd {
     fn name(self) -> &'static str {
         match self {
             Cmd::Open => t("Open", "Открыть"),
+            Cmd::Locate => t("Open file location", "Открыть расположение файла"),
+            Cmd::LocateTab => t("File location in a new tab", "Расположение файла в новой вкладке"),
+            Cmd::Duplicate => t("Make a copy beside it", "Сделать копию рядом"),
+            Cmd::Wrap => t("Put into a new folder", "Собрать в новую папку"),
+            Cmd::Play => t("Play in the preview", "Воспроизвести в просмотре"),
             Cmd::OpenTab => t("Open in a new tab", "Открыть в новой вкладке"),
             Cmd::OpenOther => t("Open in the other list", "Открыть в соседнем списке"),
             Cmd::NewWindow => t("New window", "Новое окно"),
@@ -310,6 +335,9 @@ impl Cmd {
             Cmd::Names => t("Copy the names", "Скопировать имена"),
             Cmd::Paths => t("Copy the paths", "Скопировать пути"),
             Cmd::Sizes => t("Count folder sizes", "Посчитать размеры папок"),
+            Cmd::Everywhere => t("Find on all disks", "Найти на всех дисках"),
+            Cmd::Kit => t("Tools: cleaning, startup, programs, disks", "Инструменты: уборка, автозагрузка, программы, диски"),
+            Cmd::Held => t("Who uses it", "Кто держит файл"),
             Cmd::Zip => t("Pack into a ZIP", "Упаковать в ZIP"),
             Cmd::Properties => t("Properties", "Свойства"),
             Cmd::Favourite => t("Add to favourites", "Добавить в избранное"),
@@ -337,7 +365,7 @@ impl Cmd {
             Cmd::Unpack => t("Unpack here", "Распаковать здесь"),
             Cmd::Twins => t("Find double files here", "Найти дубликаты здесь"),
             Cmd::Biggest => t("Biggest files here", "Самые большие файлы здесь"),
-            Cmd::Map => t("Map of the space taken", "Карта диска: что занимает место"),
+            Cmd::Map => t("Map: what takes up the space in this folder", "Карта: что занимает место в этой папке"),
             Cmd::Shelve => t("Put on the shelf", "Положить на полку"),
             Cmd::Versions => t("Colour versions (v1, v2…)", "Подсвечивать версии (v1, v2…)"),
             Cmd::Films => t("Columns for films", "Колонки для видео"),
@@ -415,6 +443,7 @@ pub enum Field {
     Note,
     SetName,
     Words,
+    Kit,
 }
 
 /// What the pointer can be over.
@@ -455,6 +484,8 @@ pub enum Hit {
     View,
     Play,
     Seek,
+    Loud,
+    Film(FilmKey),
     Outside,
     Sheet,
     Case(Case),
@@ -472,8 +503,15 @@ pub enum Hit {
     Leave,
     Answer(Option<usize>, Answer),
     Place(usize),
-    /// A box of the map, and one inside of it.
-    Box(usize, Option<usize>),
+    /// A box of the map, a line of its list and the arrow there, a type of files.
+    Box(map::Way),
+    Leaf(map::Way),
+    Twig(map::Way),
+    Stuff(String),
+    /// Whether the free space has a box.
+    Free,
+    Rescan,
+    Kit(kit::Key),
     /// So many steps down from where the map began.
     Step(usize),
     Shelf,
@@ -483,6 +521,20 @@ pub enum Hit {
     Labels(usize),
     Set(Choice),
 }
+/// The buttons under a film.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FilmKey {
+    Go,
+    Stop,
+    /// A frame, or five seconds of a sound.
+    Back,
+    On,
+    Again,
+    Mute,
+    Pace,
+}
+/// How fast it can go.
+const PACES: [f32; 5] = [0.5, 1.0, 1.25, 1.5, 2.0];
 /// Something to press in a dialog.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Choice {
@@ -657,6 +709,8 @@ pub struct Tab {
     locked: bool,
     found: Option<Found>,
     rows: Vec<Row>,
+    /// Another number for every list.
+    made: u64,
     /// Paths to select as soon as they are there.
     want: Vec<String>,
 }
@@ -752,14 +806,9 @@ pub enum Dialog {
         bad: bool,
     },
     SetName,
-    /// What takes up the space in `path`; `way` leads to the folder that is shown.
-    Map {
-        token: u64,
-        path: String,
-        read: u64,
-        all: Option<Node>,
-        way: Vec<usize>,
-    },
+    /// What takes up the space.
+    Map(Box<map::Chart>),
+    Kit(Box<kit::Kit>),
     /// What to keep with these files.
     Note {
         paths: Vec<String>,
@@ -847,6 +896,8 @@ pub struct Model {
     info: Option<work::Info>,
     /// Where the film is, how long it is, and whether it goes.
     play: Option<(f32, f32, bool)>,
+    /// How fast it goes.
+    pace: f32,
     busy: usize,
     note: Option<String>,
     /// What takes something back, and what it was.
@@ -869,6 +920,8 @@ pub struct Model {
     sweep: Option<fold::Sweep>,
     /// Of the two lists and of the tree.
     folds: [fold::Folds; 3],
+    /// Rows on their way to another place.
+    flows: [flow::Flow; 2],
     cut: HashSet<String>,
     focused: bool,
     maximized: bool,
@@ -931,6 +984,7 @@ impl Model {
             tip: None,
             info: None,
             play: None,
+            pace: 1.0,
             busy: 0,
             note: None,
             undo: vec![],
@@ -947,6 +1001,7 @@ impl Model {
             band: None,
             sweep: None,
             folds: Default::default(),
+            flows: Default::default(),
             cut: HashSet::new(),
             focused: true,
             maximized: false,
@@ -1181,6 +1236,7 @@ impl Model {
         let was = tab.index(&tab.focus);
         tab.films = (rows.iter().any(|r| is_film(&r.e.name)), rows.iter().any(|r| is_media(&r.e.name)));
         (tab.rows, tab.heads, tab.types, tab.series) = (rows, heads, types, series);
+        tab.made += 1;
         let there: HashSet<&str> = tab.rows.iter().map(|r| r.e.path.as_str()).collect();
         let sel: Vec<String> = tab.want.iter().filter_map(|w| tab.rows.iter().find(|r| r.e.path.eq_ignore_ascii_case(w)).map(|r| r.e.path.clone())).collect();
         if known {
@@ -1390,6 +1446,12 @@ impl Model {
     }
     /// What the commands work on, in the order of the list. Something inside of a chosen folder
     /// goes along with it.
+    /// The one disk chosen among the disks.
+    fn disk(&self) -> Option<String> {
+        let tab = self.tab();
+        let mut v = tab.sel.iter().filter(|p| is_root(p));
+        v.next().filter(|_| tab.path.is_empty() && v.next().is_none()).cloned()
+    }
     fn chosen(&self) -> Vec<Rc<Entry>> {
         let tab = self.tab();
         let v: Vec<Rc<Entry>> = tab.rows.iter().filter(|r| tab.sel.contains(&r.e.path)).map(|r| r.e.clone()).collect();
@@ -1532,10 +1594,32 @@ impl Model {
                 f => f.path.clone(),
             },
             Hit::Labels(_) => Cmd::Labelled.name().into(),
+            Hit::Kit(kit::Key::Page(p)) if self.w <= 720.0 => kit::page_name(*p).into(),
+            Hit::Kit(kit::Key::Again) => t("Look again · F5", "Проверить заново · F5").into(),
+            Hit::Rescan => t("Count again · F5", "Посчитать заново · F5").into(),
+            Hit::Free => t("Show the free space", "Показать свободное место").into(),
+            Hit::Ok if matches!(self.dialog, Some(Dialog::Map(_))) => t("Open in the list", "Открыть в списке").into(),
             Hit::Shelf if !self.shelf.is_empty() => t("Drag it all from here, or click for a list", "Тяни отсюда всё сразу или нажми, чтобы увидеть список").into(),
             Hit::Unshelve => t("Clear the shelf", "Очистить полку").into(),
             Hit::Unlock(..) => t("Locked. A click opens the lock", "Вкладка на замке. Клик снимет замок").into(),
             Hit::Type(..) => t("Select all of this type", "Выделить все этого типа").into(),
+            Hit::Film(k) => {
+                let film = self.shown().is_some_and(|e| is_film(&e.name));
+                match k {
+                    FilmKey::Go if self.play.is_some_and(|p| p.2) => t("Pause", "Пауза"),
+                    FilmKey::Go => t("Play", "Воспроизвести"),
+                    FilmKey::Stop => t("Stop", "Стоп"),
+                    FilmKey::Back if film => t("One frame back", "На кадр назад"),
+                    FilmKey::Back => t("Five seconds back", "На 5 секунд назад"),
+                    FilmKey::On if film => t("One frame on", "На кадр вперёд"),
+                    FilmKey::On => t("Five seconds on", "На 5 секунд вперёд"),
+                    FilmKey::Again => t("Repeat", "Повтор"),
+                    FilmKey::Mute => t("Sound on or off", "Звук вкл/выкл"),
+                    FilmKey::Pace => t("Speed", "Скорость"),
+                }
+                .into()
+            }
+            Hit::Loud => format!("{}: {:.0} %", t("Volume", "Громкость"), self.saved.loud * 100.0),
             Hit::Job(_, JobKey::Pause) => t("Pause or go on", "Пауза или дальше").into(),
             Hit::Job(_, JobKey::Stop) => t("Stop", "Остановить").into(),
             Hit::Tab(n, i) => self.panes[*n].tabs.get(*i)?.path.clone(),
@@ -1724,15 +1808,28 @@ pub fn sample(name: &str, pal: Palette, w: f32, h: f32) -> Model {
         }
     }
     if name.contains("map") {
-        let f = |n: &str, gb: u64| Node { name: n.into(), size: gb << 27, ..Default::default() };
+        let f = |n: &str, gb: u64| Node { name: n.into(), size: gb << 27, files: 1, time: 1_798_000_000, ..Default::default() };
         let source = Node::of("SOURCE".into(), (1..=14).map(|i| f(&format!("CAM A {i}.MOV"), 34 - i * 2)).collect());
         let render = Node::of("RENDER".into(), ["cut v3.mov", "cut v2.mov", "teaser.mp4", "stills.zip"].iter().enumerate().map(|(i, n)| f(n, 40 - i as u64 * 11)).collect());
         let project = Node::of("PROJECT".into(), vec![Node::of("Adobe Premiere Pro Auto-Save".into(), vec![f("a.prproj", 9), f("b.prproj", 8)]), f("demo.aep", 5), f("cache.bin", 21)]);
         let mut kids = vec![source, render, project, f("demo cut v3.mp4", 15), f("music.wav", 3), f("cover 9.png", 1)];
-        kids.extend((0..90).map(|i| Node { name: format!("still {i}.png"), size: 9 << 20, ..Default::default() }));
-        let all = (!name.contains("count")).then(|| Node::of(work.into(), kids));
-        m.dialog = Some(Dialog::Map { token: 0, path: work.into(), read: 87 << 30, all, way: if name.contains("deep") { vec![0] } else { vec![] } });
-        m.hover = Some(Hit::Box(1, None));
+        kids.extend((0..90).map(|i| Node { name: format!("still {i}.png"), size: 9 << 20, files: 1, ..Default::default() }));
+        let stuff = |n: &str, gb: u64, files: u64| smooth_core::treemap::Stuff { name: n.into(), size: gb << 27, files };
+        let types = vec![stuff("mov", 351, 16), stuff("mp4", 33, 2), stuff("bin", 21, 1), stuff("prproj", 17, 2), stuff("zip", 7, 1), stuff("aep", 5, 1), stuff("wav", 3, 1), stuff("png", 7, 91)];
+        let all = (!name.contains("count")).then(|| smooth_core::treemap::Scan { top: Node::of(work.into(), kids), types });
+        let mut c = map::Chart { path: work.into(), read: (87 << 30, 48_213), all, ..Default::default() };
+        if name.contains("disk") {
+            (c.path, c.room, c.free) = (r"F:\".into(), Some((24 << 30, 96 << 30)), true);
+        }
+        match name.contains("deep") {
+            true => c.enter(vec![0]),
+            false => c.choose(vec![1, 1]),
+        }
+        c.lit = name.contains("lit").then(|| "mov".into());
+        m.dialog = Some(Dialog::Map(Box::new(c)));
+    }
+    if let Some((_, page)) = name.split_once("kit-") {
+        m.dialog = Some(Dialog::Kit(Box::new(kit::demo(page, work))));
     }
     if name.contains("sync") {
         m.dialog = Some(Dialog::Sync { way: Way::Right, exact: name.contains("exact") });

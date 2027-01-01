@@ -1,5 +1,6 @@
 //! The window of the file manager. Everything is handled inside the window procedure, because
 //! Windows runs loops of its own while a menu is open, a border is pulled or files are dragged.
+mod kit;
 mod more;
 
 use super::fold::Sweep;
@@ -9,7 +10,7 @@ use super::*;
 use smooth_compose::glass::{fade, ui_color};
 use smooth_compose::{Gfx, Layer};
 use smooth_core::config::{Config, MotionSpeed, Theme};
-use smooth_platform::disk::{Line, Picked};
+use smooth_platform::disk::{About, Line, Picked};
 use smooth_platform::util::{self, hwnd, id};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
@@ -47,12 +48,18 @@ enum Later {
     Menu {
         at: (i32, i32),
         lines: Vec<(Line, Act)>,
-        paths: Vec<String>,
+        about: About,
     },
     /// Files, and whether they come from the shelf.
     Drag(Vec<String>, bool),
     Open(String),
     Properties(Vec<String>),
+    /// Ask for a folder, and put these there.
+    Send {
+        from: Vec<String>,
+        cut: bool,
+        near: String,
+    },
     Close,
     Show(SHOW_WINDOW_CMD),
     /// Over the whole screen, or back to its place.
@@ -85,7 +92,44 @@ enum Act {
     CopyPath(String),
     Favour(String),
     Properties(String),
+    /// What is chosen goes into this folder, or into one that is asked for; `true` moves it.
+    Send(Option<String>, bool),
+    /// What is in the clipboard goes there.
+    PasteTo(String),
+    Sort(Col),
+    /// The other way round.
+    Turn,
+    /// Choose all that are like the chosen ones.
+    Alike(Alike),
+    Words(Words),
+    Terminal(String),
+    Beside(String),
+    Window(String),
     Pin(String),
+    /// Into a folder of the map.
+    Enter(map::Way),
+    /// Shown in its folder.
+    Reveal(String),
+    Run(String),
+    /// Away with it; `true` for good.
+    Bin(String, bool),
+}
+/// In what files are alike.
+#[derive(Clone, Copy)]
+enum Alike {
+    Type,
+    Label,
+    Day,
+}
+/// How the chosen files are written down.
+#[derive(Clone, Copy)]
+enum Words {
+    Quoted,
+    Stems,
+    Folder,
+    Link,
+    /// Name, size, date and place, ready for a table.
+    Table,
 }
 enum Grab {
     /// The button went down on a row; nothing has moved yet.
@@ -108,6 +152,7 @@ enum Grab {
     Edge(Col, f32, f32),
     Text(Field),
     Seek,
+    Loud,
     Tab(usize, usize, f32),
     Shelf(f32, f32),
     /// Over the arrows of folders, see `Model::sweep`.
@@ -176,6 +221,11 @@ struct App {
     waits: [Option<Instant>; 2],
     /// Something lies over the window.
     above: bool,
+    /// Parts that are only painted for the light under the pointer.
+    hot: [bool; 6],
+    /// The field that was being typed in, and the size, when it was painted last.
+    field: Option<Field>,
+    sized: (f32, f32),
     second: Option<super::second::Second>,
 }
 thread_local! {
@@ -197,9 +247,9 @@ fn with<T>(f: impl FnOnce(&mut App) -> T) -> Option<T> {
 fn run_later(l: Later) {
     let Some(win) = APP.with(|a| a.try_borrow().ok().and_then(|a| a.as_ref().map(|a| a.win))) else { return };
     match l {
-        Later::Menu { at, lines, paths } => {
+        Later::Menu { at, lines, about } => {
             let (l, acts): (Vec<Line>, Vec<Act>) = lines.into_iter().unzip();
-            let p = disk::menu(win, at, &l, &paths);
+            let p = disk::menu(win, at, &l, &about);
             with(|a| match p {
                 Picked::Ours(i) => a.act(acts[i].clone()),
                 Picked::Verb(v) => match v.as_str() {
@@ -236,6 +286,12 @@ fn run_later(l: Later) {
         Later::Open(p) => {
             if let Err(e) = disk::open(win, &p) {
                 with(|a| a.say(e));
+            }
+        }
+        Later::Send { from, cut, near } => {
+            let title = if cut { t("Move to a folder", "Переместить в папку") } else { t("Copy to a folder", "Скопировать в папку") };
+            if let Some(to) = disk::ask_folder(win, title, &near) {
+                with(|a| a.put(from, &to, cut));
             }
         }
         Later::Properties(p) => disk::properties(win, &p),
@@ -419,21 +475,43 @@ impl App {
                 self.lay[n] = now;
                 // What was said was about something else.
                 self.hush();
+                self.m.flows[n] = Default::default();
                 if !self.m.still {
                     self.m.ease.settle(n);
                 }
             }
+            if self.dirty[2 + n] {
+                self.flow(n);
+            }
         }
+    }
+    /// Rows that have another place now set out for it.
+    fn flow(&mut self, n: usize) {
+        let Some(b) = self.m.body(n) else { return };
+        let tab = self.m.panes[n].tab();
+        let (from, to) = self.m.seen(n, b.w, b.h);
+        // Folders that open have a movement of their own.
+        let glide = !self.m.still && !self.m.folds[n].busy() && self.m.ease.fresh(n) == 0.0 && !self.m.ease.sliding();
+        let wide = if tab.grid { -b.w } else { b.w };
+        let rows: Vec<_> = (from..to).map(|k| (tab.rows[k].e.path.clone(), view::place(&self.m, tab, k, b.w))).collect();
+        let made = tab.made;
+        self.m.flows[n].see((made, wide), rows.into_iter(), glide);
     }
     fn moving(&self) -> bool {
         self.m.ease.moving() || self.scrolling()
     }
     /// Something moves within the lists.
     fn scrolling(&self) -> bool {
+        self.m.ease.moving() || self.rolls()
+    }
+    /// Their lines are on the move.
+    fn rolls(&self) -> bool {
         let far = |s: &Scroll| (s.at - s.to).abs() > 0.4;
-        self.m.ease.moving()
-            || self.m.folds.iter().any(|f| f.moving())
+        self.m.folds.iter().any(|f| f.moving())
+            || self.m.flows.iter().any(|f| f.moving())
             || self.m.panes.iter().any(|p| p.moving())
+            || matches!(&self.m.dialog, Some(Dialog::Map(c)) if far(&c.list) || far(&c.types))
+            || matches!(&self.m.dialog, Some(Dialog::Kit(k)) if far(&k.list))
             || far(&self.m.tree_scroll)
             || far(&self.m.tree_aside)
             || far(&self.m.panes[0].tab().scroll)
@@ -455,13 +533,39 @@ impl App {
         let tab = self.m.panes[n].tab();
         self.waits[n].is_some_and(|t| t.elapsed().as_millis() < PATIENCE as u128) && tab.found.is_none() && !self.m.dirs.contains_key(&tab.path)
     }
+    /// Which parts may turn into their new look: those that something happened to, not those that move by
+    /// themselves or follow the hand.
+    fn turning(&mut self) -> [bool; 6] {
+        let field = self.m.edit.as_ref().map(|e| e.0.clone());
+        let typing = std::mem::replace(&mut self.field, field.clone()) == field && field.is_some();
+        let hot = std::mem::take(&mut self.hot);
+        let sized = std::mem::replace(&mut self.sized, (self.m.w, self.m.h)) != (self.m.w, self.m.h);
+        if self.m.still || typing || sized || self.grab.as_ref().is_some_and(|g| !matches!(g, Grab::Text(_) | Grab::Row { .. })) || self.m.ease.sliding() {
+            return [false; 6];
+        }
+        let lists = self.rolls() || self.m.folds.iter().any(|f| f.busy()) || self.m.ease.fresh(0) + self.m.ease.fresh(1) > 0.0;
+        std::array::from_fn(|i| {
+            let part = PARTS[i];
+            let stirs = match part {
+                Part::Tree | Part::Pane(_) => lists,
+                Part::Over => {
+                    matches!(&self.m.dialog, Some(Dialog::Map(c)) if c.list.at != c.list.to || c.types.at != c.types.to) || matches!(&self.m.dialog, Some(Dialog::Kit(k)) if k.list.at != k.list.to)
+                }
+                Part::View => self.m.ease.lights() || self.player.is_some(),
+                _ => false,
+            };
+            self.dirty[i] && !hot[i] && !stirs
+        })
+    }
     fn paint(&mut self) {
+        let soft = self.turning();
         let busy = self.moving();
         if busy {
             // The first frame after a rest is not late, however long ago the last one was.
             let dt = if self.rolling { self.stepped.elapsed().as_secs_f32().min(0.05) } else { 1.0 / 60.0 };
             let dt = dt * self.pace;
             self.m.folds.iter_mut().for_each(|f| f.step(dt));
+            self.m.flows.iter_mut().for_each(|f| f.step(dt));
             let k = 1.0 - (-dt * 20.0).exp();
             let step = |s: &mut Scroll| {
                 s.at += (s.to - s.at) * k;
@@ -469,6 +573,17 @@ impl App {
                     s.at = s.to;
                 }
             };
+            if let Some(Dialog::Map(c)) = &mut self.m.dialog {
+                if [&c.list, &c.types].iter().any(|s| s.at != s.to) {
+                    self.dirty[5] = true;
+                }
+                step(&mut c.list);
+                step(&mut c.types);
+            }
+            if let Some(Dialog::Kit(k)) = &mut self.m.dialog {
+                self.dirty[5] |= k.list.at != k.list.to;
+                step(&mut k.list);
+            }
             step(&mut self.m.tree_scroll);
             step(&mut self.m.tree_aside);
             for p in &mut self.m.panes {
@@ -498,7 +613,7 @@ impl App {
                 continue;
             }
             if std::mem::take(&mut self.dirty[i]) {
-                if let Err(e) = self.paint_part(i) {
+                if let Err(e) = self.paint_part(i, soft[i]) {
                     // The graphics card went away; everything is painted once more on the next one.
                     if self.gfx.recover() {
                         self.all();
@@ -525,7 +640,7 @@ impl App {
             let _ = unsafe { DwmFlush() };
         }
     }
-    fn paint_part(&mut self, i: usize) -> Result<()> {
+    fn paint_part(&mut self, i: usize, soft: bool) -> Result<()> {
         let part = PARTS[i];
         let l = &self.layers[i];
         let shown = part != Part::Over || self.m.over();
@@ -538,9 +653,14 @@ impl App {
             return if part == Part::Over { Ok(()) } else { l.visual.SetIsVisible(false) };
         };
         let k = self.scale;
+        if part == Part::Over {
+            self.shoot_map();
+        }
+        let l = &self.layers[i];
         let mut spots = vec![];
         let all = view::whole(&self.m, part, r);
-        l.paint(r.w, r.h, k, |p| spots = view::draw(part, &self.m, p, all))?;
+        let time = if soft && (part != Part::Over || self.above) { Duration::from_secs_f32(0.12 / self.pace) } else { Duration::ZERO };
+        l.repaint(r.w, r.h, k, time, |p| spots = view::draw(part, &self.m, p, all))?;
         l.visual.SetOffset(Vector3 { X: (r.x * k).round(), Y: (r.y * k).round(), Z: 0.0 })?;
         l.visual.SetIsVisible(true)?;
         if part == Part::Over && !std::mem::replace(&mut self.above, true) {
@@ -565,7 +685,7 @@ impl App {
             }
             home.Children()?.InsertAtTop(&p.visual)?;
         }
-        let s = if self.m.big { super::panels::look_stage(self.m.w, self.m.h) } else { view::stage(r.w, r.h).inset(4.0, 4.0) };
+        let s = if self.m.big { super::panels::look_stage(self.m.w, self.m.h, true) } else { view::stage(r.w, r.h).inset(4.0, 4.0) };
         p.visual.SetOffset(Vector3 { X: s.x * k, Y: s.y * k, Z: 0.0 })?;
         // As sharp as the larger of the two screens needs it.
         p.size(s.w * k, s.h * k, self.second.as_ref().map(|s| s.size()));
@@ -617,6 +737,9 @@ impl App {
         }
         self.look = key;
         self.m.pal = pal;
+        if let Some(Dialog::Map(c)) = &mut self.m.dialog {
+            c.turn += 1;
+        }
         self.dress();
         disk::dark_menus(pal.dark);
         unsafe {
@@ -880,7 +1003,7 @@ impl App {
                 }
             }
             mine.shapes = v;
-            theirs!(favourites usual pairs searches rules pins homely templates shelf);
+            theirs!(favourites usual pairs searches rules pins homely templates shelf registry);
             self.shelved();
         }
         self.known = self.m.saved.clone();
@@ -972,6 +1095,7 @@ impl App {
                 self.m.renamed();
             }
             Field::Folder(i) => self.m.name_folder(i, &s),
+            Field::Kit => return self.kit_typed(s),
             Field::Jump => {
                 let v = files::places(&self.m.all_places(), &s);
                 if let Some(Dialog::Jump { found, at }) = &mut self.m.dialog {
@@ -1050,9 +1174,10 @@ impl App {
         Some(((size.0 as i32, size.1 as i32), px, ((w * 0.5 * self.scale) as i32, (h * 0.62 * self.scale) as i32)))
     }
     fn dialog(&mut self, d: Option<Dialog>) {
-        if !matches!(d, Some(Dialog::Map { .. })) {
+        if !matches!(d, Some(Dialog::Map(_))) {
             self.works.stop_map();
         }
+        self.works.stop_kit();
         self.m.edit = None;
         self.m.tip = None;
         self.m.dialog = d;
@@ -1185,11 +1310,12 @@ impl App {
                 self.dialog(None);
                 self.op(op);
             }
-            Some(Dialog::Map { path, all, way, .. }) => {
-                let p = map_path(path, all.as_ref(), way);
+            Some(Dialog::Map(c)) => {
+                let p = c.path_of(&c.way);
                 self.dialog(None);
                 self.go(self.m.active, &p, true);
             }
+            Some(Dialog::Kit(_)) => self.kit_enter(),
             Some(Dialog::Jump { at, .. }) => self.jump_to(*at),
             Some(Dialog::Project { dir, name, pick, bad }) => {
                 let folders = self.m.saved.templates.get(*pick).map(|x| x.folders.clone()).unwrap_or_default();
@@ -1284,6 +1410,38 @@ impl App {
                 self.all();
             }
             Act::Properties(p) => self.later.push(Later::Properties(vec![p])),
+            Act::Send(to, cut) => {
+                let from = self.paths();
+                match to {
+                    _ if from.is_empty() => {}
+                    Some(to) => self.put(from, &to, cut),
+                    None => {
+                        let near = parent(&from[0]);
+                        self.later.push(Later::Send { from, cut, near });
+                    }
+                }
+            }
+            Act::PasteTo(p) => self.paste(&p),
+            Act::Sort(c) => {
+                if self.m.tab().sort.col != c {
+                    self.sort_by(c);
+                }
+            }
+            Act::Turn => self.sort_by(self.m.tab().sort.col),
+            Act::Alike(a) => self.alike(a),
+            Act::Words(w) => self.write_down(w),
+            Act::Terminal(p) => self.terminal(&p),
+            Act::Beside(p) => {
+                self.m.saved.dual = true;
+                self.go(1 - self.m.active, &p, true);
+                self.m.clamp();
+                self.all();
+            }
+            Act::Window(p) => new_window(&p),
+            Act::Enter(w) => self.map_enter(w),
+            Act::Reveal(p) => self.reveal(p),
+            Act::Run(p) => self.later.push(Later::Open(p)),
+            Act::Bin(p, all) => self.op(Op::Delete(vec![p], all)),
             Act::Expand(p) => {
                 if let Some(i) = self.m.tree.iter().position(|r| r.path == p) {
                     {
@@ -1329,9 +1487,7 @@ impl App {
                     self.go(1 - n, &e.path, true);
                 }
             }
-            Cmd::NewWindow => {
-                let _ = std::env::current_exe().and_then(|e| std::process::Command::new(e).arg("--files").arg(if dir.is_empty() { "::" } else { &dir }).spawn());
-            }
+            Cmd::NewWindow => new_window(&dir),
             Cmd::NewTab => self.new_tab(n, &dir),
             Cmd::CloseTab => self.close_tab(n, self.m.panes[n].active),
             Cmd::Reopen => {
@@ -1449,16 +1605,17 @@ impl App {
                     Err(e) => self.say(e.message()),
                 }
             }
-            Cmd::Paste if here => {
-                let (v, cut) = disk::pasted();
-                if v.is_empty() {
-                    return self.paste_picture(&dir);
-                }
-                if cut {
-                    disk::forget();
-                    self.m.cut.clear();
-                }
-                self.put(v, &dir, cut);
+            Cmd::Paste if here => self.paste(&dir),
+            Cmd::Locate | Cmd::LocateTab => self.locate(c == Cmd::LocateTab),
+            Cmd::Duplicate => {
+                let v = self.paths();
+                let Some(d) = v.first().map(|p| parent(p)) else { return };
+                self.put(v.into_iter().filter(|p| parent(p) == d).collect(), &d, false);
+            }
+            Cmd::Wrap => self.wrap(),
+            Cmd::Play => {
+                self.m.saved.view = true;
+                self.film();
             }
             Cmd::CopyTo | Cmd::MoveTo => {
                 let other = self.m.panes[1 - n].tab();
@@ -1508,11 +1665,21 @@ impl App {
                 }
             }
             Cmd::Twins => self.gather(Kind::Twins),
+            Cmd::Everywhere => self.open_kit(super::kit::Page::Find, vec![]),
+            Cmd::Kit => self.open_kit(super::kit::Page::Sweep, vec![]),
+            Cmd::Held => {
+                let v = self.paths();
+                if !v.is_empty() {
+                    self.open_kit(super::kit::Page::Held, v);
+                }
+            }
             Cmd::Biggest => self.gather(Kind::Biggest),
-            Cmd::Map if dir.is_empty() => self.say(t("Open a disk or a folder first", "Сначала открой диск или папку")),
             Cmd::Map => {
-                let token = self.works.map(dir.clone());
-                self.dialog(Some(Dialog::Map { token, path: dir, read: 0, all: None, way: vec![] }));
+                // Among the disks it is the chosen one.
+                let Some(dir) = Some(dir).filter(|d| !d.is_empty()).or_else(|| self.m.disk()) else {
+                    return self.say(t("Choose a disk or open a folder first", "Сначала выбери диск или открой папку"));
+                };
+                self.chart(dir);
             }
             Cmd::Shelve => {
                 let v = self.paths();
@@ -1560,6 +1727,7 @@ impl App {
                     line(Cmd::SaveSet),
                     gap(),
                     line(Cmd::Search),
+                    line(Cmd::Everywhere),
                     tick(Cmd::Flat, flat),
                     gap(),
                     tick(Cmd::Compare, self.m.diff.is_some()),
@@ -1570,6 +1738,7 @@ impl App {
                     line(Cmd::Biggest),
                     line(Cmd::Map),
                     line(Cmd::Sizes),
+                    line(Cmd::Kit),
                     gap(),
                     tick(Cmd::Versions, self.m.saved.versions),
                     tick(Cmd::Films, self.m.saved.films),
@@ -1584,12 +1753,13 @@ impl App {
                     let Act::Do(c) = a else { continue };
                     l.grey |= match c {
                         Cmd::Compare | Cmd::Sync | Cmd::Pair => !self.m.saved.dual,
-                        Cmd::Twins | Cmd::Biggest | Cmd::Map | Cmd::Search | Cmd::Flat => dir.is_empty(),
+                        Cmd::Map => dir.is_empty() && self.m.disk().is_none(),
+                        Cmd::Twins | Cmd::Biggest | Cmd::Search | Cmd::Flat => dir.is_empty(),
                         Cmd::Redo => self.m.redo.is_empty(),
                         _ => false,
                     };
                 }
-                self.menu(v, vec![]);
+                self.menu(v, About::Nothing);
             }
             Cmd::All => {
                 let tab = self.m.tab_mut();
@@ -1714,7 +1884,7 @@ impl App {
                 let mut v: Vec<_> = kinds.into_iter().map(line).collect();
                 v.push((Line::new(""), Act::None));
                 v.push(line((Cmd::Contrast, saved.contrast)));
-                self.menu(v, vec![]);
+                self.menu(v, About::Nothing);
             }
             Cmd::Folders(f) => {
                 self.m.saved.folders = f;
@@ -1724,9 +1894,7 @@ impl App {
                 self.m.saved.contrast ^= true;
                 self.save();
             }
-            Cmd::Terminal if !util::run("wt.exe", &format!("-d \"{}\"", dir.trim_end_matches('\\')), false) => {
-                self.say(t("Windows Terminal was not found", "Windows Terminal не найден"));
-            }
+            Cmd::Terminal => self.terminal(&dir),
             _ => {}
         }
     }
@@ -1738,6 +1906,32 @@ impl App {
                 }
             }
         });
+    }
+    fn sort_by(&mut self, c: Col) {
+        let tab = self.m.tab_mut();
+        // Size and date are asked for the biggest and the newest.
+        tab.sort = if tab.sort.col == c { Sort { col: c, down: !tab.sort.down } } else { Sort { col: c, down: !matches!(c, Col::Name | Col::Kind) } };
+        if let Some(f) = &mut tab.found {
+            f.sorted = true;
+        }
+        if matches!(c, Col::Length | Col::Frame | Col::Fps) {
+            // All of them have to be known, not only those in sight.
+            self.m.tab().rows.iter().filter(|r| is_media(&r.e.name)).for_each(|r| {
+                self.m.film(&r.e);
+            });
+        }
+        self.reshaped();
+    }
+    fn paste(&mut self, dir: &str) {
+        let (v, cut) = disk::pasted();
+        if v.is_empty() {
+            return self.paste_picture(dir);
+        }
+        if cut {
+            disk::forget();
+            self.m.cut.clear();
+        }
+        self.put(v, dir, cut);
     }
     /// A picture out of the clipboard becomes a file.
     fn paste_picture(&mut self, dir: &str) {
@@ -2053,18 +2247,18 @@ impl App {
                     Err(e) => self.say(e.message()),
                 },
                 Msg::Counted(n, sum) => {
-                    if let Some(Dialog::Map { token, read, .. }) = self.m.dialog.as_mut().filter(|d| matches!(d, Dialog::Map { token, .. } if *token == n)) {
-                        (*token, *read) = (n, sum);
-                        self.touch(Part::Over);
-                    }
-                }
-                Msg::Mapped(n, node) => {
-                    if let Some(Dialog::Map { token, all, .. }) = &mut self.m.dialog {
-                        if *token == n {
-                            *all = Some(node);
-                            self.map_step(None, None);
+                    if let Some(Dialog::Map(c)) = &mut self.m.dialog {
+                        if c.token == n {
+                            c.read = sum;
+                            // A number that runs is not to be blurred.
+                            self.hot[5] = true;
+                            self.touch(Part::Over);
                         }
                     }
+                }
+                Msg::Kit(n) => self.kit_news(*n),
+                Msg::Mapped(n, node) => {
+                    self.mapped(n, node);
                 }
                 Msg::Template(name, v) => self.keep_template(name, v),
                 Msg::Changed(p) => self.list(&p),
@@ -2083,6 +2277,7 @@ impl App {
                     match r.and_then(|s| Player::new(&self.gfx.compositor, &p, &s).map_err(|e| e.message())) {
                         Ok(x) => {
                             self.player = Some(x);
+                            self.tune();
                             if self.m.big {
                                 self.touch(Part::Over);
                             }
@@ -2102,6 +2297,8 @@ impl App {
     fn done(&mut self, op: Op, out: disk::Outcome) {
         self.m.busy = self.m.busy.saturating_sub(1);
         self.note_done(&op, &out);
+        self.map_done(&op);
+        self.kit_done();
         if let Some(e) = out.error {
             self.say(e);
         }
@@ -2183,6 +2380,7 @@ impl App {
             return;
         }
         let (x, y) = self.mouse;
+        let was = self.dirty;
         // Only the parts where something changes its look.
         let old = self.spots.iter().position(|v| v.iter().any(|s| Some(&s.1) == self.m.hover.as_ref()));
         if let Some(i) = old {
@@ -2195,8 +2393,11 @@ impl App {
         if h.as_ref().is_some_and(|h| self.spots[5].iter().any(|s| &s.1 == h)) {
             self.touch(Part::Over);
         }
+        // The light on it moves by itself.
+        (0..was.len()).for_each(|i| self.hot[i] |= self.dirty[i] && !was[i]);
         if !self.m.still {
-            self.m.ease.hover(self.m.hover.as_ref(), h.as_ref());
+            let glows = |h: &&Hit| !matches!(h, Hit::Box(_));
+            self.m.ease.hover(self.m.hover.as_ref().filter(glows), h.as_ref().filter(glows));
         }
         self.m.hover = h;
         self.hush();
@@ -2328,6 +2529,10 @@ impl App {
                 self.seek(x);
                 true
             }
+            Grab::Loud => {
+                self.loud_at(x);
+                true
+            }
             Grab::Tab(n, k, from) => {
                 // Past the middle of the next one they change places.
                 let over = self.spots.iter().flatten().rev().find_map(|s| match s.1 {
@@ -2355,7 +2560,52 @@ impl App {
         let bar = self.spots.iter().rev().flatten().find(|s| s.1 == Hit::Seek).map(|s| s.0);
         if let (Some(b), Some(p)) = (bar, &self.player) {
             p.seek((x - b.x) / b.w);
+        } else if bar.is_some() {
+            // Nothing is open yet: a press on the way begins it.
+            self.film();
         }
+    }
+    fn loud_at(&mut self, x: f32) {
+        if let Some(b) = self.spots.iter().rev().flatten().find(|s| s.1 == Hit::Loud).map(|s| s.0.inset(8.0, 0.0)) {
+            self.loud((x - b.x) / b.w);
+        }
+    }
+    fn loud(&mut self, v: f32) {
+        self.m.saved.loud = v.clamp(0.0, 1.0);
+        self.m.saved.mute = false;
+        self.tune();
+    }
+    /// The player does as the buttons say.
+    fn tune(&mut self) {
+        let s = &self.m.saved;
+        if let Some(p) = &self.player {
+            p.set(s.loud, s.mute, s.again, self.m.pace);
+        }
+        self.touch(Part::View);
+        if self.m.big {
+            self.touch(Part::Over);
+        }
+    }
+    fn film_key(&mut self, k: FilmKey) {
+        let film = self.m.shown().is_some_and(|e| is_film(&e.name));
+        match (k, &self.player) {
+            (FilmKey::Go, _) => self.film(),
+            (FilmKey::Stop, _) => self.stop_film(),
+            // It stands at its beginning; the first step only opens it.
+            (FilmKey::Back | FilmKey::On, None) => self.film(),
+            (FilmKey::Back | FilmKey::On, Some(p)) if film => p.frame(k == FilmKey::On),
+            (FilmKey::Back | FilmKey::On, Some(p)) => p.skip(if k == FilmKey::On { 5.0 } else { -5.0 }),
+            (FilmKey::Again, _) => self.m.saved.again ^= true,
+            (FilmKey::Mute, _) => self.m.saved.mute ^= true,
+            (FilmKey::Pace, _) => {
+                let i = PACES.iter().position(|p| *p == self.m.pace).unwrap_or(0);
+                self.m.pace = PACES[(i + 1) % PACES.len()];
+            }
+        }
+        if matches!(k, FilmKey::Again | FilmKey::Mute) {
+            self.save();
+        }
+        self.tune();
     }
     fn caret_at(&mut self, f: &Field, x: f32, drag: bool) {
         let Some(r) = self.spots.iter().flatten().find(|s| matches!(&s.1, Hit::Text(g) if g == f)).map(|s| s.0) else { return };
@@ -2420,7 +2670,7 @@ impl App {
             }
             Hit::MoreFavs(from) => {
                 let lines = self.m.favs()[from..].iter().enumerate().map(|(k, f)| (Line::new(f.name.replace('&', "&&")), Act::OpenFav(from + k))).collect();
-                self.menu(lines, vec![]);
+                self.menu(lines, About::Nothing);
             }
             Hit::Tree(i) => {
                 let p = self.m.tree[i].path.clone();
@@ -2437,10 +2687,10 @@ impl App {
                 }
             }
             Hit::TreeArrow(i) => self.sweep(None, i),
+            Hit::Kit(k) => self.kit_hit(k, double),
             Hit::Shelf if !self.m.shelf.is_empty() => self.grab = Some(Grab::Shelf(x, y)),
             Hit::Unshelve => self.put_by(|v| v.clear()),
-            Hit::Step(n) => self.map_step(Some(n), None),
-            Hit::Box(k, _) => self.map_step(None, Some(k)),
+            Hit::Step(_) | Hit::Box(_) | Hit::Leaf(_) | Hit::Twig(_) | Hit::Stuff(_) | Hit::Free | Hit::Rescan => self.map_hit(h, double),
             Hit::Tab(n, k) => {
                 self.show_tab(n, k);
                 self.grab = Some(Grab::Tab(n, k, x));
@@ -2469,7 +2719,7 @@ impl App {
                     files::order(&mut v, Sort::default(), &self.m.facts);
                 }
                 let lines = v.iter().map(|e| (Line { on: within(&here, &e.path), ..Line::new(e.name.replace('&', "&&")) }, Act::Go(e.path.clone()))).collect();
-                self.menu(lines, vec![]);
+                self.menu(lines, About::Nothing);
             }
             Hit::Text(f) => {
                 if self.m.edit.as_ref().is_none_or(|e| e.0 != f) {
@@ -2500,21 +2750,7 @@ impl App {
                 }
                 self.all();
             }
-            Hit::Head(_, c) => {
-                let tab = self.m.tab_mut();
-                // Size and date are asked for the biggest and the newest.
-                tab.sort = if tab.sort.col == c { Sort { col: c, down: !tab.sort.down } } else { Sort { col: c, down: !matches!(c, Col::Name | Col::Kind) } };
-                if let Some(f) = &mut tab.found {
-                    f.sorted = true;
-                }
-                if matches!(c, Col::Length | Col::Frame | Col::Fps) {
-                    // All of them have to be known, not only those in sight.
-                    self.m.tab().rows.iter().filter(|r| is_media(&r.e.name)).for_each(|r| {
-                        self.m.film(&r.e);
-                    });
-                }
-                self.reshaped();
-            }
+            Hit::Head(_, c) => self.sort_by(c),
             Hit::Group(n, g) => {
                 let tab = self.m.panes[n].tab();
                 let Some(h) = tab.heads.get(g) else { return };
@@ -2594,6 +2830,11 @@ impl App {
                 self.seek(x);
                 self.grab = Some(Grab::Seek);
             }
+            Hit::Loud => {
+                self.loud_at(x);
+                self.grab = Some(Grab::Loud);
+            }
+            Hit::Film(k) => self.film_key(k),
             Hit::Split(c) if double => {
                 let (s, d) = (&mut self.m.saved, Saved::default());
                 match c {
@@ -2663,6 +2904,7 @@ impl App {
                 self.lists();
             }
             Some(Grab::Shelf(..)) => self.shelf_menu(),
+            Some(Grab::Loud) => self.save(),
             Some(Grab::Arrows) => {
                 if let Some(s) = self.m.sweep.take() {
                     let paths = s.paths.into_iter().collect();
@@ -2694,11 +2936,17 @@ impl App {
             _ => {}
         }
     }
-    fn menu(&mut self, lines: Vec<(Line, Act)>, paths: Vec<String>) {
-        self.later.push(Later::Menu { at: util::cursor(), lines, paths });
+    fn menu(&mut self, lines: Vec<(Line, Act)>, about: About) {
+        self.later.push(Later::Menu { at: util::cursor(), lines, about });
     }
     fn context(&mut self, x: f32, y: f32) {
         self.end(false);
+        if matches!(self.m.dialog, Some(Dialog::Map(_))) {
+            return self.map_menu(x, y);
+        }
+        if matches!(self.m.dialog, Some(Dialog::Kit(_))) {
+            return self.kit_menu(x, y);
+        }
         let line = |c: Cmd| (Line::new(c.line()), Act::Do(c));
         let gap = || (Line::new(""), Act::None);
         let text = |s: &'static str, a: Act| (Line::new(s), a);
@@ -2716,31 +2964,7 @@ impl App {
                 self.m.active = n;
                 self.m.tab_mut().sel.clear();
                 self.lists();
-                let mut v = vec![
-                    line(Cmd::NewFolder),
-                    line(Cmd::NewFile),
-                    line(Cmd::Paste),
-                    gap(),
-                    line(Cmd::Details),
-                    line(Cmd::Grid),
-                    line(Cmd::Hidden),
-                    gap(),
-                    line(Cmd::Grouping),
-                    line(Cmd::Flat),
-                    line(Cmd::Sizes),
-                    line(Cmd::Refresh),
-                    line(Cmd::Terminal),
-                    gap(),
-                    line(Cmd::Undo),
-                    line(Cmd::Properties),
-                ];
-                v[4].0.on = !self.m.tab().grid;
-                v[5].0.on = self.m.tab().grid;
-                v[6].0.on = self.m.saved.hidden;
-                v[14].0.grey = self.m.undo.is_empty();
-                let here = !self.m.tab().path.is_empty() && self.m.tab().found.is_none();
-                [0, 1, 2, 10, 12].into_iter().for_each(|i| v[i].0.grey = !here);
-                self.menu(v, vec![]);
+                self.ground_menu();
             }
             Some(Hit::Fav(i)) => {
                 let f = &self.m.favs()[i];
@@ -2761,36 +2985,15 @@ impl App {
                         gap(),
                         text(t("Remove from favourites", "Убрать из избранного"), Act::FavRemove(i)),
                     ],
-                    vec![],
+                    About::Nothing,
                 );
             }
             Some(Hit::Tree(i)) => {
-                let p = self.m.tree[i].path.clone();
-                let v = vec![
-                    text(t("Open", "Открыть"), Act::Go(p.clone())),
-                    text(t("Open in a new tab", "Открыть в новой вкладке"), Act::Tab(p.clone())),
-                    text(t("Open or close the branch", "Раскрыть или свернуть"), Act::Expand(p.clone())),
-                    line(Cmd::Shut),
-                ];
-                let mut v = v;
-                if !p.is_empty() {
-                    if !is_root(&p) {
-                        let s = if self.m.pinned(&p) { t("Unpin from the top", "Открепить") } else { t("Pin to the top", "Закрепить наверху") };
-                        v.push(text(s, Act::Pin(p.clone())));
-                    }
-                    v.push(text(t("Make a template of its folders", "Сделать шаблоном проекта"), Act::Template(p.clone())));
-                    v.extend(about(p));
-                }
-                // The shell's own lines would act on what is selected in the list, not here.
-                self.menu(v, vec![]);
+                let r = &self.m.tree[i];
+                let v = vec![text(if r.open { t("Close the branch", "Свернуть ветку") } else { t("Open the branch", "Раскрыть ветку") }, Act::Expand(r.path.clone())), line(Cmd::Shut)];
+                self.place_menu(r.path.clone(), v);
             }
-            Some(Hit::Crumb(_, p)) => {
-                let mut v = vec![text(t("Open", "Открыть"), Act::Go(p.clone())), text(t("Open in a new tab", "Открыть в новой вкладке"), Act::Tab(p.clone()))];
-                if !p.is_empty() {
-                    v.extend(about(p));
-                }
-                self.menu(v, vec![]);
-            }
+            Some(Hit::Crumb(_, p)) => self.place_menu(p, vec![]),
             // Where these would lead, the nearest first.
             Some(Hit::Do(c @ (Cmd::Back | Cmd::Forward))) => {
                 let tab = self.m.tab();
@@ -2798,7 +3001,7 @@ impl App {
                 let name = |p: &String| if p.is_empty() { t("This PC", "Компьютер").to_string() } else { p.replace('&', "&&") };
                 let v: Vec<_> = way.iter().rev().take(20).enumerate().map(|(i, p)| (Line::new(name(p)), Act::Steps(c, i + 1))).collect();
                 if !v.is_empty() {
-                    self.menu(v, vec![]);
+                    self.menu(v, About::Nothing);
                 }
             }
             Some(Hit::Head(n, _) | Hit::Group(n, _)) => {
@@ -2819,10 +3022,10 @@ impl App {
                         gap(),
                         line(Cmd::Favourite),
                     ],
-                    vec![],
+                    About::Nothing,
                 );
             }
-            Some(Hit::FavBar | Hit::Caption) => self.menu(vec![line(Cmd::Favourite), line(Cmd::NewWindow), line(Cmd::Help)], vec![]),
+            Some(Hit::FavBar | Hit::Caption) => self.menu(vec![line(Cmd::Favourite), line(Cmd::NewWindow), line(Cmd::Help)], About::Nothing),
             _ => {}
         }
     }
@@ -2833,44 +3036,7 @@ impl App {
         for e in self.m.shelf.iter().take(20) {
             v.push((Line::new(format!("{}: {}", t("Take off", "Убрать"), e.name.replace('&', "&&"))), Act::PutBack(e.path.clone())));
         }
-        self.menu(v, vec![]);
-    }
-    fn row_menu(&mut self) {
-        let line = |c: Cmd| (Line::new(c.line()), Act::Do(c));
-        let gap = || (Line::new(""), Act::None);
-        let v = self.m.chosen();
-        let folder = v.iter().any(|e| e.folder);
-        let mut l = vec![];
-        if folder {
-            l.extend([line(Cmd::OpenTab), line(Cmd::OpenOther), line(Cmd::Favourite), line(Cmd::Sizes)]);
-            if v.iter().any(|e| e.folder && !is_root(&e.path)) {
-                l.push(line(Cmd::Paint));
-            }
-            if let [one] = v.as_slice() {
-                if one.folder && !is_root(&one.path) {
-                    let s = if self.m.pinned(&one.path) { t("Unpin from the tree", "Открепить в дереве") } else { t("Pin in the tree", "Закрепить в дереве") };
-                    l.push((Line::new(s), Act::Pin(one.path.clone())));
-                }
-                l.push((Line::new(t("Make a template of its folders", "Сделать шаблоном проекта")), Act::Template(one.path.clone())));
-            }
-            l.push(gap());
-        }
-        l.extend([line(Cmd::Mark), line(Cmd::Note), line(Cmd::Shelve), gap()]);
-        if self.m.saved.dual {
-            l.extend([line(Cmd::CopyTo), line(Cmd::MoveTo)]);
-        }
-        if v.iter().any(|e| !e.folder && is_picture(&e.name)) {
-            l.push(line(Cmd::Convert));
-        }
-        if v.iter().any(|e| is_zip(&e.path)) {
-            l.push(line(Cmd::Unpack));
-        }
-        l.extend([line(Cmd::RenameMany), line(Cmd::Zip), line(Cmd::Paths), gap()]);
-        // The shell builds one menu for one folder.
-        let mut paths: Vec<String> = v.iter().map(|e| e.path.clone()).collect();
-        let d = paths.first().map(|p| parent(p)).unwrap_or_default();
-        paths.retain(|p| parent(p) == d);
-        self.menu(l, paths);
+        self.menu(v, About::Nothing);
     }
     fn wheel(&mut self, x: f32, y: f32, by: i32) {
         if let Some(Dialog::Clash { plan, first, .. }) = &mut self.m.dialog {
@@ -2878,8 +3044,20 @@ impl App {
             *first = if by > 0 { first.saturating_sub(1) } else { (*first + 1).min(most) };
             return self.touch(Part::Over);
         }
+        let media = self.m.shown().is_some_and(|e| is_media(&e.name));
+        let louder = self.m.saved.loud + by as f32 / 120.0 * 0.05;
         if self.m.big {
+            // Over the volume it is the volume.
+            if matches!(self.hit(x, y), Some(Hit::Loud | Hit::Film(FilmKey::Mute))) {
+                return self.loud(louder);
+            }
             return self.look_key(if by > 0 { VK_LEFT } else { VK_RIGHT });
+        }
+        if matches!(self.m.dialog, Some(Dialog::Map(_))) {
+            return self.map_wheel(x, y, by);
+        }
+        if matches!(self.m.dialog, Some(Dialog::Kit(_))) {
+            return self.kit_wheel(by);
         }
         if self.m.dialog.is_some() {
             return;
@@ -2892,6 +3070,7 @@ impl App {
         }
         let d = -by as f32 / 120.0 * view::ROW * 3.0;
         match self.part_of(x, y) {
+            Some(Part::View) if media => return self.loud(louder),
             Some(Part::Tree) if self.mods() & S != 0 => self.m.tree_aside.to += d,
             Some(Part::Tree) => self.m.tree_scroll.to += d,
             Some(Part::Pane(n)) => {
@@ -2949,15 +3128,12 @@ impl App {
             return self.edit_key(k, mods);
         }
         if self.m.dialog.is_some() {
+            if self.map_key(k, mods) || self.kit_key(k) {
+                return true;
+            }
             match k {
                 VK_ESCAPE | VK_F1 => self.dialog(None),
                 VK_RETURN => self.accept(),
-                VK_BACK => {
-                    if let Some(Dialog::Map { way, .. }) = &self.m.dialog {
-                        let n = way.len().saturating_sub(1);
-                        self.map_step(Some(n), None);
-                    }
-                }
                 VK_RIGHT => {
                     if let Some(Dialog::Tour(n)) = self.m.dialog {
                         self.guide((n + 1).min(tour::LAST), false);
@@ -3069,6 +3245,9 @@ impl App {
         let (word, sel) = (mods & C != 0, mods & S != 0);
         let field = self.m.edit.as_ref().map(|e| e.0.clone()).unwrap();
         let modal = self.m.dialog.is_some();
+        if field == Field::Kit && k != VK_SPACE && self.kit_key(k) {
+            return true;
+        }
         match k {
             VK_ESCAPE if modal => {
                 self.dialog(None);
@@ -3269,6 +3448,10 @@ impl App {
                     let (at, len) = p.time();
                     let now = Some((at, len, p.playing()));
                     if now != self.m.play {
+                        // The speed holds only for what is open already.
+                        if self.m.play.is_some_and(|p| p.1 == 0.0) {
+                            p.set(self.m.saved.loud, self.m.saved.mute, self.m.saved.again, self.m.pace);
+                        }
                         self.m.play = now;
                         self.touch(Part::View);
                         if self.m.big {
@@ -3349,25 +3532,6 @@ impl App {
         }
         self.held = None;
     }
-    /// Back to a step of the map, or into one of its boxes. A file is shown in its folder.
-    fn map_step(&mut self, back: Option<usize>, into: Option<usize>) {
-        let Some(Dialog::Map { path, all: Some(all), way, .. }) = &mut self.m.dialog else { return };
-        way.truncate(back.unwrap_or(way.len()));
-        if let Some((k, n)) = into.and_then(|k| Some((k, all.at(way)?.kids.get(k)?))) {
-            if n.name.is_empty() {
-                return;
-            }
-            if !n.folder {
-                let p = join(&map_path(path, Some(all), way), &n.name);
-                self.dialog(None);
-                return self.works.resolve(self.m.active, p);
-            }
-            way.push(k);
-        }
-        self.m.hover = None;
-        let _ = fade(&self.layers[5].visual, Some(0.35), 1.0, Duration::from_millis(150), Duration::ZERO);
-        self.touch(Part::Over);
-    }
     fn drag(&mut self, x: f32, y: f32, paths: &[String], keys: MODIFIERKEYS_FLAGS) -> DROPEFFECT {
         if !std::mem::replace(&mut self.m.carrying, true) {
             self.touch(Part::Over);
@@ -3431,24 +3595,9 @@ impl App {
 }
 /// How big a picture is, its pixels, and where the pointer holds it.
 type Hand = ((i32, i32), Vec<u8>, (i32, i32));
-/// The folder a map shows.
-fn map_path(root: &str, all: Option<&Node>, way: &[usize]) -> String {
-    let (mut p, mut at) = (root.to_string(), all);
-    for k in way {
-        let Some(n) = at.and_then(|n| n.kids.get(*k)) else { break };
-        p = join(&p, &n.name);
-        at = Some(n);
-    }
-    p
-}
-/// What can be done with a folder that is not in the list.
-fn about(p: String) -> [(Line, Act); 4] {
-    [
-        (Line::new(""), Act::None),
-        (Line::new(t("Copy the path", "Скопировать путь")), Act::CopyPath(p.clone())),
-        (Line::new(t("Add to favourites", "Добавить в избранное")), Act::Favour(p.clone())),
-        (Line::new(t("Properties", "Свойства")), Act::Properties(p)),
-    ]
+/// Another window of ours, in this folder.
+fn new_window(dir: &str) {
+    let _ = std::env::current_exe().and_then(|e| std::process::Command::new(e).arg("--files").arg(if dir.is_empty() { "::" } else { dir }).spawn());
 }
 /// `%APPDATA%` and the like in a typed path. What is not known stays as it is.
 fn expand(s: &str) -> String {
@@ -4007,6 +4156,9 @@ pub fn run(path: &str) -> Result<()> {
             lay: Default::default(),
             waits: [None; 2],
             above: false,
+            hot: [false; 6],
+            field: None,
+            sized: (0.0, 0.0),
             second: None,
         };
         app.m.labels = more::read_labels();

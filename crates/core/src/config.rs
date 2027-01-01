@@ -200,12 +200,23 @@ pub struct Tools {
     pub ways: String,
     /// After how many minutes without anybody the clock covers the screen; 0: never.
     pub rest: u32,
+    /// Below the clock then lies a landscape, by the weather and the time of the day, see `vista`.
+    pub vista: Vista,
+    pub land: bool,
+    /// It moves.
+    pub alive: bool,
+    /// Screens whose pixels wear out: nothing bright stays in one place, neither then nor on the bar.
+    pub spare: bool,
     /// New downloads go to their folders, see `sorting`: whether, the folder of each kind, and rules of one's own.
     pub sort: bool,
     pub sorts: Vec<(String, String)>,
     pub sort_own: String,
     pub off: Off,
 }
+choice!(
+    /// What there is to see below the clock of the rest screen.
+    Vista { Forest, City, Mountains, Sea, Village, Any }
+);
 choice!(
     /// What a timer does with the computer in the end.
     End { Sleep, ShutDown, Restart, Hibernate, SignOut, Lock }
@@ -262,7 +273,20 @@ fn the_time_until_then() {
 }
 impl Default for Tools {
     fn default() -> Self {
-        Self { sound: true, zones: true, ways: crate::zones::USUAL.into(), rest: 10, sort: false, sorts: vec![], sort_own: String::new(), off: Off::default() }
+        Self {
+            sound: true,
+            zones: true,
+            ways: crate::zones::USUAL.into(),
+            rest: 10,
+            vista: Vista::Any,
+            land: true,
+            alive: true,
+            spare: true,
+            sort: false,
+            sorts: vec![],
+            sort_own: String::new(),
+            off: Off::default(),
+        }
     }
 }
 
@@ -294,6 +318,8 @@ pub struct General {
     pub tile_keys: bool,
     /// Holding the Windows key down shows what goes with it.
     pub hint_key: bool,
+    /// Ctrl+Alt+Esc ends a program that got stuck, also in a game.
+    pub stuck_key: bool,
     pub clock: Clock,
     pub week_starts_monday: bool,
     pub welcomed: bool,
@@ -509,6 +535,7 @@ impl Default for General {
             top_key: true,
             tile_keys: true,
             hint_key: true,
+            stuck_key: true,
             clock: Clock::Auto,
             week_starts_monday: true,
             welcomed: false,

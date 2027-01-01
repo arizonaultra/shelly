@@ -686,6 +686,10 @@ pub struct Saved {
     pub versions: bool,
     /// Compare every copy with its original.
     pub verify: bool,
+    /// How loud films and sounds are in the preview, 0 to 1, whether they are silent, and whether they begin anew.
+    pub loud: f32,
+    pub mute: bool,
+    pub again: bool,
     pub templates: Vec<Template>,
     /// What is looked at fills the screen.
     pub look_full: bool,
@@ -702,6 +706,8 @@ pub struct Saved {
     pub pins: Vec<String>,
     /// Files put aside to be taken somewhere together.
     pub shelf: Vec<String>,
+    /// After a program was removed, its traces in the registry are looked for, too.
+    pub registry: bool,
     /// The desktop, downloads and the like were put among them. Taken out again, they stay out.
     pub homely: bool,
     /// Folders seen lately, the last one first.
@@ -738,6 +744,9 @@ impl Default for Saved {
             films: true,
             versions: true,
             verify: false,
+            loud: 1.0,
+            mute: false,
+            again: false,
             look_full: true,
             templates: vec![Template { name: "Video".into(), folders: ["SOURCE", "RENDER", "PROJECT"].map(String::from).into() }],
             shapes: vec![],
@@ -747,6 +756,7 @@ impl Default for Saved {
             rules: vec![],
             pins: vec![],
             shelf: vec![],
+            registry: false,
             homely: false,
             recent: vec![],
             tabs: Default::default(),

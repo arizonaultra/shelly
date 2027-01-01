@@ -294,6 +294,20 @@ impl Ink<'_, '_> {
         };
         self.p.fill(part, if cmd == Cmd::Dual { 0.0 } else { 3.0 }, col);
     }
+    /// What takes up the space here: a tiny picture of the map.
+    fn map_switch(&mut self, x: f32, y: f32, h: f32, able: bool) {
+        let pal = self.m.pal;
+        let r = rect(x, y, 32.0, h);
+        if able {
+            let lit = self.lit(r, Hit::Do(Cmd::Map));
+            self.p.fill(r, 7.0, pal.track.alpha(pal.track.a * lit));
+        }
+        let col = if able { pal.text } else { pal.faint.alpha(pal.faint.a * 0.6) };
+        let f = r.center(17.0, 13.0);
+        for b in [rect(f.x, f.y, 9.0, f.h), rect(f.x + 10.5, f.y, 6.5, 7.0), rect(f.x + 10.5, f.y + 8.5, 6.5, 4.5)] {
+            self.p.stroke(b, 2.0, 1.2, col);
+        }
+    }
     /// What marks and measures: arrows, bars, edges.
     pub fn mark(&self) -> Color {
         if self.m.saved.contrast {
@@ -541,7 +555,7 @@ fn top(i: &mut Ink, w: f32) {
     x += i.button(x, y, h, '\u{E72C}', "", Cmd::Refresh, true) + 7.0;
     let any = !tab.sel.is_empty();
     let real = !tab.path.is_empty() || tab.found.is_some();
-    let right = w - 3.0 * 46.0 - 7.0 * 32.0 - 24.0;
+    let right = w - 3.0 * 46.0 - 8.0 * 32.0 - 24.0;
     let buttons = [
         ('\u{E8F4}', t("New folder", "Новая папка"), Cmd::NewFolder, !tab.path.is_empty()),
         ('\u{E8C8}', t("Copy", "Копировать"), Cmd::Copy, any && real),
@@ -570,6 +584,8 @@ fn top(i: &mut Ink, w: f32) {
         i.button(x, y, h, '\u{E8DE}', "", Cmd::MoveTo, any && real);
     }
     let mut x = right + 8.0;
+    i.map_switch(x, y, h, !tab.path.is_empty() || m.disk().is_some());
+    x += 32.0;
     let grid = tab.grid;
     x += i.button(x, y, h, if grid { '\u{E8FD}' } else { '\u{F0E2}' }, "", if grid { Cmd::Details } else { Cmd::Grid }, true);
     for (c, on) in [(Cmd::Tree, m.saved.tree), (Cmd::Dual, m.saved.dual), (Cmd::View, m.saved.view)] {
@@ -939,7 +955,11 @@ fn pane(i: &mut Ink, n: usize, w: f32, h: f32) {
     let shifts = if tab.grid || tab.found.is_some() { Default::default() } else { m.folds[n].shifts(&m.lines(n)) };
     let (from, to) = shifts.seen(from, to, tab.rows.len());
     let mut under = None;
-    let spot = |k: usize| place(m, tab, k, w).offset(0.0, b.y - tab.scroll.at + shifts.of(k) + 9.0 * m.ease.fresh(n));
+    let flow = &m.flows[n];
+    let spot = |k: usize| {
+        let (dx, dy) = if flow.moving() { tab.rows.get(k).map_or((0.0, 0.0), |r| flow.offset(&r.e.path)) } else { (0.0, 0.0) };
+        place(m, tab, k, w).offset(dx, dy + b.y - tab.scroll.at + shifts.of(k) + 9.0 * m.ease.fresh(n))
+    };
     for (g, h) in tab.heads.iter().enumerate() {
         let r = spot(h.row);
         let r = rect(6.0, r.y - GROUP - if tab.grid { 3.0 } else { 0.0 }, w - 12.0, GROUP);
@@ -997,7 +1017,7 @@ fn pane(i: &mut Ink, n: usize, w: f32, h: f32) {
         if active && m.focused && tab.focus.as_ref() == Some(&row.e.path) && !on {
             i.p.stroke(bg.inset(0.5, 0.5), 6.0, 1.0, pal.line);
         }
-        let faded = if m.cut.contains(&row.e.path) || row.e.hidden { 0.45 } else { 1.0 };
+        let faded = if m.cut.contains(&row.e.path) || row.e.hidden { 0.45 } else { 1.0 } * flow.part(&row.e.path);
         let col = pal.text.alpha(faded);
         let field = Field::Name(row.e.path.clone());
         let editing = active && m.edit.as_ref().is_some_and(|e| e.0 == field);
@@ -1219,17 +1239,8 @@ fn preview(i: &mut Ink, w: f32, h: f32) {
         }
     }
     let mut y = s.bottom() + 8.0;
-    if let Some((at, len, _)) = m.play.filter(|_| media) {
-        let bar = rect(14.0, y + 5.0, w - 28.0, 4.0);
-        i.spots.push((rect(bar.x, y, bar.w, 14.0), Hit::Seek));
-        i.p.fill(bar, 2.0, pal.track);
-        let k = if len > 0.0 { (at / len).clamp(0.0, 1.0) } else { 0.0 };
-        i.p.fill(rect(bar.x, bar.y, bar.w * k, 4.0), 2.0, i.mark());
-        i.p.circle(bar.x + bar.w * k, bar.cy(), 6.0, i.mark());
-        let clock = |s: f32| format!("{}:{:02}", s as u32 / 60, s as u32 % 60);
-        i.small(&clock(at), rect(14.0, y + 13.0, 80.0, 18.0), pal.dim, Align::Left);
-        i.small(&clock(len), rect(w - 94.0, y + 13.0, 80.0, 18.0), pal.dim, Align::Right);
-        y += 34.0;
+    if media && words.is_none() {
+        y += film_bar(i, &e, rect(14.0, y, w - 28.0, 0.0), pal.text, pal.dim, pal.track);
     }
     let nh = i.p.height(&e.name, 14.0, 600, w - 28.0).min(58.0);
     let nr = rect(14.0, y, w - 28.0, nh);
@@ -1271,6 +1282,54 @@ fn preview(i: &mut Ink, w: f32, h: f32) {
         i.p.text(s, rect(14.0, y, w - 28.0, lh), TextStyle { size: 12.0, weight: 400, align: Align::Left, color: pal.dim, wrap: true });
         y += lh + 3.0;
     }
+}
+
+/// The way through a film, and below it what can be done with it. Returns how high that is.
+pub fn film_bar(i: &mut Ink, e: &Entry, r: Rect, text: Color, dim: Color, track: Color) -> f32 {
+    let m = i.m;
+    // Before it runs its length is known from the list.
+    let (at, len, goes) = m.play.unwrap_or((0.0, m.film(e).map_or(0.0, |f| f.ms as f32 / 1000.0), false));
+    let clock = |s: f32| format!("{}:{:02}", s as u32 / 60, s as u32 % 60);
+    let mut line = rect(r.x, r.y, r.w, 22.0);
+    let cw = i.p.measure(&clock(len.max(at)), 12.0, 400).max(28.0) + 6.0;
+    i.small(&clock(at), line.cut_left(cw), dim, Align::Left);
+    i.small(&clock(len), line.cut_right(cw), dim, Align::Right);
+    i.spots.push((line, Hit::Seek));
+    slide(i, line.inset(6.0, 0.0), if len > 0.0 { at / len } else { 0.0 }, track, m.hover == Some(Hit::Seek));
+    let mut keys = rect(r.x, r.y + 26.0, r.w, 32.0);
+    let key = |i: &mut Ink, r: Rect, k: FilmKey, glyph: char, size: f32, on: bool| {
+        let lit = i.lit(r, Hit::Film(k));
+        i.p.fill(r, 8.0, text.alpha(0.12 * lit));
+        i.p.icon(glyph, r, size, if on { i.mark() } else { dim.mix(text, lit) });
+    };
+    // Where there is little room the volume gets a line of its own.
+    let two = r.w < 330.0;
+    key(i, keys.cut_left(34.0), FilmKey::Go, if goes { '\u{E769}' } else { '\u{E768}' }, 16.0, true);
+    for (k, glyph) in [(FilmKey::Stop, '\u{E71A}'), (FilmKey::Back, '\u{E892}'), (FilmKey::On, '\u{E893}')] {
+        key(i, keys.cut_left(32.0), k, glyph, 13.0, false);
+    }
+    key(i, keys.cut_left(32.0), FilmKey::Again, '\u{E8EE}', 13.0, m.saved.again);
+    let pace = keys.cut_left(46.0);
+    let lit = i.lit(pace, Hit::Film(FilmKey::Pace));
+    i.p.fill(pace, 8.0, text.alpha(0.12 * lit));
+    let word = format!("{}×", m.pace).replace('.', if m.ru { "," } else { "." });
+    i.p.text(&word, pace, st(12.5, 600, if m.pace != 1.0 { i.mark() } else { dim.mix(text, lit) }, Align::Center));
+    let mut loud = if two { rect(r.x, r.y + 58.0, r.w, 30.0) } else { keys.cut_right(150.0_f32.min(keys.w - 8.0)) };
+    let silent = m.saved.mute || m.saved.loud <= 0.0;
+    key(i, loud.cut_left(32.0), FilmKey::Mute, if silent { '\u{E74F}' } else { '\u{E767}' }, 14.0, false);
+    i.spots.push((loud, Hit::Loud));
+    slide(i, loud.inset(8.0, 0.0), if silent { 0.0 } else { m.saved.loud }, track, m.hover == Some(Hit::Loud));
+    if two {
+        96.0
+    } else {
+        66.0
+    }
+}
+fn slide(i: &Ink, r: Rect, k: f32, track: Color, over: bool) {
+    let (bar, k) = (rect(r.x, r.cy() - 2.0, r.w, 4.0), k.clamp(0.0, 1.0));
+    i.p.fill(bar, 2.0, track);
+    i.p.fill(rect(bar.x, bar.y, bar.w * k, 4.0), 2.0, i.mark());
+    i.p.circle(bar.x + bar.w * k, bar.cy(), if over { 7.0 } else { 5.5 }, i.mark());
 }
 
 const NOTE: char = '\u{E70B}';
@@ -1330,7 +1389,7 @@ fn over(i: &mut Ink, w: f32, h: f32) {
         Dialog::Project { .. } => (520.0, 420.0),
         Dialog::Folders { names, .. } => (460.0, 144.0 + names.len().min(LINES) as f32 * 36.0),
         Dialog::Tour(_) => return,
-        Dialog::Map { .. } => (w - 80.0, h - 72.0),
+        Dialog::Map(_) | Dialog::Kit(_) => (w - 40.0, h - 40.0),
         Dialog::Help => (860.0, 72.0 + help().len().div_ceil(2) as f32 * 22.0),
     };
     let mut r = rect(0.0, 0.0, w, h).center(size.0.min(w - 24.0), size.1.min(h - 24.0));
@@ -1346,7 +1405,7 @@ fn over(i: &mut Ink, w: f32, h: f32) {
         Dialog::Convert { items, .. } => format!("{}: {}", t("Convert pictures", "Конвертировать картинки"), items.len()),
         Dialog::Folders { .. } => t("New folders", "Новые папки").into(),
         Dialog::Help => t("Keys", "Горячие клавиши").into(),
-        Dialog::Tour(_) | Dialog::Map { .. } => String::new(),
+        Dialog::Tour(_) | Dialog::Map(_) | Dialog::Kit(_) => String::new(),
         Dialog::SetName => t("Save the tabs as a set", "Сохранить вкладки как набор").into(),
         Dialog::Clash { plan, .. } => format!("{}: {}", t("Such names are there already", "Такие имена там уже есть"), plan.clashes.len()),
         Dialog::Jump { .. } => Cmd::Jump.name().into(),
@@ -1356,8 +1415,11 @@ fn over(i: &mut Ink, w: f32, h: f32) {
         },
         Dialog::Project { .. } => t("New project", "Новый проект").into(),
     };
-    if let Dialog::Map { path, read, all, way, .. } = d {
-        return panels::map(i, r, path, *read, all.as_ref(), way);
+    if let Dialog::Map(c) = d {
+        return map::draw(i, r, c);
+    }
+    if let Dialog::Kit(k) = d {
+        return kit::draw(i, k);
     }
     i.p.text(&head, r.cut_top(28.0), st(17.0, 600, pal.text, Align::Left));
     r.cut_top(8.0);
@@ -1373,7 +1435,7 @@ fn over(i: &mut Ink, w: f32, h: f32) {
             }
             return;
         }
-        Dialog::Tour(_) | Dialog::Map { .. } => return,
+        Dialog::Tour(_) | Dialog::Map(_) | Dialog::Kit(_) => return,
         Dialog::Sync { way, exact } => able = panels::sync(i, &mut r, *way, *exact),
         Dialog::Search { q } => able = panels::query(i, &mut r, q),
         Dialog::Convert { items, make } => panels::convert(i, &mut r, items, make),

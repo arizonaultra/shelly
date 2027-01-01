@@ -154,6 +154,8 @@ pub struct Motion {
     pub speed: Speed,
     /// Windows' "Animation effects" is off: everything arrives at once.
     pub reduced: bool,
+    /// Something follows the hand right now: what is painted for it may not lag behind.
+    pub held: bool,
 }
 
 impl Motion {
@@ -195,6 +197,14 @@ impl Motion {
     }
     pub fn content_out(&self) -> Duration {
         self.time(80.0)
+    }
+    /// One look of something turning into another in the same place.
+    pub fn blend(&self) -> Duration {
+        if self.held {
+            Duration::ZERO
+        } else {
+            self.time(120.0)
+        }
     }
     pub fn popover(&self) -> Duration {
         self.time(140.0)

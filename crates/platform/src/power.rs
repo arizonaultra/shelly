@@ -80,6 +80,9 @@ pub fn mode() -> Option<Mode> {
     }
 }
 pub fn set_mode(m: Mode) -> bool {
+    if crate::util::trial() {
+        return false;
+    }
     unsafe {
         let Some(f) = powrprof(s!("PowerSetActiveOverlayScheme")) else { return false };
         // The id is passed by value; on 64-bit Windows that means a pointer to a copy.
@@ -123,7 +126,7 @@ pub fn plans() -> Vec<Plan> {
     }
 }
 pub fn set_plan(id: u128) -> bool {
-    unsafe { PowerSetActiveScheme(None, Some(&GUID::from_u128(id))).is_ok() }
+    !crate::util::trial() && unsafe { PowerSetActiveScheme(None, Some(&GUID::from_u128(id))).is_ok() }
 }
 
 /// One screen whose brightness can be changed, 0–1.

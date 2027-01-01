@@ -14,6 +14,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+/// A copy that is only tried out (`SMOOTH_TEST`) leaves the sound and the power of the computer alone.
+pub fn trial() -> bool {
+    std::env::var_os("SMOOTH_TEST").is_some()
+}
 pub fn hwnd(h: isize) -> HWND {
     HWND(h as _)
 }

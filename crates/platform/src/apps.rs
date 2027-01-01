@@ -144,6 +144,38 @@ fn entries() -> Vec<Entry> {
     }
     out
 }
+/// A program that can be removed, with what Windows says about it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Program {
+    pub entry: Entry,
+    pub maker: String,
+    pub version: String,
+    /// In bytes, as its installer has written it down.
+    pub size: u64,
+    /// `20261231`, or nothing.
+    pub date: String,
+}
+pub fn programs() -> Vec<Program> {
+    let mut v: Vec<Program> = entries()
+        .into_iter()
+        .filter_map(|entry| {
+            let (root, list) = LISTS[entry.key.get(..1)?.parse::<usize>().ok()?];
+            let at = format!("{list}\\{}", &entry.key[1..]);
+            let text = |v| reg_text(root, &at, v).unwrap_or_default();
+            let size = reg_u32(root, &at, "EstimatedSize").unwrap_or(0) as u64 * 1024;
+            Some(Program { maker: text("Publisher"), version: text("DisplayVersion"), date: text("InstallDate"), size, entry })
+        })
+        .collect();
+    v.sort_by_key(|p| p.entry.name.to_lowercase());
+    // Some write themselves down twice.
+    v.dedup_by(|a, b| a.entry.name == b.entry.name && a.entry.command == b.entry.command);
+    v
+}
+/// Where an entry is in the registry, and whether it is there for everybody.
+pub fn place_of(e: &Entry) -> Option<(bool, String)> {
+    let (root, list) = LISTS.get(e.key.get(..1)?.parse::<usize>().ok()?)?;
+    Some((*root == HKEY_LOCAL_MACHINE, format!("{list}\\{}", &e.key[1..])))
+}
 /// Whether an entry is still in the list.
 pub fn listed(e: &Entry) -> bool {
     let list = e.key.get(..1).and_then(|n| LISTS.get(n.parse::<usize>().ok()?));
@@ -526,6 +558,8 @@ impl Drop for Source {
 fn known_dir(id: &GUID) -> Option<PathBuf> {
     unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok().map(take).filter(|p| !p.is_empty()).map(PathBuf::from) }
 }
+/// The number of the downloads in the list below.
+pub const DOWNLOADS: usize = 1;
 /// The desktop, downloads, documents, pictures, videos and music of whoever is signed in, wherever
 /// they were moved to. The number says which is which.
 pub fn personal_dirs() -> Vec<(usize, String)> {

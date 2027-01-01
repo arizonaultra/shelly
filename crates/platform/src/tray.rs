@@ -5,6 +5,7 @@ use crate::util::{hwnd, id, text};
 use crate::Post;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
@@ -146,7 +147,40 @@ fn apply(list: &mut Vec<Icon>, r: &Request, image: impl Fn(isize) -> Option<Pixe
     }
 }
 
+/// Explorer steps in front of our window now and then, above all while its taskbar is being hidden. An icon sent at that
+/// moment reaches Explorer alone and we never hear of it, so the programs are asked once more.
+struct Asking {
+    since: Instant,
+    last: Instant,
+    /// Somebody else was in front since the last time.
+    missed: bool,
+}
+impl Asking {
+    fn new(now: Instant) -> Self {
+        Self { since: now, last: now, missed: false }
+    }
+    /// Look again every now and then: is it time to ask? Every program answers, so not often.
+    fn due(&mut self, now: Instant, behind: bool, none: bool) -> bool {
+        self.missed |= behind;
+        let young = now - self.since < Duration::from_secs(60);
+        let pause = Duration::from_secs(if young { 5 } else { 600 });
+        let yes = (self.missed || none && young) && now - self.last >= pause;
+        if yes {
+            (self.last, self.missed) = (now, false);
+        }
+        yes
+    }
+}
+/// Marks the question as ours, so that we do not take it for a new taskbar of Explorer's ourselves.
+pub const OURS: usize = 0x5E11;
+fn ask() {
+    unsafe {
+        let _ = SendNotifyMessageW(HWND_BROADCAST, RegisterWindowMessageW(w!("TaskbarCreated")), WPARAM(OURS), LPARAM(0));
+    }
+}
+
 struct Host {
+    asking: Asking,
     icons: Vec<Icon>,
     post: Post<Event>,
 }
@@ -229,7 +263,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             }
             WM_TIMER => {
                 // Explorer raises its own window now and then; whoever is in front gets the icons.
-                if FindWindowW(w!("Shell_TrayWnd"), None).is_ok_and(|f| f != h) {
+                let behind = FindWindowW(w!("Shell_TrayWnd"), None).is_ok_and(|f| f != h);
+                if behind {
                     let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                 }
                 let dead = HOST.with_borrow_mut(|host| {
@@ -240,6 +275,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 });
                 if let Some((p, i)) = dead {
                     p(Event::Icons(i));
+                }
+                let due = HOST.with_borrow_mut(|host| {
+                    let host = host.as_mut()?;
+                    let none = !host.icons.iter().any(|i| !i.of_windows());
+                    Some(host.asking.due(Instant::now(), behind, none))
+                });
+                if due == Some(true) {
+                    ask();
                 }
                 LRESULT(0)
             }
@@ -268,7 +311,7 @@ pub fn start(post: Post<Event>) {
         let Ok(hi) = GetModuleHandleW(None) else { return };
         let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: w!("Shell_TrayWnd"), ..Default::default() };
         RegisterClassW(&wc);
-        HOST.set(Some(Host { icons: vec![], post }));
+        HOST.set(Some(Host { asking: Asking::new(Instant::now()), icons: vec![], post }));
         let Ok(h) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Shell_TrayWnd"), None, WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None) else { return };
         // Programs look for the notification area inside.
         let _ = CreateWindowExW(Default::default(), w!("Static"), None, WS_CHILD, 0, 0, 0, 0, Some(h), None, Some(hi.into()), None);
@@ -285,7 +328,7 @@ pub fn start(post: Post<Event>) {
         let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         WINDOW.store(id(h), Relaxed);
         SetTimer(Some(h), RAISE, 2000, None);
-        let _ = SendNotifyMessageW(HWND_BROADCAST, RegisterWindowMessageW(w!("TaskbarCreated")), WPARAM(0), LPARAM(0));
+        ask();
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             DispatchMessageW(&m);
@@ -413,6 +456,19 @@ mod tests {
         assert_eq!(go(&mut l, named(ADD, 67296, NIS_HIDDEN.0)), Some(true));
         assert_eq!(go(&mut l, named(MODIFY, 0, 0)), Some(true), "it comes out of hiding");
         assert_eq!((l.len(), l[0].hwnd, l[0].hidden), (1, 67296, false));
+    }
+    #[test]
+    fn programs_are_asked_again_but_not_all_the_time() {
+        let t = Instant::now();
+        let at = |s: u64| t + Duration::from_secs(s);
+        let mut a = Asking::new(t);
+        assert!(!a.due(at(2), true, false), "they still answer the first time");
+        assert!(a.due(at(6), false, false), "it was missed a moment ago");
+        assert!(!a.due(at(20), false, false), "nothing was missed since");
+        assert!(a.due(at(22), false, true), "not one came");
+        assert!(!a.due(at(120), true, true));
+        assert!(a.due(at(640), false, false));
+        assert!(!a.due(at(1300), false, true), "there may be none at all");
     }
     #[test]
     fn rubbish_is_refused() {

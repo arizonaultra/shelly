@@ -23,12 +23,14 @@ mod rest;
 mod search;
 mod setup;
 mod state;
+mod stuck;
 mod surface;
 mod take;
 mod ui;
 mod uia;
 mod update;
 mod views;
+mod vista;
 mod win;
 mod zones;
 

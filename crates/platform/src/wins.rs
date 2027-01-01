@@ -47,7 +47,7 @@ pub struct Lister {
     owners: RefCell<HashMap<isize, Owner>>,
 }
 
-fn class(h: HWND) -> String {
+pub(crate) fn class(h: HWND) -> String {
     let mut b = [0u16; 128];
     let n = unsafe { GetClassNameW(h, &mut b) };
     String::from_utf16_lossy(&b[..n.max(0) as usize])
@@ -134,6 +134,17 @@ fn owner_of(h: HWND) -> Owner {
         }
         Owner { aumid: window_aumid(h).or_else(|| process_aumid(pid)).unwrap_or_default(), exe: process_path(pid).unwrap_or_default(), pid }
     }
+}
+
+/// Whose window it is; for a store app not the frame around it.
+pub fn shown_by(h: HWND) -> u32 {
+    let mut p = pid(h);
+    if class(h) == "ApplicationFrameWindow" {
+        if let Ok(c) = unsafe { FindWindowExW(Some(h), None, w!("Windows.UI.Core.CoreWindow"), None) } {
+            p = pid(c);
+        }
+    }
+    p
 }
 
 impl Lister {

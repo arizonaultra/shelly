@@ -1,9 +1,14 @@
 //! Devices shared by the whole process, and surfaces to paint on.
+use crate::effect::Effect;
+use crate::glass::span;
 use crate::painter::{Painter, Shared};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::Arc;
+use std::time::Duration;
 use windows::core::*;
-use windows::Foundation::Size;
+use windows::Foundation::{Size, TypedEventHandler};
 use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
 use windows::Win32::Foundation::{HMODULE, POINT};
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -25,6 +30,8 @@ pub struct Gfx {
     pub shared: Rc<Shared>,
     /// Bumped when the graphics device is replaced; every surface must be painted again.
     generation: Cell<u64>,
+    /// One picture turning into another, as it is and behind a mask.
+    blends: [OnceCell<CompositionEffectFactory>; 2],
 }
 
 /// Painting happens on the processor: a page is a few milliseconds of work, once, and every
@@ -53,7 +60,16 @@ impl Gfx {
             let d3d = d3d_device()?;
             let device = factory.CreateDevice(&d3d.cast::<IDXGIDevice>()?)?;
             let surfaces = compositor.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&device)?;
-            Ok(Rc::new(Gfx { compositor, shared: Rc::new(Shared::new(&factory)?), factory, device: RefCell::new(device), d3d: RefCell::new(d3d), surfaces, generation: Cell::new(1) }))
+            Ok(Rc::new(Gfx {
+                compositor,
+                shared: Rc::new(Shared::new(&factory)?),
+                factory,
+                device: RefCell::new(device),
+                d3d: RefCell::new(d3d),
+                surfaces,
+                generation: Cell::new(1),
+                blends: Default::default(),
+            }))
         }
     }
     /// Only what is needed to measure text.
@@ -92,6 +108,19 @@ impl Gfx {
             }
         }
     }
+    fn blend(&self, masked: bool) -> Result<CompositionEffectBrush> {
+        let slot = &self.blends[masked as usize];
+        if slot.get().is_none() {
+            let from = |n: &HSTRING| CompositionEffectSourceParameter::Create(n)?.cast();
+            let mut e = Effect::blend(from(h!("old"))?, from(h!("new"))?);
+            if masked {
+                e = Effect::masked(e.cast()?, from(h!("mask"))?);
+            }
+            let props = windows_collections::IIterable::<HSTRING>::from(vec![HSTRING::from("Mix.Weight")]);
+            let _ = slot.set(self.compositor.CreateEffectFactoryWithProperties(&e, &props)?);
+        }
+        slot.get().unwrap().CreateBrush()
+    }
     pub fn layer(self: &Rc<Self>) -> Result<Layer> {
         Ok(Layer {
             visual: self.compositor.CreateSpriteVisual()?,
@@ -100,6 +129,8 @@ impl Gfx {
             surface: RefCell::new(None),
             size: Cell::new((0, 0)),
             painted: Cell::new(0),
+            blending: Default::default(),
+            home: Default::default(),
         })
     }
     /// Paint into memory instead of on screen. Pixels are premultiplied BGRA.
@@ -138,9 +169,82 @@ pub struct Layer {
     surface: RefCell<Option<CompositionDrawingSurface>>,
     size: Cell<(i32, i32)>,
     painted: Cell<u64>,
+    blending: Arc<AtomicBool>,
+    home: RefCell<Option<CompositionMaskBrush>>,
 }
 
 impl Layer {
+    /// Paint something else in the same place: what was there turns into it. While that is still going on
+    /// it is simply painted, so whoever is fast never waits.
+    pub fn repaint(&self, w: f32, h: f32, scale: f32, time: Duration, draw: impl FnOnce(&mut Painter)) -> Result<()> {
+        if time.is_zero() || self.blending.load(Relaxed) || self.stale() {
+            return self.paint(w, h, scale, draw);
+        }
+        let old = self.surface.borrow_mut().take();
+        let done = self.paint(w, h, scale, draw);
+        if let Some(old) = old.filter(|_| done.is_ok()) {
+            // Without it the new one is just there.
+            let _ = self.turn(&old, time);
+        }
+        done
+    }
+    fn turn(&self, old: &CompositionDrawingSurface, time: Duration) -> Result<()> {
+        let c = &self.gfx.compositor;
+        let was = c.CreateSurfaceBrushWithSurface(old)?;
+        was.SetStretch(self.brush.Stretch()?)?;
+        was.SetHorizontalAlignmentRatio(0.0)?;
+        was.SetVerticalAlignmentRatio(0.0)?;
+        let home = self.home.borrow().clone();
+        let b = self.gfx.blend(home.is_some())?;
+        b.SetSourceParameter(h!("old"), &was)?;
+        b.SetSourceParameter(h!("new"), &self.brush)?;
+        let home: CompositionBrush = match home {
+            Some(m) => {
+                b.SetSourceParameter(h!("mask"), &m.Mask()?)?;
+                m.cast()?
+            }
+            None => self.brush.cast()?,
+        };
+        self.visual.SetBrush(&b)?;
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        a.InsertKeyFrame(0.0, 1.0)?;
+        a.InsertKeyFrameWithEasingFunction(1.0, 0.0, &c.CreateCubicBezierEasingFunction(Vector2 { X: 0.3, Y: 0.2 }, Vector2 { X: 0.4, Y: 1.0 })?)?;
+        a.SetDuration(span(time))?;
+        let batch = c.CreateScopedBatch(CompositionBatchTypes::Animation)?;
+        b.Properties()?.StartAnimation(h!("Mix.Weight"), &a)?;
+        batch.End()?;
+        self.blending.store(true, Relaxed);
+        let (busy, visual, b) = (self.blending.clone(), self.visual.clone(), b.cast::<CompositionBrush>()?);
+        batch.Completed(&TypedEventHandler::new(move |_, _| {
+            busy.store(false, Relaxed);
+            // It may wear another one by now.
+            if visual.Brush().is_ok_and(|x| x == b) {
+                visual.SetBrush(&home)?;
+            }
+            Ok(())
+        }))?;
+        Ok(())
+    }
+    /// Have what another one shows, which is not needed any more.
+    pub fn inherit(&self, from: &Layer) -> Result<()> {
+        if let Some(s) = from.surface.borrow_mut().take() {
+            self.brush.SetSurface(&s)?;
+            self.brush.SetStretch(CompositionStretch::None)?;
+            self.brush.SetHorizontalAlignmentRatio(0.0)?;
+            self.brush.SetVerticalAlignmentRatio(0.0)?;
+            self.visual.SetBrush(&self.brush)?;
+            *self.surface.borrow_mut() = Some(s);
+            self.size.set(from.size.get());
+            self.painted.set(from.painted.get());
+        }
+        Ok(())
+    }
+    /// Wear a mask, with this as what is behind it.
+    pub fn mask(&self, m: &CompositionMaskBrush) -> Result<()> {
+        m.SetSource(&self.brush)?;
+        *self.home.borrow_mut() = Some(m.clone());
+        self.visual.SetBrush(m)
+    }
     /// Paint `w`×`h` DIPs at `scale`. The surface is reused while the size stays the same.
     pub fn paint(&self, w: f32, h: f32, scale: f32, draw: impl FnOnce(&mut Painter)) -> Result<()> {
         let px = ((w * scale).ceil().max(1.0) as i32, (h * scale).ceil().max(1.0) as i32);
@@ -152,7 +256,9 @@ impl Layer {
                 self.brush.SetStretch(CompositionStretch::None)?;
                 self.brush.SetHorizontalAlignmentRatio(0.0)?;
                 self.brush.SetVerticalAlignmentRatio(0.0)?;
-                self.visual.SetBrush(&self.brush)?;
+                if self.home.borrow().is_none() {
+                    self.visual.SetBrush(&self.brush)?;
+                }
                 *slot = Some(s);
                 self.size.set(px);
             }

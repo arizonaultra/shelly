@@ -187,8 +187,9 @@ pub fn strip(i: &mut Ink, w: f32, h: f32) {
 }
 
 /// Where the file is, when it is as big as the window.
-pub fn look_stage(w: f32, h: f32) -> Rect {
-    rect(36.0, 36.0, w - 72.0, (h - 36.0 - 104.0).max(40.0))
+/// Films need room for their buttons.
+pub fn look_stage(w: f32, h: f32, media: bool) -> Rect {
+    rect(36.0, 36.0, w - 72.0, (h - 36.0 - if media { 138.0 } else { 104.0 }).max(40.0))
 }
 /// The other screen: nothing but the file and, small, its name.
 pub fn far(i: &mut Ink, w: f32, h: f32) {
@@ -223,7 +224,7 @@ pub fn look(i: &mut Ink, w: f32, h: f32) {
     let Some(e) = m.shown() else { return };
     let info = m.info.as_ref().filter(|x| x.path == e.path);
     let media = is_media(&e.name);
-    let s = look_stage(w, h);
+    let s = look_stage(w, h, media);
     let white = |a: f32| Color::WHITE.alpha(a);
     if let Some(text) = info.and_then(|x| x.text.as_ref()) {
         let s = s.center(s.w.min(980.0), s.h);
@@ -251,20 +252,11 @@ pub fn look(i: &mut Ink, w: f32, h: f32) {
             }
         }
     }
-    let mut foot = rect(36.0, h - 92.0, w - 72.0, 80.0);
-    if let Some((at, len, _)) = m.play.filter(|_| media) {
-        let mut r = foot.cut_top(24.0);
-        let clock = |s: f32| format!("{}:{:02}", s as u32 / 60, s as u32 % 60);
-        i.small(&clock(at), r.cut_left(52.0), white(0.7), Align::Left);
-        i.small(&clock(len), r.cut_right(52.0), white(0.7), Align::Right);
-        let bar = rect(r.x, r.cy() - 2.0, r.w, 4.0);
-        i.spots.push((rect(bar.x, r.y, bar.w, r.h), Hit::Seek));
-        let k = if len > 0.0 { (at / len).clamp(0.0, 1.0) } else { 0.0 };
-        i.p.fill(bar, 2.0, white(0.2));
-        i.p.fill(rect(bar.x, bar.y, bar.w * k, 4.0), 2.0, i.mark());
-        i.p.circle(bar.x + bar.w * k, bar.cy(), 6.5, i.mark());
-    } else {
-        foot.cut_top(12.0);
+    let mut foot = rect(36.0, h - if media { 126.0 } else { 80.0 }, w - 72.0, 126.0);
+    if media {
+        let q = rect(foot.x, foot.y, foot.w.min(1100.0), 66.0);
+        view::film_bar(i, &e, q.offset((foot.w - q.w) / 2.0, 0.0), Color::WHITE, white(0.7), white(0.2));
+        foot.cut_top(64.0);
     }
     i.p.text(&e.name, foot.cut_top(26.0), st(15.0, 600, Color::WHITE, Align::Center));
     let mut facts = info.map(|x| x.facts.clone()).unwrap_or_default();
@@ -595,147 +587,6 @@ pub fn project(i: &mut Ink, r: &mut Rect, pick: usize, bad: bool, name: &str) {
     if m.saved.templates.len() > 1 {
         let s = t("Remove this template", "Убрать этот шаблон");
         chip(i, r.x, r.bottom() - 30.0, 28.0, s, false, Hit::Unpick(pick));
-    }
-}
-/// Each folder has a colour of its own, and what is in it a lighter one.
-fn tint(pal: &Palette, k: usize, folder: bool, inner: bool) -> Color {
-    let hue = if folder { [205.0, 262.0, 172.0, 28.0, 330.0, 95.0, 232.0, 355.0][k % 8] } else { 225.0 };
-    let (s, l) = match (pal.dark, folder) {
-        (true, true) => (0.34, 0.27),
-        (true, false) => (0.07, 0.24 + (k % 3) as f32 * 0.025),
-        (false, true) => (0.45, 0.80),
-        (false, false) => (0.14, 0.86 - (k % 3) as f32 * 0.025),
-    };
-    let c = Color::from_hsl(hue, s, l);
-    if inner {
-        c.mix(Color::WHITE, if pal.dark { 0.11 } else { 0.35 })
-    } else {
-        c
-    }
-}
-fn node_name(n: &Node) -> String {
-    if n.name.is_empty() {
-        format!("{} {}", t("Small ones:", "Мелочи:"), n.more)
-    } else {
-        n.name.clone()
-    }
-}
-pub fn map(i: &mut Ink, mut r: Rect, path: &str, read: u64, all: Option<&Node>, way: &[usize]) {
-    let m = i.m;
-    let pal = m.pal;
-    let mut top = r.cut_top(32.0);
-    sign(i, top.cut_right(30.0).center(30.0, 30.0), '\u{E711}', Hit::Cancel);
-    let open = t("Open in the list", "Открыть в списке");
-    let w = i.p.measure(open, 12.5, 400) + 22.0;
-    chip(i, top.right() - w - 8.0, top.y + 2.0, 28.0, open, false, Hit::Ok);
-    top.cut_right(w + 20.0);
-    // Where one is; every part leads back there.
-    let mut x = top.x;
-    let mut at = all;
-    let first = if is_root(path) { path.to_string() } else { name_of(path).to_string() };
-    let mut names = vec![first];
-    for k in way {
-        at = at.and_then(|n| n.kids.get(*k));
-        names.extend(at.map(|n| n.name.clone()));
-    }
-    let last = names.len() - 1;
-    for (k, s) in names.iter().enumerate() {
-        let w = i.p.measure(s, 15.0, 600) + 14.0;
-        let b = rect(x, top.y, w.min((top.right() - x).max(0.0)), top.h);
-        if k < last {
-            let lit = i.lit(b, Hit::Step(k));
-            i.p.fill(b.inset(0.0, 3.0), 7.0, pal.track.alpha(pal.track.a * lit));
-        }
-        i.p.text(s, b.inset(7.0, 0.0), st(15.0, 600, if k < last { pal.dim } else { pal.text }, Align::Left));
-        x += w;
-        if k < last {
-            i.p.icon('\u{E76C}', rect(x, top.y, 14.0, top.h), 9.0, pal.faint);
-            x += 16.0;
-        }
-    }
-    let mut foot = r.cut_bottom(28.0);
-    r.cut_top(8.0);
-    foot.cut_top(6.0);
-    let Some(here) = at else {
-        let s = format!("{} {}", t("Counting…", "Считаю…"), size_text(read, m.ru));
-        i.p.text(&s, r, st(16.0, 400, pal.dim, Align::Center));
-        return;
-    };
-    if here.kids.is_empty() {
-        i.p.text(t("There is nothing in here", "Здесь пусто"), r, st(14.0, 400, pal.dim, Align::Center));
-    }
-    let mut said = None;
-    let sizes: Vec<u64> = here.kids.iter().map(|k| k.size).collect();
-    for (k, (n, b)) in here.kids.iter().zip(boxes(&sizes, r)).enumerate() {
-        let b = b.inset(1.0, 1.0);
-        if b.w < 2.0 || b.h < 2.0 {
-            continue;
-        }
-        let hit = Hit::Box(k, None);
-        let over = matches!(m.hover, Some(Hit::Box(x, _)) if x == k);
-        i.spots.push((b, hit));
-        if over {
-            said = Some((n, None));
-        }
-        let col = tint(&pal, k, n.folder, false);
-        let round = 6.0f32.min(b.w / 2.0).min(b.h / 2.0);
-        i.p.fill(b, round, if over { col.mix(Color::WHITE, 0.07) } else { col });
-        let ink = if pal.dark { Color::WHITE.alpha(0.92) } else { Color::BLACK.alpha(0.82) };
-        let words = b.w > 54.0 && b.h > 22.0;
-        if words {
-            let head = rect(b.x + 7.0, b.y + 2.0, b.w - 12.0, 20.0);
-            let size = size_text(n.size, m.ru);
-            let sw = i.p.measure(&size, 11.5, 400);
-            let name = node_name(n);
-            let nw = i.p.measure(&name, 12.0, 600);
-            if nw + sw + 14.0 < head.w {
-                i.p.text(&size, head, st(11.5, 400, ink.alpha(0.7), Align::Right));
-            } else if b.h > 40.0 && (n.kids.is_empty() || b.h > 90.0) {
-                let low = rect(head.x, head.y + 17.0, head.w, 18.0);
-                i.p.text(&size, low, st(11.5, 400, ink.alpha(0.7), Align::Left));
-            }
-            i.p.text(&name, head, st(12.0, 600, ink, Align::Left));
-        }
-        // One look into the folder.
-        if n.kids.is_empty() || b.w < 70.0 || b.h < 60.0 {
-            continue;
-        }
-        let head = if i.p.measure(&node_name(n), 12.0, 600) + i.p.measure(&size_text(n.size, m.ru), 11.5, 400) + 14.0 < b.w - 12.0 || b.h <= 90.0 { 23.0 } else { 40.0 };
-        let inside = rect(b.x + 4.0, b.y + head, b.w - 8.0, b.h - head - 4.0);
-        let sizes: Vec<u64> = n.kids.iter().map(|k| k.size).collect();
-        for (j, (kid, q)) in n.kids.iter().zip(boxes(&sizes, inside)).enumerate() {
-            let q = q.inset(0.75, 0.75);
-            if q.w < 3.0 || q.h < 3.0 {
-                continue;
-            }
-            let hit = Hit::Box(k, Some(j));
-            let over = m.hover.as_ref() == Some(&hit);
-            i.spots.push((q, hit));
-            if over {
-                said = Some((n, Some(kid)));
-            }
-            let c = tint(&pal, k, n.folder, true);
-            i.p.fill(q, 4.0f32.min(q.w / 2.0).min(q.h / 2.0), if over { c.mix(Color::WHITE, 0.14) } else { c });
-            if q.w > 48.0 && q.h > 18.0 {
-                i.p.text(&node_name(kid), rect(q.x + 5.0, q.y + (q.h.min(20.0) - 18.0) / 2.0, q.w - 8.0, 18.0), st(11.0, 400, ink.alpha(0.85), Align::Left));
-            }
-        }
-    }
-    let line = match said {
-        Some((n, kid)) => {
-            let k = kid.unwrap_or(n);
-            let name = match kid {
-                Some(k) => format!("{} › {}", node_name(n), node_name(k)),
-                None => node_name(n),
-            };
-            format!("{name} · {} · {:.0} %", size_text(k.size, m.ru), k.size as f64 * 100.0 / here.size.max(1) as f64)
-        }
-        None => format!("{}: {}", t("Together", "Всего"), size_text(here.size, m.ru)),
-    };
-    i.small(&line, foot, pal.dim, Align::Left);
-    let how = t("A click goes into a folder, Backspace goes back", "Клик открывает папку, Backspace возвращает назад");
-    if i.p.measure(&line, 12.0, 400) + i.p.measure(how, 12.0, 400) + 30.0 < foot.w {
-        i.small(how, foot, pal.faint, Align::Right);
     }
 }
 

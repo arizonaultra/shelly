@@ -12,15 +12,15 @@ const PAD: f32 = 20.0;
 fn place(m: &Model, n: u8) -> Option<Rect> {
     let pane = || part_rect(m, Part::Pane(m.active));
     // Where the buttons at the right end of the bar are.
-    let right = m.w - 3.0 * 46.0 - 7.0 * 32.0 - 16.0;
+    let right = m.w - 3.0 * 46.0 - 8.0 * 32.0 - 16.0;
     match n {
         0 => part_rect(m, Part::Tree),
         1 => Some(rect(GAP, TOP, m.w - 2.0 * GAP, FAVS - 4.0)),
         2 => pane().map(|r| rect(r.x, r.y, r.w, TABS + PATH)),
         3 => pane().map(|r| rect(r.x, r.y + TABS + PATH, r.w, r.h - TABS - PATH)),
         4 => part_rect(m, Part::View),
-        5 => Some(rect(right, 9.0, 4.0 * 32.0, 32.0)),
-        LAST => Some(rect(right + 6.0 * 32.0, 9.0, 32.0, 32.0)),
+        5 => Some(rect(right, 9.0, 5.0 * 32.0, 32.0)),
+        LAST => Some(rect(right + 7.0 * 32.0, 9.0, 32.0, 32.0)),
         _ => None,
     }
     .filter(|r| r.w > 20.0 && r.h > 20.0 && r.x >= 0.0)
@@ -59,15 +59,15 @@ fn words(n: u8) -> (&'static str, &'static str) {
         5 => (
             t("How it looks", "Вид окна"),
             t(
-                "List or pictures, the tree, a second list beside the first, and the preview. With two lists Tab goes to the other one.",
-                "Список или эскизы, дерево, второй список рядом и просмотр. Когда списков два, между ними переключает Tab.",
+                "A map of what takes up the space, list or pictures, the tree, a second list beside the first, and the preview. With two lists Tab goes to the other one.",
+                "Карта занятого места, список или эскизы, дерево, второй список рядом и просмотр. Когда списков два, между ними переключает Tab.",
             ),
         ),
         _ => (
             t("All keys", "Все клавиши"),
             t(
-                "They are here, or under F1. Next to it, “…” has search, sync of two folders, double files and this guide.",
-                "Они здесь или по F1. Рядом под «…» есть поиск, синхронизация папок, поиск дублей и этот гид.",
+                "They are here, or under F1. Next to it, “…” has search on all disks, sync of folders, double files, and the tools: cleaning, startup, programs and disks.",
+                "Они здесь или по F1. Рядом под «…» есть поиск по всем дискам, синхронизация папок, поиск дублей и инструменты: уборка, автозагрузка, программы и диски.",
             ),
         ),
     }

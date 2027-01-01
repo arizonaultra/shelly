@@ -1,7 +1,7 @@
 //! Everything the file manager waits for happens on other threads and comes back as a message.
 use smooth_core::files::{is_root, join, name_of, Entry, Film};
 use smooth_core::query::Query;
-use smooth_core::treemap::Node;
+use smooth_core::treemap::Scan;
 use smooth_platform::bulk::{self, Diff, Gauge, Plan, Reel};
 use smooth_platform::disk::{self, Drive, Op, Outcome, Watch};
 use smooth_platform::image::Pixels;
@@ -54,8 +54,9 @@ pub enum Msg {
     Progress(u64, u64, u64),
     Template(String, Vec<String>),
     /// How much was found so far, and then all of it.
-    Counted(u64, u64),
-    Mapped(u64, Node),
+    Counted(u64, (u64, u64)),
+    Mapped(u64, Scan),
+    Kit(Box<super::kit::News>),
     Media(String, std::result::Result<MediaSource, String>),
     /// The folder on the left, and the one that belongs beside it.
     Paired(String, String),
@@ -96,6 +97,8 @@ pub struct Works {
     weigh: Arc<AtomicU64>,
     peek: Arc<AtomicU64>,
     map: Arc<AtomicU64>,
+    /// The tools: whether they are open, and what is looked for.
+    pub kit: (Arc<AtomicU64>, Arc<AtomicU64>),
 }
 
 /// Longer side of a small picture and of the one in the preview, in pixels.
@@ -217,7 +220,20 @@ impl Works {
                 l.send(Msg::Frame(path, k, p));
             }
         });
-        Ok(Works { link, pictures, films, frames, compare: Default::default(), ops, watch, search: Default::default(), weigh: Default::default(), peek: Default::default(), map: Default::default() })
+        Ok(Works {
+            link,
+            pictures,
+            films,
+            frames,
+            compare: Default::default(),
+            ops,
+            watch,
+            search: Default::default(),
+            weigh: Default::default(),
+            peek: Default::default(),
+            map: Default::default(),
+            kit: Default::default(),
+        })
     }
     pub fn list(&self, dir: String) {
         let link = self.link.clone();
@@ -352,13 +368,15 @@ impl Works {
         let me = self.map.fetch_add(1, Relaxed) + 1;
         let (link, now) = (self.link.clone(), self.map.clone());
         let run = move || {
-            let mut told = Instant::now();
-            let all = disk::map(&dir, &|| now.load(Relaxed) != me, &mut |n| {
-                if told.elapsed() > Duration::from_millis(120) {
-                    link.send(Msg::Counted(me, n));
-                    told = Instant::now();
+            let start = Instant::now();
+            let (told, sum, files) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
+            let tell = || {
+                let (now, was) = (start.elapsed().as_millis() as u64, told.load(Relaxed));
+                if now > was + 120 && told.compare_exchange(was, now, Relaxed, Relaxed).is_ok() {
+                    link.send(Msg::Counted(me, (sum.load(Relaxed), files.load(Relaxed))));
                 }
-            });
+            };
+            let all = disk::map(&dir, &|| now.load(Relaxed) != me, &sum, &files, &tell);
             if let Some(n) = all {
                 link.send(Msg::Mapped(me, n));
             }
@@ -522,12 +540,42 @@ impl Player {
         Ok(Player { path: path.into(), mp, visual, _surface: surface })
     }
     pub fn size(&self, w: f32, h: f32, far: Option<(f32, f32)>) {
-        let (sw, sh) = far.unwrap_or((w, h));
+        let (mut sw, mut sh) = far.unwrap_or((w, h));
+        if let Ok(p) = self.mp.PlaybackSession() {
+            let (vw, vh) = (p.NaturalVideoWidth().unwrap_or(0) as f32, p.NaturalVideoHeight().unwrap_or(0) as f32);
+            if vw > 0.0 && vh > 0.0 {
+                let k = (sw / vw).min(sh / vh);
+                (sw, sh) = ((vw * k).round(), (vh * k).round());
+            }
+        }
         let _ = self.mp.SetSurfaceSize(windows::Foundation::Size { Width: sw.max(2.0), Height: sh.max(2.0) });
         let _ = self.visual.SetSize(windows_numerics::Vector2 { X: w, Y: h });
     }
     pub fn playing(&self) -> bool {
         self.mp.PlaybackSession().and_then(|s| s.PlaybackState()).is_ok_and(|s| s == MediaPlaybackState::Playing || s == MediaPlaybackState::Opening || s == MediaPlaybackState::Buffering)
+    }
+    /// How loud, how fast, and whether it begins anew at the end.
+    pub fn set(&self, loud: f32, mute: bool, again: bool, pace: f32) {
+        // The ear hears steps, not sums.
+        let _ = self.mp.SetVolume((loud * loud) as f64);
+        let _ = self.mp.SetIsMuted(mute);
+        let _ = self.mp.SetIsLoopingEnabled(again);
+        if let Ok(s) = self.mp.PlaybackSession() {
+            if s.PlaybackRate().is_ok_and(|r| (r - pace as f64).abs() > 0.01) {
+                let _ = s.SetPlaybackRate(pace as f64);
+            }
+        }
+    }
+    /// One frame further or back; it stands still then.
+    pub fn frame(&self, on: bool) {
+        let _ = self.mp.Pause();
+        let _ = if on { self.mp.StepForwardOneFrame() } else { self.mp.StepBackwardOneFrame() };
+    }
+    pub fn skip(&self, by: f32) {
+        let (at, len) = self.time();
+        if len > 0.0 {
+            self.seek((at + by) / len);
+        }
     }
     pub fn toggle(&self) {
         let _ = if self.playing() { self.mp.Pause() } else { self.mp.Play() };

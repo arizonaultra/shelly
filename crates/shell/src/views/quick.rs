@@ -290,6 +290,14 @@ fn main(ui: &mut Ui, mut a: Rect) {
     hint(ui, tr("Lock"), "Win+L");
     ui.icon_button(foot.cut_right(36.0), g::ACCESS, tr("Accessibility"), Act::Url("ms-settings:easeofaccess".into()));
     hint(ui, tr("Accessibility"), "Win+U");
+    let tip = Some(tr("A clock on the dark screen; any key ends it").into());
+    // The battery needs the room for the words.
+    if st.battery.is_some() {
+        ui.icon_button(foot.cut_right(36.0), g::CLOCK, tr("Rest screen"), Act::Rest).tip = tip;
+    } else {
+        let w = (ui.p.measure(tr("Rest screen"), 13.0, 600) + 58.0).min(foot.w - 8.0);
+        ui.button(foot.cut_left(w), Some(g::CLOCK), tr("Rest screen"), Kind::Normal, Act::Rest).tip = tip;
+    }
     if let Some(b) = &st.battery {
         ui.p.icon(battery_glyph(b), foot.cut_left(24.0), 18.0, c.text);
         foot.cut_left(6.0);
@@ -558,7 +566,7 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 }
                 if st.wifi_ask.as_deref() == Some(&w.ssid) {
                     let mut f = a.cut_top(46.0).inset(0.0, 4.0);
-                    ui.button(f.cut_right(90.0), None, tr("Connect"), Kind::Primary, Act::Submit(Field::WifiPassword));
+                    ui.button(f.cut_right(98.0), None, tr("Connect"), Kind::Primary, Act::Submit(Field::WifiPassword));
                     f.cut_right(8.0);
                     ui.field(f, Field::WifiPassword, tr("Password"), Some(g::KEY), 13.0);
                 }

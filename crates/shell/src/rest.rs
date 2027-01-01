@@ -2,6 +2,7 @@
 //! the work is. Any key or movement ends it.
 use crate::area::class;
 use crate::canvas::{edges, Canvas, Ink};
+use crate::vista::{self, Scene, View};
 use smooth_core::color::{rgb, Color};
 use smooth_core::{rect, Rect};
 use smooth_platform::image::Pixels;
@@ -28,12 +29,29 @@ pub struct Face {
     pub night: bool,
     /// How far something is that takes long, from 0 to 1, and what it is.
     pub progress: Option<(f32, String)>,
+    pub view: Option<View>,
+    /// Nothing bright may stay where it is for long.
+    pub spare: bool,
 }
 /// What there is to show at the moment.
 pub fn face(st: &crate::state::State, night: bool) -> Face {
+    let tools = &st.cfg.tools;
+    let view = tools.land.then(|| {
+        let utc = util::now();
+        let (lat, lon) = st.cfg.weather.town.as_ref().map_or((50.0, (st.now - utc) as f64 / 240.0), |t| (t.lat, t.lon));
+        View {
+            vista: vista::chosen(tools.vista),
+            part: vista::part(smooth_core::date::sun(utc, lat, lon), st.now.rem_euclid(smooth_core::date::DAY) / 3600),
+            sky: st.weather.as_ref().map_or(smooth_core::feeds::Sky::Clear, |w| w.sky),
+            red: night,
+            moves: tools.alive && st.look.animations,
+        }
+    });
     let t = st.track.as_ref().filter(|t| t.playing);
     let far = st.progress.iter().filter(|p| !p.1 .1).max_by(|a, b| a.1 .0.total_cmp(&b.1 .0));
     Face {
+        view,
+        spare: tools.spare,
         night,
         time: st.clock(smooth_core::date::minutes(st.now)),
         date: smooth_core::i18n::capital(&smooth_core::i18n::long_date(st.today())),
@@ -68,6 +86,7 @@ pub fn start(f: Face) {
     if !OPEN.swap(true, SeqCst) {
         util::thread("rest", || {
             let _ = show();
+            vista::shuffle();
             close();
         });
     }
@@ -109,6 +128,11 @@ fn show() -> Result<()> {
         let still = !util::system_look().animations;
         let mut face: Option<Face> = None;
         let mut touched = None;
+        let mut above = born;
+        let first = (vista::chance() % 20_000) as f32;
+        let mut land: Option<(View, Canvas, Scene)> = None;
+        let mut worn = Wear::after(0, false);
+        let mut drawn: Option<Instant> = None;
         loop {
             let mut m = MSG::default();
             while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
@@ -123,15 +147,47 @@ fn show() -> Result<()> {
                 }
                 touched = Some(last);
             }
+            // Whatever else wants to be on top comes and goes; the clock stays above it.
+            if open() && above.elapsed() > Duration::from_millis(400) {
+                above = Instant::now();
+                let _ = SetWindowPos(win, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
             let new = FACE.lock().unwrap().clone();
-            if new != face {
-                face = new;
+            let wear = Wear::after(born.elapsed().as_secs() / 60, new.as_ref().is_some_and(|f| f.spare));
+            let strip = strip(on);
+            if new != face || wear != worn {
+                (face, worn) = (new, wear);
                 if let Some(f) = &face {
-                    paint(&mut canvas, f, on, util::local_now() / 60)?;
+                    let view = f.view.filter(|_| wear.land > 0.0);
+                    if land.as_ref().map(|l| l.0) != view {
+                        // Whatever it was painted on goes with it.
+                        land = None;
+                        if let Some(v) = view {
+                            let c = Canvas::new(strip.w as i32, strip.h as i32)?;
+                            let s = Scene::new(&c.on, v, strip.w, strip.h, on.h)?;
+                            land = Some((v, c, s));
+                        }
+                    }
+                    paint(&mut canvas, f, on, util::local_now() / 60, wear)?;
+                    if let Some((_, c, s)) = &land {
+                        c.draw(|_| s.paint(first + born.elapsed().as_secs_f32(), wear.land))?;
+                        let _ = BitBlt(canvas.dc, strip.x as i32, strip.y as i32, c.w, c.h, Some(c.dc), 0, 0, SRCCOPY);
+                    }
+                    drawn = Some(Instant::now());
                     let dc = GetDC(Some(win));
                     let _ = BitBlt(dc, 0, 0, w, h, Some(canvas.dc), 0, 0, SRCCOPY);
                     ReleaseDC(Some(win), dc);
                 }
+            }
+            // Whoever has switched off animations in Windows gets a picture that stands still.
+            let pace = land.as_ref().map_or(0, |l| if still { 0 } else { l.2.pace() });
+            let step = Duration::from_millis(1000 / pace.max(1));
+            if let Some((_, c, s)) = land.as_ref().filter(|_| pace > 0 && drawn.is_none_or(|d| d.elapsed() >= step)) {
+                drawn = Some(Instant::now());
+                c.draw(|_| s.paint(first + born.elapsed().as_secs_f32(), worn.land))?;
+                let dc = GetDC(Some(win));
+                let _ = BitBlt(dc, strip.x as i32, strip.y as i32, c.w, c.h, Some(c.dc), 0, 0, SRCCOPY);
+                ReleaseDC(Some(win), dc);
             }
             let to = if open() { 1.0 } else { 0.0 };
             if seen != to {
@@ -148,7 +204,9 @@ fn show() -> Result<()> {
             if !open() && seen == 0.0 {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(if seen == to { 90 } else { 15 }));
+            let wait = Duration::from_millis(if seen == to { 90 } else { 15 });
+            let next = drawn.filter(|_| pace > 0).map_or(wait, |d| step.saturating_sub(d.elapsed()));
+            std::thread::sleep(wait.min(next).max(Duration::from_millis(1)));
         }
         let ours = smooth_platform::wins::foreground() == util::id(win);
         let _ = DestroyWindow(win);
@@ -195,16 +253,66 @@ fn light(c: &mut Canvas, glows: &[Glow], on: Rect, aside: f32) {
     }
 }
 
+/// The longer nobody is there, the less light there is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wear {
+    pub words: f32,
+    pub land: f32,
+    /// Only a small clock is left, which gets around on the whole screen.
+    pub alone: bool,
+}
+impl Wear {
+    pub fn after(minutes: u64, spare: bool) -> Wear {
+        let (words, land, alone) = match minutes {
+            _ if !spare => (1.0, 1.0, false),
+            0..5 => (1.0, 1.0, false),
+            5..20 => (0.72, 1.0, false),
+            20..60 => (0.5, 0.8, false),
+            _ => (0.32, 0.0, true),
+        };
+        Wear { words, land, alone }
+    }
+}
+/// Where the landscape is.
+pub fn strip(on: Rect) -> Rect {
+    let y = (on.h * vista::TOP).round();
+    rect(on.x, on.y + y, on.w, on.h - y)
+}
+/// How far everything is from its place in this minute, as parts of what it may move by.
+fn wander(minute: i64) -> (f32, f32) {
+    let t = minute.rem_euclid(100_000) as f32;
+    ((t * 0.11).sin(), (t * 0.071 + 1.0).sin())
+}
+
 /// `minute` moves everything a little, so that nothing burns in.
-pub fn paint(c: &mut Canvas, f: &Face, on: Rect, minute: i64) -> Result<()> {
-    light(c, if f.night { NIGHT } else { DAY }, on, (minute % 7 - 3) as f32 * 0.01);
+pub fn paint(c: &mut Canvas, f: &Face, on: Rect, minute: i64, wear: Wear) -> Result<()> {
+    if f.view.is_some() || wear.alone {
+        c.bytes().as_chunks_mut::<4>().0.iter_mut().for_each(|p| *p = [0, 0, 0, 255]);
+    } else {
+        light(c, if f.night { NIGHT } else { DAY }, on, (minute % 7 - 3) as f32 * 0.01);
+    }
+    let whole = on;
+    let on = if f.view.is_some() && !wear.alone { rect(on.x, on.y, on.w, strip(on).y - on.y) } else { on };
     c.draw(|c| unsafe {
         let k = on.h.min(on.w * 0.75) / 1080.0;
-        let (dx, dy) = ((minute % 7 - 3) as f32 * 9.0 * k, (minute % 5 - 2) as f32 * 9.0 * k);
-        let a = on.offset(dx, dy);
         // Red does not wake the eyes in the dark.
         let main = rgb(if f.night { 0xd8402c } else { 0xf4f4f8 });
-        let ink = |size: f32, weight: u16, alpha: f32| Ink { size: size * k, weight, color: main.alpha(alpha), center: true };
+        let main = main.alpha(wear.words);
+        let (sx, sy) = wander(minute);
+        if wear.alone {
+            let i = Ink { size: 150.0 * k, weight: 600, color: main, center: true };
+            let w = c.width(&f.time, i)? + 20.0 * k;
+            let (cx, cy) = (whole.cx() + sx * (whole.w * 0.46 - w / 2.0), whole.cy() + sy * (whole.h * 0.45 - 100.0 * k));
+            return c.words(&f.time, rect(cx - w / 2.0, cy - 110.0 * k, w, 220.0 * k), i);
+        }
+        if let Some(v) = &f.view {
+            vista::stars(&c.on.cast()?, v, on, whole.h, minute, wear.land)?;
+        }
+        let (dx, dy) = if f.spare { (sx * on.w * 0.045, sy * on.h * 0.04) } else { ((minute % 7 - 3) as f32 * 9.0 * k, (minute % 5 - 2) as f32 * 9.0 * k) };
+        let a = on.offset(dx, dy);
+        // The words stay readable where the clock has less room.
+        let more = if f.view.is_some() { 1.3 } else { 1.0 };
+        let ink = |size: f32, weight: u16, alpha: f32| Ink { size: size * k, weight, color: main.alpha(alpha * wear.words), center: true };
         let main_line = |c: &Canvas, size: f32| c.width(&f.time, ink(size, 600, 1.0));
         let under = [&f.date, &f.weather].into_iter().filter(|s| !s.is_empty()).map(|s| s.as_str()).collect::<Vec<_>>().join("  ·  ");
         if f.title.is_empty() {
@@ -215,7 +323,7 @@ pub fn paint(c: &mut Canvas, f: &Face, on: Rect, minute: i64) -> Result<()> {
             // Digits sit a little below the middle of their line.
             let (cy, high) = (a.y + a.h * mid - big.size * 0.064, big.size * 1.4);
             c.words(&f.time, rect(a.x, cy - high / 2.0, a.w, high), big)?;
-            c.words(&under, rect(a.x, a.y + a.h * line - 24.0 * k, a.w, 48.0 * k), ink(32.0, 400, 0.62))?;
+            c.words(&under, rect(a.x, a.y + a.h * line - 30.0 * k, a.w, 60.0 * k), ink(32.0 * more, 400, 0.62))?;
         } else {
             // The cover stands beside the clock, and what is playing below the date.
             let left = |size: f32, weight: u16, alpha: f32| Ink { center: false, ..ink(size, weight, alpha) };
@@ -231,7 +339,7 @@ pub fn paint(c: &mut Canvas, f: &Face, on: Rect, minute: i64) -> Result<()> {
                 let b = c.bitmap(p)?;
                 let r = rect(x, top, side * j, side * j);
                 let brush = c.on.CreateBitmapBrush(&b, None, None)?;
-                brush.SetOpacity(if f.night { 0.4 } else { 0.92 });
+                brush.SetOpacity(if f.night { 0.4 } else { 0.92 } * wear.words);
                 brush.SetTransform(&windows_numerics::Matrix3x2 { M11: r.w / p.w as f32, M12: 0.0, M21: 0.0, M22: r.h / p.h as f32, M31: r.x, M32: r.y });
                 c.on.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: edges(r), radiusX: 26.0 * j, radiusY: 26.0 * j }, &brush);
             }
@@ -245,9 +353,9 @@ pub fn paint(c: &mut Canvas, f: &Face, on: Rect, minute: i64) -> Result<()> {
         }
         if let Some((v, what)) = &f.progress {
             let r = rect(a.cx() - 230.0 * k, a.y + a.h * 0.82, 460.0 * k, 6.0 * k);
-            c.fill(r, 3.0 * k, main.alpha(0.16))?;
-            c.fill(rect(r.x, r.y, (r.w * v.clamp(0.0, 1.0)).max(r.h), r.h), 3.0 * k, if f.night { main } else { f.tint })?;
-            c.words(&if what.is_empty() { format!("{:.0} %", v * 100.0) } else { format!("{what} · {:.0} %", v * 100.0) }, rect(a.x, r.y - 40.0 * k, a.w, 30.0 * k), ink(20.0, 400, 0.6))?;
+            c.fill(r, 3.0 * k, main.alpha(0.16 * wear.words))?;
+            c.fill(rect(r.x, r.y, (r.w * v.clamp(0.0, 1.0)).max(r.h), r.h), 3.0 * k, if f.night { main } else { f.tint.alpha(wear.words) })?;
+            c.words(&if what.is_empty() { format!("{:.0} %", v * 100.0) } else { format!("{what} · {:.0} %", v * 100.0) }, rect(a.x, r.y - 44.0 * k, a.w, 36.0 * k), ink(20.0 * more, 400, 0.6))?;
         }
         Ok(())
     })
@@ -255,6 +363,17 @@ pub fn paint(c: &mut Canvas, f: &Face, on: Rect, minute: i64) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_clock_gets_darker_and_stays_on_the_screen() {
+        use super::*;
+        let v: Vec<_> = [0, 5, 20, 60, 600].map(|m| Wear::after(m, true)).into();
+        assert!(v.windows(2).all(|w| w[1].words <= w[0].words && w[1].land <= w[0].land) && v[4].alone);
+        assert_eq!(Wear::after(600, false), Wear::after(0, true));
+        let all: Vec<_> = (0..500).map(wander).collect();
+        assert!(all.iter().all(|p| p.0.abs() <= 1.0 && p.1.abs() <= 1.0));
+        // It gets everywhere, a little every minute.
+        assert!(all.iter().any(|p| p.0 > 0.95) && all.iter().any(|p| p.0 < -0.95) && all.windows(2).all(|p| (p[0].0 - p[1].0).abs() < 0.12 && p[0] != p[1]));
+    }
     #[test]
     fn staying_awake_does_not_keep_the_clock_away() {
         use super::watched;

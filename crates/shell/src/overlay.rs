@@ -146,7 +146,11 @@ pub struct Overlay {
     gfx: Rc<Gfx>,
     _target: DesktopWindowTarget,
     /// The islands, and what opens above them.
+    /// What lies under the islands, which may move without it.
+    ground: ContainerVisual,
     bars: ContainerVisual,
+    /// How far the bar is from its place at the moment, for the sake of the screen.
+    aside: (i32, i32),
     panels: ContainerVisual,
     touch: Touch,
     style: GlassStyle,
@@ -211,10 +215,11 @@ impl Overlay {
         let target = unsafe { c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(smooth_platform::util::hwnd(show), false)? };
         let root = c.CreateContainerVisual()?;
         target.SetRoot(&root)?;
-        let (bars, panels) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
+        let (ground, bars, panels) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?, c.CreateContainerVisual()?);
         let glow = st.pal.accent;
         let touch = Touch::new(gfx, (620.0 * scale, 150.0 * scale), glow.alpha(0.55))?;
         root.Children()?.InsertAtTop(&touch.visual)?;
+        root.Children()?.InsertAtTop(&ground)?;
         root.Children()?.InsertAtTop(&bars)?;
         root.Children()?.InsertAtTop(&panels)?;
         let o = Overlay {
@@ -225,7 +230,9 @@ impl Overlay {
             input,
             gfx: gfx.clone(),
             _target: target,
+            ground,
             bars,
+            aside: (0, 0),
             panels,
             touch,
             style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st))?,
@@ -457,6 +464,7 @@ impl Overlay {
             self.leaving.push((s, c));
         }
 
+        self.wander(st)?;
         self.lay(st, motion, slab, first || unseen)?;
         self.shine(st, motion, places.iter().find(|p| p.0 == Island::Pill).map(|p| p.1))?;
         self.bare(st, motion, shown.held.map(|h| h.0))?;
@@ -528,7 +536,7 @@ impl Overlay {
                         Some(on) => s.glass.slide_out(beyond(s.rect), on, Duration::from_secs_f32(on.settle(0.005)))?,
                         // The next one lies on it already.
                         None if becomes.is_some() && flowing(&s.what) => s.glass.pop_out(motion.content_out())?,
-                        None => s.glass.pop_out(motion.popover().mul_f32(0.8))?,
+                        None => s.glass.pop_out(motion.popover())?,
                     }
                     self.leaving.push((s, None));
                 }
@@ -585,11 +593,25 @@ impl Overlay {
         Ok(())
     }
 
+    /// The bar moves by a pixel now and then, so that nothing of it burns in. What reaches from one side
+    /// of the screen to the other stays, or there would be a gap.
+    fn wander(&mut self, st: &State) -> Result<()> {
+        let to = if st.cfg.tools.spare { aside(st.now.div_euclid(180)) } else { (0, 0) };
+        if to != self.aside {
+            let v = windows_numerics::Vector3 { X: to.0 as f32, Y: to.1 as f32, Z: 0.0 };
+            self.bars.SetOffset(v)?;
+            let whole = matches!(st.cfg.bar.shape, smooth_core::config::Shape::Full | smooth_core::config::Shape::Mac);
+            self.ground.SetOffset(if whole { Default::default() } else { v })?;
+            self.aside = to;
+        }
+        Ok(())
+    }
+
     /// Put the glass of a strip where the islands are.
     fn lay(&mut self, st: &State, motion: Motion, to: Option<(Rect, f32)>, jump: bool) -> Result<()> {
         let Some((r, q)) = to else {
             if let Some(s) = self.slab.take() {
-                self.bars.Children()?.Remove(&s.carrier.visual)?;
+                self.ground.Children()?.Remove(&s.carrier.visual)?;
             }
             return Ok(());
         };
@@ -604,7 +626,7 @@ impl Overlay {
         glass.move_to(shape, None)?;
         let carrier = Carrier::new(&self.gfx, &glass)?;
         carrier.stow()?;
-        self.bars.Children()?.InsertAtBottom(&carrier.visual)?;
+        self.ground.Children()?.InsertAtBottom(&carrier.visual)?;
         glass.show()?;
         self.slab = Some(Slab { glass, carrier, rect: r, glow: None, gone: vec![] });
         if self.hello {
@@ -1231,6 +1253,12 @@ impl Drop for Overlay {
     }
 }
 
+/// One pixel further every time, back and forth.
+fn aside(n: i64) -> (i32, i32) {
+    let swing = |n: i64, by: i64| (by - (n.rem_euclid(by * 4) - by * 2).abs()) as i32;
+    (swing(n, 2), swing(n.div_euclid(8), 1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1244,5 +1272,14 @@ mod tests {
         assert_eq!(Side::of(Scene { news: true, middle: true, ..away }), Side::Pill);
         assert_eq!(Side::of(Scene { middle: true, ..away }), Side::Panel);
         assert!(Side::Pill.shows(Island::Pill) && !Side::Pill.shows(Island::Apps));
+    }
+    #[test]
+    fn the_bar_wanders_by_single_pixels() {
+        let v: Vec<_> = (0..64).map(super::aside).collect();
+        assert!(v.windows(2).all(|p| (p[0].0 - p[1].0).abs() <= 1 && (p[0].1 - p[1].1).abs() <= 1));
+        for (x, y) in [(-2, -1), (2, 1), (-2, 1), (2, -1)] {
+            assert!(v.contains(&(x, y)));
+        }
+        assert!(v.iter().all(|p| p.0.abs() <= 2 && p.1.abs() <= 1));
     }
 }

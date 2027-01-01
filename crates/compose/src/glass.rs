@@ -610,7 +610,7 @@ impl Glass {
         }
         self.visible.set(false);
         self.fade_until.set(Some(Instant::now() + time));
-        fade(&self.root, None, 0.0, time, Duration::ZERO)?;
+        sink(&self.root, time)?;
         zoom(&self.root, None, 0.96, time)
     }
     /// Come from `dy` pixels below its place (above, if negative), whole, as from behind the edge of the screen.
@@ -661,6 +661,15 @@ pub fn drive(c: &Compositor, props: &CompositionPropertySet, name: &HSTRING, a: 
     }
 }
 
+/// Goes out evenly: with the curve of `fade` nearly all of it would be gone after the first frame.
+fn sink(v: &impl Interface, time: Duration) -> Result<()> {
+    let v: Visual = v.cast()?;
+    let c = v.Compositor()?;
+    let a = c.CreateScalarKeyFrameAnimation()?;
+    a.InsertKeyFrameWithEasingFunction(1.0, 0.0, &c.CreateCubicBezierEasingFunction(Vector2 { X: 0.3, Y: 0.2 }, Vector2 { X: 0.6, Y: 1.0 })?)?;
+    a.SetDuration(span(time))?;
+    v.StartAnimation(h!("Opacity"), &a)
+}
 pub fn fade(v: &impl Interface, from: Option<f32>, to: f32, time: Duration, delay: Duration) -> Result<()> {
     let v: Visual = v.cast()?;
     if time.is_zero() {

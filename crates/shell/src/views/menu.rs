@@ -82,7 +82,7 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             vec![Some(first), None, bad(g::DELETE, tr("Uninstall"), Act::Uninstall(id.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
         }
         Menu::File(path) => {
-            vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())), i(g::COPY, tr("Copy the path"), Act::Copy(path.clone())), None, {
+            vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone())), i(g::FOLDER, tr("Open file location"), Act::Reveal(path.clone())), i(g::COPY, tr("Copy the path"), Act::Copy(path.clone())), None, {
                 let on = st.cfg.bar.start_files.contains(path);
                 i(if on { g::UNPIN } else { g::PIN }, if on { tr("Unpin from Start") } else { tr("Pin to Start") }, Act::StartFile(path.clone(), !on))
             }]
@@ -124,12 +124,12 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 StashKind::Files(f) => {
                     if let Some(f) = f.first() {
                         v.push(i(g::WINDOW, tr("Open"), Act::Url(f.clone())));
-                        v.push(i(g::FOLDER, tr("Show in folder"), Act::Reveal(f.clone())));
+                        v.push(i(g::FOLDER, tr("Open file location"), Act::Reveal(f.clone())));
                     }
                 }
                 StashKind::Text(_) if x.link().is_some() => v.extend(x.link().map(|l| i(g::GLOBE, tr("Open link"), Act::Url(l.into())))),
                 StashKind::Image(p) => {
-                    v.extend([i(g::WINDOW, tr("Open"), Act::Url(p.clone())), i(g::EDIT, tr("Draw on it"), Act::Edit(p.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone()))])
+                    v.extend([i(g::WINDOW, tr("Open"), Act::Url(p.clone())), i(g::EDIT, tr("Draw on it"), Act::Edit(p.clone())), i(g::FOLDER, tr("Open file location"), Act::Reveal(p.clone()))])
                 }
                 _ => {}
             }

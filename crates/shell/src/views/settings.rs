@@ -128,7 +128,7 @@ impl List<'_, '_, '_> {
     }
     fn pick(&mut self, title: &str, sub: &str, items: &[Pick]) {
         let w = items.iter().map(|i| self.ui.p.measure(i.0, 12.5, 600)).fold(0.0, f32::max) + 26.0;
-        let w = (w * items.len() as f32).min((self.a.w - 2.0 * ROW_PAD) * 0.62);
+        let w = (w * items.len() as f32).min((self.a.w - 2.0 * ROW_PAD) * if sub.is_empty() { 0.82 } else { 0.62 });
         let Some(q) = self.row(title, sub, w) else { return };
         let r = rect(q.right() - w, q.cy() - 17.0, w, 34.0);
         let v: Vec<_> = items.iter().map(|(l, on, f)| (l.to_string(), *on, Act::Set(f.clone()))).collect();
@@ -208,6 +208,16 @@ fn rows(l: &mut List, p: Page) {
                 l.field(tr("Ways to divide the screen"), tr("Columns: 70/30; with rows: 60/40(50+50)"), Field::Zones, smooth_core::zones::USUAL);
             }
             l.pick(tr("Rest screen"), tr("Clock, music and weather when nobody is there; not during films"), picks!(cfg.tools.rest, tools.rest; tr("Off") => 0, "5" => 5, "10" => 10, "20" => 20));
+            if cfg.tools.rest > 0 {
+                l.toggle(tr("Landscape below the clock"), tr("Hardly brighter than black, by the weather and the time of day"), cfg.tools.land, |c| c.tools.land ^= true);
+                if cfg.tools.land {
+                    use smooth_core::config::Vista;
+                    let v = picks!(cfg.tools.vista, tools.vista; tr("Forest") => Vista::Forest, tr("City") => Vista::City, tr("Mountains") => Vista::Mountains, tr("Sea") => Vista::Sea, tr("Village") => Vista::Village, tr("Random") => Vista::Any);
+                    l.pick(tr("Landscape"), "", v);
+                    l.toggle(tr("It moves"), "", cfg.tools.alive, |c| c.tools.alive ^= true);
+                }
+            }
+            l.toggle(tr("Spare an OLED screen"), tr("The clock wanders and gets darker, and the bar moves by a pixel or two now and then"), cfg.tools.spare, |c| c.tools.spare ^= true);
             l.toggle(tr("Sound in recordings"), "", cfg.tools.sound, |c| c.tools.sound ^= true);
             l.section(tr("Downloads"));
             l.toggle(tr("Sort new downloads"), tr("Each goes to its folder by itself; what is there already stays"), cfg.tools.sort, |c| c.tools.sort ^= true);
@@ -285,7 +295,7 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
             l.pick(
                 if cfg.bar.shape == Shape::Mac { tr("Hide the dock") } else { tr("Hide by itself") },
-                tr("Touch the edge of the screen to bring it back"),
+                tr("Touch the edge to bring it back"),
                 picks!(cfg.bar.hide, bar.hide; tr("Never") => Hide::Never, tr("When in the way") => Hide::Covered, tr("Always") => Hide::Always),
             );
             if cfg.bar.shape == Shape::Mac && cfg.bar.edge == Edge::Bottom && cfg.bar.hide != Hide::Never {
@@ -397,6 +407,7 @@ fn rows(l: &mut List, p: Page) {
             l.toggle("Win+Ctrl+T", tr("Keeps a window on top; with Shift it becomes see-through"), cfg.general.top_key, |c| c.general.top_key ^= true);
             l.toggle(tr("Win+Shift+letter"), tr("The tiles of Quick settings; point at one to see its letter"), cfg.general.tile_keys, |c| c.general.tile_keys ^= true);
             l.toggle(tr("Hold Win for a list of keys"), tr("It stays for as long as the key is held"), cfg.general.hint_key, |c| c.general.hint_key ^= true);
+            l.toggle("Ctrl+Alt+Esc", tr("Ends a program that got stuck, also in a game; it asks first"), cfg.general.stuck_key, |c| c.general.stuck_key ^= true);
             l.toggle(tr("Window layouts"), tr("Win+Ctrl+1–9 remembers where windows are, Win+Alt+1–9 brings them back"), cfg.general.layout_keys, |c| c.general.layout_keys ^= true);
             for (n, v) in &st.layouts {
                 let mut names: Vec<&str> = v.iter().map(|k| k.name.as_str()).collect();
