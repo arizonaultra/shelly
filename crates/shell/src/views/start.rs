@@ -159,6 +159,33 @@ fn sides(ui: &mut Ui, a: &mut Rect) {
 fn whole(ui: &Ui, text: &str, size: f32, weight: u16, w: f32) -> Option<String> {
     (ui.p.measure(text, size, weight) > w).then(|| text.to_string())
 }
+/// A picture with its name below, on two lines if it needs them: versions of a program differ at the end.
+fn named(ui: &mut Ui, q: Rect, icon: &IconRef, name: &str) {
+    let w = q.w - 8.0;
+    let lines = split(name, |s| ui.p.measure(s, 11.5, 400) <= w);
+    let up = if lines.1.is_empty() { 12.0 } else { 6.0 };
+    ui.picture(icon, rect(q.cx() - 20.0, q.y + up, 40.0, 40.0));
+    if lines.1.is_empty() {
+        return ui.center(name, rect(q.x + 5.0, q.bottom() - 28.0, q.w - 10.0, 20.0), 12.0, 400, ui.c.text);
+    }
+    for (s, y) in [(lines.0, 35.0), (lines.1, 20.0)] {
+        ui.center(s, rect(q.x + 4.0, q.bottom() - y, w, 15.0), 11.5, 400, ui.c.text);
+    }
+}
+/// A name that does not fit, after the last word that does.
+fn split(name: &str, fits: impl Fn(&str) -> bool) -> (&str, &str) {
+    if fits(name) {
+        return (name, "");
+    }
+    name.match_indices(' ').map(|(i, _)| (&name[..i], name[i..].trim_start())).take_while(|(a, _)| fits(a)).last().unwrap_or((name, ""))
+}
+#[test]
+fn long_names_take_two_lines() {
+    let fits = |s: &str| s.chars().count() <= 12;
+    assert_eq!(split("Steam", fits), ("Steam", ""));
+    assert_eq!(split("Adobe After Effects 2026", fits), ("Adobe After", "Effects 2026"));
+    assert_eq!(split("4KVideoDownloaderPlus", fits), ("4KVideoDownloaderPlus", ""));
+}
 /// A file or a folder among the apps.
 fn file_tile(ui: &mut Ui, r: Rect, path: &str) {
     let name = smooth_core::files::name_of(path);
@@ -166,8 +193,7 @@ fn file_tile(ui: &mut Ui, r: Rect, path: &str) {
     let s = ui.spot(q, name, 16.0, Act::Url(path.into()));
     s.alt = Act::Open(What::Menu(Menu::File(path.into())));
     s.tip = Some(path.into());
-    ui.picture(&IconRef::File(path.into()), rect(q.cx() - 20.0, q.y + 12.0, 40.0, 40.0));
-    ui.center(name, rect(q.x + 5.0, q.bottom() - 28.0, q.w - 10.0, 20.0), 12.0, 400, ui.c.text);
+    named(ui, q, &IconRef::File(path.into()), name);
 }
 fn last(ui: &mut Ui, mut a: Rect, title: &str, v: &[(String, String)]) {
     let c = ui.c;
@@ -196,8 +222,8 @@ fn tile(ui: &mut Ui, r: Rect, id: &str) {
     s.alt = Act::Open(What::Menu(Menu::StartApp(id.into())));
     s.tip = tip;
     let key = ui.st.cfg.bar.icons.get(id).map_or(id, |s| s.as_str());
-    ui.picture(&IconRef::App(key.into()), rect(q.cx() - 20.0, q.y + 12.0, 40.0, 40.0));
-    ui.center(&name, rect(q.x + 5.0, q.bottom() - 28.0, q.w - 10.0, 20.0), 12.0, 400, ui.c.text);
+    let key = IconRef::App(key.into());
+    named(ui, q, &key, &name);
 }
 
 pub fn body(ui: &mut Ui) {

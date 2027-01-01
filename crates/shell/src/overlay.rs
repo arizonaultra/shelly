@@ -2,7 +2,7 @@
 use crate::clips::Flight;
 use crate::layout;
 use crate::state::*;
-use crate::surface::{px, tide, Cx, Place, Surface};
+use crate::surface::{melting, px, tide, Cx, Place, Surface};
 use crate::ui::{Ctx, Spot};
 use crate::views;
 use crate::win;
@@ -135,6 +135,15 @@ struct Slab {
     glow: Option<Glow>,
     /// Light that is going out.
     gone: Vec<(Glow, Instant)>,
+    /// What runs along it in front of new colours.
+    light: Option<(Instant, Visual)>,
+}
+impl Slab {
+    fn dim(&mut self) {
+        if let Some((_, v)) = self.light.take() {
+            let _ = self.glass.content.Children().and_then(|c| c.Remove(&v));
+        }
+    }
 }
 
 pub struct Overlay {
@@ -303,14 +312,25 @@ impl Overlay {
         };
         self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st))?;
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
-        for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
-            s.redo(&cx, &self.style, from)?;
+        // One circle for all of it, until it is at the corner that is farthest away.
+        let (w, h) = (self.m.w as f32, self.m.h as f32);
+        let over = from.map(|(x, y)| ((x, y), x.max(w - x).hypot(y.max(h - y))));
+        for (_, s) in &mut self.bar {
+            s.redo(&cx, &self.style, over, self.slab.is_none())?;
         }
-        if let Some(s) = &self.slab {
+        for s in [&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten() {
+            s.redo(&cx, &self.style, over, true)?;
+        }
+        if let Some(s) = &mut self.slab {
+            s.dim();
             s.glass.style(&self.style, &st.pal)?;
-            if let Some(p) = from {
-                let t = tide(motion, px(s.rect, self.scale), p);
-                s.glass.melt(t.after, t.time)?;
+            if let Some(w) = over.filter(|_| s.glass.visible()) {
+                let (at, long) = (px(s.rect, self.scale), crate::surface::CREST * self.scale);
+                let t = tide(motion, at, w);
+                s.glass.melt(t.after, melting(&t))?;
+                let light = t.crest(&self.gfx, st.pal.accent.alpha(0.4), long, at)?;
+                s.glass.content.Children()?.InsertAtTop(&light)?;
+                s.light = Some((Instant::now() + t.end(long), light));
             }
         }
         self.target = None;
@@ -628,7 +648,7 @@ impl Overlay {
         carrier.stow()?;
         self.ground.Children()?.InsertAtBottom(&carrier.visual)?;
         glass.show()?;
-        self.slab = Some(Slab { glass, carrier, rect: r, glow: None, gone: vec![] });
+        self.slab = Some(Slab { glass, carrier, rect: r, glow: None, gone: vec![], light: None });
         if self.hello {
             return Ok(());
         }
@@ -1209,6 +1229,12 @@ impl Overlay {
             }
             keep
         });
+        if let Some(s) = self.slab.as_mut() {
+            if s.light.as_ref().is_some_and(|l| now >= l.0) {
+                s.dim();
+            }
+            soon(s.light.as_ref().map(|l| l.0));
+        }
         if self.thumbs_at.is_some_and(|t| now >= t) {
             self.thumbs_at = None;
             let list = self.wanted_pictures();

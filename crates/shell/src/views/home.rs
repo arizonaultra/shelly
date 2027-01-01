@@ -147,16 +147,19 @@ pub fn draw(ui: &mut Ui) {
     ui.text(&greeting(st), rect(head.x, head.y + 2.0, head.w, 26.0), 19.0, 600, c.text);
     ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
 
+    ui.out.cuts.push(a.y);
     if h.media && st.track.is_some() {
         let card = a.cut_top(MUSIC);
         media(ui, card, rect(card.x, card.y, card.w, 116.0));
         volume(ui, rect(card.x + 12.0, card.y + 110.0, card.w - 26.0, 28.0));
         a.cut_top(10.0);
     }
+    ui.out.cuts.push(a.y);
     if h.timer {
         timer(ui, a.cut_top(52.0));
         a.cut_top(10.0);
     }
+    ui.out.cuts.push(a.y);
     if let Some(on) = tab(st) {
         let items: Vec<_> = tabs(st)
             .into_iter()
@@ -195,6 +198,7 @@ pub fn draw(ui: &mut Ui) {
             ui.out.body = Some((list, all + extra));
         }
     }
+    ui.out.cuts.push(a.y);
     if h.calendar {
         calendar(ui, a);
     }
@@ -505,13 +509,17 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     let w = ui.p.measure(&title, 14.0, 600) + 34.0;
     let mut t = head.cut_left(w);
     ui.spot(t.inset(-4.0, 3.0), tr("Whole month"), 9.0, Act::Month).role = Role::Toggle(st.month);
-    ui.p.icon(g::DOWN, t.cut_right(20.0), 10.0, c.dim);
+    ui.p.icon(if st.month { g::UP } else { g::DOWN }, t.cut_right(20.0), 10.0, c.dim);
     ui.text(&title, t, 14.0, 600, c.text);
 
     let first = if st.month { smooth_core::date::Date::new(st.day.y, st.day.m, 1) } else { st.day }.week_start(monday);
     let names = a.cut_top(22.0).columns(7, 4.0);
     for (i, r) in names.into_iter().enumerate() {
         ui.center(weekday_short(first.add(i as i64).weekday()).trim_end_matches('.'), r, 11.5, 400, c.faint);
+    }
+    ui.out.cuts.push(a.y);
+    if st.month {
+        ui.out.open = Some((st.day.week_start(monday).days() - first.days()) as f32 / 7.0 * 40.0);
     }
     for week in 0..weeks(st) {
         for (i, r) in a.cut_top(40.0).inset(0.0, 1.0).columns(7, 4.0).into_iter().enumerate() {
@@ -538,6 +546,7 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
             ui.spot(q, &long_date(d), 12.0, Act::Day(d)).role = Role::Radio(on);
         }
     }
+    ui.out.cuts.push(a.y);
     a.cut_top(8.0);
     let list = st.agenda(st.day);
     if list.is_empty() {

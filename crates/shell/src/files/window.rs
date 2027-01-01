@@ -2,6 +2,7 @@
 //! Windows runs loops of its own while a menu is open, a border is pulled or files are dragged.
 mod kit;
 mod more;
+mod one;
 
 use super::fold::Sweep;
 use super::view::{self, Part, PARTS};
@@ -19,6 +20,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::*;
 use windows::Win32::System::SystemServices::*;
@@ -77,6 +79,8 @@ enum Act {
     /// The set takes the tabs that are open now.
     FavTabs(usize),
     CloseOthers(usize, usize),
+    /// Off the list of closed folders, this one or all.
+    Forget(Option<String>),
     Labelled(u8),
     /// The colour and the sign of the chosen folders.
     Paint(Option<u8>, Option<u8>),
@@ -166,9 +170,9 @@ struct App {
     gfx: Rc<Gfx>,
     _target: DesktopWindowTarget,
     back: SpriteVisual,
-    layers: [Layer; 6],
-    dirty: [bool; 6],
-    spots: [Vec<(Rect, Hit)>; 6],
+    layers: [Layer; 7],
+    dirty: [bool; 7],
+    spots: [Vec<(Rect, Hit)>; 7],
     rx: Receiver<Msg>,
     works: Works,
     listing: HashSet<String>,
@@ -222,7 +226,7 @@ struct App {
     /// Something lies over the window.
     above: bool,
     /// Parts that are only painted for the light under the pointer.
-    hot: [bool; 6],
+    hot: [bool; 7],
     /// The field that was being typed in, and the size, when it was painted last.
     field: Option<Field>,
     sized: (f32, f32),
@@ -403,7 +407,7 @@ fn look() -> Palette {
 
 impl App {
     fn all(&mut self) {
-        self.dirty = [true; 6];
+        self.dirty = [true; 7];
     }
     fn touch(&mut self, p: Part) {
         self.dirty[PARTS.iter().position(|x| *x == p).unwrap()] = true;
@@ -429,6 +433,7 @@ impl App {
     }
     /// After every message: look up what is needed, and have the window painted.
     fn after(&mut self) {
+        self.arrive();
         self.ask();
         let used = self.m.used();
         for d in &used {
@@ -513,6 +518,7 @@ impl App {
             || matches!(&self.m.dialog, Some(Dialog::Map(c)) if far(&c.list) || far(&c.types))
             || matches!(&self.m.dialog, Some(Dialog::Kit(k)) if far(&k.list))
             || far(&self.m.tree_scroll)
+            || far(&self.m.shut_scroll)
             || far(&self.m.tree_aside)
             || far(&self.m.panes[0].tab().scroll)
             || (self.m.saved.dual && far(&self.m.panes[1].tab().scroll))
@@ -535,19 +541,19 @@ impl App {
     }
     /// Which parts may turn into their new look: those that something happened to, not those that move by
     /// themselves or follow the hand.
-    fn turning(&mut self) -> [bool; 6] {
+    fn turning(&mut self) -> [bool; 7] {
         let field = self.m.edit.as_ref().map(|e| e.0.clone());
         let typing = std::mem::replace(&mut self.field, field.clone()) == field && field.is_some();
         let hot = std::mem::take(&mut self.hot);
         let sized = std::mem::replace(&mut self.sized, (self.m.w, self.m.h)) != (self.m.w, self.m.h);
         if self.m.still || typing || sized || self.grab.as_ref().is_some_and(|g| !matches!(g, Grab::Text(_) | Grab::Row { .. })) || self.m.ease.sliding() {
-            return [false; 6];
+            return [false; 7];
         }
         let lists = self.rolls() || self.m.folds.iter().any(|f| f.busy()) || self.m.ease.fresh(0) + self.m.ease.fresh(1) > 0.0;
         std::array::from_fn(|i| {
             let part = PARTS[i];
             let stirs = match part {
-                Part::Tree | Part::Pane(_) => lists,
+                Part::Tree | Part::Pane(_) | Part::Shut => lists,
                 Part::Over => {
                     matches!(&self.m.dialog, Some(Dialog::Map(c)) if c.list.at != c.list.to || c.types.at != c.types.to) || matches!(&self.m.dialog, Some(Dialog::Kit(k)) if k.list.at != k.list.to)
                 }
@@ -575,16 +581,17 @@ impl App {
             };
             if let Some(Dialog::Map(c)) = &mut self.m.dialog {
                 if [&c.list, &c.types].iter().any(|s| s.at != s.to) {
-                    self.dirty[5] = true;
+                    self.dirty[6] = true;
                 }
                 step(&mut c.list);
                 step(&mut c.types);
             }
             if let Some(Dialog::Kit(k)) = &mut self.m.dialog {
-                self.dirty[5] |= k.list.at != k.list.to;
+                self.dirty[6] |= k.list.at != k.list.to;
                 step(&mut k.list);
             }
             step(&mut self.m.tree_scroll);
+            step(&mut self.m.shut_scroll);
             step(&mut self.m.tree_aside);
             for p in &mut self.m.panes {
                 step(&mut p.tabs[p.active].scroll);
@@ -593,7 +600,7 @@ impl App {
             if self.m.ease.sliding() {
                 self.all();
             } else if self.scrolling() || !self.m.ease.glowing() {
-                [Part::Tree, Part::Pane(0), Part::Pane(1)].into_iter().for_each(|p| self.touch(p));
+                [Part::Tree, Part::Pane(0), Part::Pane(1), Part::Shut].into_iter().for_each(|p| self.touch(p));
             }
             if self.m.ease.lights() {
                 self.touch(Part::View);
@@ -870,6 +877,17 @@ impl App {
         self.m.active = n;
         self.go(n, path, false);
     }
+    /// A closed folder, in a tab again.
+    fn bring_back(&mut self, i: usize, here: bool) {
+        let Some(p) = self.m.shut().get(i).map(|p| p.to_string()) else { return };
+        if here {
+            self.go(self.m.active, &p, true);
+        } else {
+            self.new_tab(self.m.active, &p);
+        }
+        self.m.clamp();
+        self.touch(Part::Shut);
+    }
     fn show_tab(&mut self, n: usize, k: usize) {
         self.m.edit = None;
         self.m.active = n;
@@ -893,6 +911,8 @@ impl App {
         }
         let name = util::system_look().animations.then(|| self.m.title(&self.m.panes[n].tabs[k]));
         let tab = self.m.panes[n].remove(k, name);
+        self.m.note_shut(&tab.path);
+        self.touch(Part::Shut);
         self.closed.push((n, tab));
         if self.closed.len() > 20 {
             self.closed.remove(0);
@@ -987,6 +1007,14 @@ impl App {
                 }
             }
             self.m.saved.recent.truncate(150);
+            // What was added and taken out here since the last time, done to what all have.
+            let (old, now) = (&self.known.shut, &mut self.m.saved.shut);
+            let mut all: Vec<String> = now.iter().take_while(|p| old.first() != Some(p)).cloned().collect();
+            let gone: Vec<&String> = old.iter().filter(|p| !now.contains(p)).collect();
+            let more: Vec<String> = s.shut.into_iter().filter(|p| !all.contains(p) && !gone.contains(&p)).collect();
+            all.extend(more);
+            all.truncate(40);
+            *now = all;
             let base = &self.known;
             let mine = &mut self.m.saved;
             macro_rules! theirs {
@@ -1003,7 +1031,7 @@ impl App {
                 }
             }
             mine.shapes = v;
-            theirs!(favourites usual pairs searches rules pins homely templates shelf registry);
+            theirs!(favourites usual pairs searches rules pins homely templates shelf registry single shut_on shut_share);
             self.shelved();
         }
         self.known = self.m.saved.clone();
@@ -1181,7 +1209,7 @@ impl App {
         self.m.edit = None;
         self.m.tip = None;
         self.m.dialog = d;
-        let over = &self.layers[5].visual;
+        let over = &self.layers[6].visual;
         let _ = fade(over, Some(0.0), 1.0, Duration::from_millis(140), Duration::ZERO);
         match &self.m.dialog {
             Some(Dialog::Rename { .. }) => {
@@ -1361,12 +1389,19 @@ impl App {
             Act::FavRemove(i) => self.save_favs(|v| {
                 v.remove(i);
             }),
+            Act::Forget(p) => {
+                self.m.saved.shut.retain(|x| p.as_ref().is_some_and(|p| p != x));
+                self.m.clamp();
+                self.save();
+                self.touch(Part::Shut);
+            }
             Act::CloseOthers(n, k) => {
                 let moves = util::system_look().animations;
                 let stays = self.m.panes[n].tabs[k].path.clone();
                 for j in (0..self.m.panes[n].tabs.len()).rev().filter(|j| *j != k && !self.m.panes[n].tabs[*j].locked).collect::<Vec<_>>() {
                     let name = moves.then(|| self.m.title(&self.m.panes[n].tabs[j]));
-                    self.m.panes[n].remove(j, name);
+                    let p = self.m.panes[n].remove(j, name).path;
+                    self.m.note_shut(&p);
                 }
                 let left = self.m.panes[n].tabs.iter().position(|t| t.path == stays).unwrap_or(0);
                 self.show_tab(n, left);
@@ -1437,7 +1472,7 @@ impl App {
                 self.m.clamp();
                 self.all();
             }
-            Act::Window(p) => new_window(&p),
+            Act::Window(p) => self.apart(&p),
             Act::Enter(w) => self.map_enter(w),
             Act::Reveal(p) => self.reveal(p),
             Act::Run(p) => self.later.push(Later::Open(p)),
@@ -1487,7 +1522,7 @@ impl App {
                     self.go(1 - n, &e.path, true);
                 }
             }
-            Cmd::NewWindow => new_window(&dir),
+            Cmd::NewWindow => self.apart(&dir),
             Cmd::NewTab => self.new_tab(n, &dir),
             Cmd::CloseTab => self.close_tab(n, self.m.panes[n].active),
             Cmd::Reopen => {
@@ -1686,6 +1721,7 @@ impl App {
                 self.shelve(v);
             }
             Cmd::Verify => self.verify(),
+            Cmd::Single => self.single(),
             Cmd::Label(id) => self.label(id),
             Cmd::Mark => self.mark_menu(),
             Cmd::Paint => self.paint_menu(),
@@ -1744,6 +1780,8 @@ impl App {
                     tick(Cmd::Films, self.m.saved.films),
                     tick(Cmd::Verify, self.m.saved.verify),
                     gap(),
+                    tick(Cmd::Single, self.m.saved.single),
+                    tick(Cmd::Closed, self.m.saved.shut_on && self.m.saved.tree),
                     tick(Cmd::Second, self.second.is_some()),
                     line(Cmd::Redo),
                     line(Cmd::Guide),
@@ -1845,6 +1883,13 @@ impl App {
                 self.m.shut_tree();
             }
             Cmd::Tree => self.m.saved.tree ^= true,
+            Cmd::Closed => {
+                let s = &mut self.m.saved;
+                // It is below the tree, so that has to be there.
+                s.shut_on = !(s.shut_on && s.tree);
+                s.tree |= s.shut_on;
+                self.save();
+            }
             Cmd::View => {
                 self.m.saved.view ^= true;
                 self.stop_film();
@@ -2251,7 +2296,7 @@ impl App {
                         if c.token == n {
                             c.read = sum;
                             // A number that runs is not to be blurred.
-                            self.hot[5] = true;
+                            self.hot[6] = true;
                             self.touch(Part::Over);
                         }
                     }
@@ -2354,6 +2399,10 @@ impl App {
             if modal && PARTS[i] != Part::Over {
                 break;
             }
+            // The last row of a list is only seen as far as the list goes.
+            if PARTS[i] != Part::Over && !view::part_rect(&self.m, PARTS[i]).is_some_and(|r| r.contains(x, y)) {
+                continue;
+            }
             if let Some(h) = self.spots[i].iter().rev().find(|s| s.0.contains(x, y)) {
                 return Some(h.1.clone());
             }
@@ -2363,10 +2412,13 @@ impl App {
         }
         let r = |p| view::part_rect(&self.m, p);
         let edge = |a: f32, c: Cmd| (x >= a - view::GAP && x <= a && y > view::TOP + view::FAVS).then_some(Hit::Split(c));
+        if r(Part::Tree).zip(r(Part::Shut)).filter(|(a, b)| a.x <= x && x < a.right() && a.bottom() <= y && y < b.y).is_some() {
+            return Some(Hit::Split(Cmd::Closed));
+        }
         r(Part::Tree).and_then(|_| edge(r(Part::Pane(0))?.x, Cmd::Tree)).or_else(|| edge(r(Part::Pane(1))?.x, Cmd::Dual)).or_else(|| edge(r(Part::View)?.x, Cmd::View))
     }
     fn part_of(&self, x: f32, y: f32) -> Option<Part> {
-        PARTS[..5].iter().copied().find(|p| view::part_rect(&self.m, *p).is_some_and(|r| r.contains(x, y)))
+        PARTS[..6].iter().copied().find(|p| view::part_rect(&self.m, *p).is_some_and(|r| r.contains(x, y)))
     }
     /// Nothing is said beside the pointer any more.
     fn hush(&mut self) {
@@ -2390,7 +2442,7 @@ impl App {
             Some(p) => self.touch(p),
             None => self.touch(Part::Over),
         }
-        if h.as_ref().is_some_and(|h| self.spots[5].iter().any(|s| &s.1 == h)) {
+        if h.as_ref().is_some_and(|h| self.spots[6].iter().any(|s| &s.1 == h)) {
             self.touch(Part::Over);
         }
         // The light on it moves by itself.
@@ -2490,6 +2542,14 @@ impl App {
                     self.m.tree_scroll.put((y - off - b.y) / (b.h - h).max(1.0) * (total - b.h));
                     self.m.clamp();
                     self.touch(Part::Tree);
+                }
+                true
+            }
+            Grab::Split(Cmd::Closed) => {
+                if let Some((a, b)) = view::part_rect(&self.m, Part::Tree).zip(view::part_rect(&self.m, Part::Shut)) {
+                    self.m.saved.shut_share = ((b.bottom() - y - view::GAP / 2.0) / (b.bottom() - a.y)).clamp(0.08, 0.7);
+                    self.m.clamp();
+                    self.all();
                 }
                 true
             }
@@ -2686,6 +2746,7 @@ impl App {
                     self.go(self.m.active, &p, true);
                 }
             }
+            Hit::Closed(i) => self.bring_back(i, mods & C != 0),
             Hit::TreeArrow(i) => self.sweep(None, i),
             Hit::Kit(k) => self.kit_hit(k, double),
             Hit::Shelf if !self.m.shelf.is_empty() => self.grab = Some(Grab::Shelf(x, y)),
@@ -2838,6 +2899,7 @@ impl App {
             Hit::Split(c) if double => {
                 let (s, d) = (&mut self.m.saved, Saved::default());
                 match c {
+                    Cmd::Closed => s.shut_share = d.shut_share,
                     Cmd::Tree => s.tree_width = d.tree_width,
                     Cmd::View => s.view_width = d.view_width,
                     _ => s.split = d.split,
@@ -2927,6 +2989,7 @@ impl App {
                 let p = self.m.tree[i].path.clone();
                 self.new_tab(self.m.active, &p);
             }
+            Some(Hit::Closed(i)) => self.bring_back(i, false),
             Some(Hit::Row(n, i)) => {
                 let e = self.m.panes[n].tab().rows[i].e.clone();
                 if e.folder {
@@ -2994,6 +3057,11 @@ impl App {
                 self.place_menu(r.path.clone(), v);
             }
             Some(Hit::Crumb(_, p)) => self.place_menu(p, vec![]),
+            Some(Hit::Closed(i)) => {
+                let Some(p) = self.m.shut().get(i).map(|p| p.to_string()) else { return };
+                let v = vec![text(t("Take it off this list", "Убрать из этого списка"), Act::Forget(Some(p.clone()))), text(t("Clear this list", "Очистить этот список"), Act::Forget(None))];
+                self.place_menu(p, v);
+            }
             // Where these would lead, the nearest first.
             Some(Hit::Do(c @ (Cmd::Back | Cmd::Forward))) => {
                 let tab = self.m.tab();
@@ -3025,7 +3093,10 @@ impl App {
                     About::Nothing,
                 );
             }
-            Some(Hit::FavBar | Hit::Caption) => self.menu(vec![line(Cmd::Favourite), line(Cmd::NewWindow), line(Cmd::Help)], About::Nothing),
+            Some(Hit::FavBar | Hit::Caption) => {
+                let new = if self.m.saved.single { Cmd::NewTab } else { Cmd::NewWindow };
+                self.menu(vec![line(Cmd::Favourite), line(new), line(Cmd::Help)], About::Nothing)
+            }
             _ => {}
         }
     }
@@ -3073,6 +3144,7 @@ impl App {
             Some(Part::View) if media => return self.loud(louder),
             Some(Part::Tree) if self.mods() & S != 0 => self.m.tree_aside.to += d,
             Some(Part::Tree) => self.m.tree_scroll.to += d,
+            Some(Part::Shut) => self.m.shut_scroll.to += d,
             Some(Part::Pane(n)) => {
                 let p = &mut self.m.panes[n];
                 p.tabs[p.active].scroll.to += d;
@@ -3894,6 +3966,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             }
             WM_SETCURSOR if l.0 as u32 & 0xffff == HTCLIENT => {
                 let c = with(|a| match (&a.grab, &a.m.hover) {
+                    (Some(Grab::Split(Cmd::Closed)), _) | (None, Some(Hit::Split(Cmd::Closed))) => IDC_SIZENS,
                     (Some(Grab::Split(_) | Grab::Edge(..)), _) | (None, Some(Hit::Split(_) | Hit::Edge(..))) => IDC_SIZEWE,
                     (Some(Grab::Text(_)), _) | (None, Some(Hit::Text(_))) => IDC_IBEAM,
                     _ => IDC_ARROW,
@@ -3959,6 +4032,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_EXITSIZEMOVE => {
                 with(|a| a.far_again());
             }
+            WM_COPYDATA => {
+                let c = &*(l.0 as *const COPYDATASTRUCT);
+                return LRESULT(one::hear(h, c) as isize);
+            }
+            JOIN => {
+                one::join(h, HWND(w.0 as _));
+                return LRESULT(0);
+            }
             ALONE => {
                 with(|a| a.show_far(false));
                 return LRESULT(0);
@@ -4000,6 +4081,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 cover(h, false);
                 let busy = with(|a| {
                     a.keep_place();
+                    let open: Vec<String> = a.m.panes.iter().take(1 + a.m.saved.dual as usize).flat_map(|p| p.tabs.iter().map(|t| t.path.clone())).collect();
+                    open.iter().rev().for_each(|p| a.m.note_shut(p));
                     a.save();
                     a.second = None;
                     a.stop_film();
@@ -4054,6 +4137,11 @@ pub fn run(path: &str) -> Result<()> {
         let _ = SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(crate::icons::FILES));
         speak();
         let mut saved = read().unwrap_or_default();
+        // One after another: several that start at once would not see each other.
+        let turn = one::Turn::take();
+        if saved.single && one::hand_over(path) {
+            return Ok(());
+        }
         if saved.favourites.is_none() {
             let base = std::env::var("APPDATA").unwrap_or_default();
             let xml = std::fs::read_to_string(std::path::Path::new(&base).join(r"GPSoftware\Directory Opus\ConfigFiles\favorites.ofv"));
@@ -4119,7 +4207,7 @@ pub fn run(path: &str) -> Result<()> {
             _target: target,
             back,
             layers: layers.try_into().map_err(|_| Error::empty())?,
-            dirty: [true; 6],
+            dirty: [true; 7],
             spots: Default::default(),
             rx,
             works,
@@ -4156,7 +4244,7 @@ pub fn run(path: &str) -> Result<()> {
             lay: Default::default(),
             waits: [None; 2],
             above: false,
-            hot: [false; 6],
+            hot: [false; 7],
             field: None,
             sized: (0.0, 0.0),
             second: None,
@@ -4192,6 +4280,8 @@ pub fn run(path: &str) -> Result<()> {
                 SW_SHOW
             },
         );
+        // Only now others can find it.
+        drop(turn);
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&m);
@@ -4208,6 +4298,8 @@ pub fn run(path: &str) -> Result<()> {
 const RESTYLE: u32 = WM_APP + 40;
 /// The other screen was clicked.
 pub const ALONE: u32 = WM_APP + 41;
+/// From now on there is one window, `w`. The others give it their tabs and close.
+const JOIN: u32 = WM_APP + 42;
 
 fn tell_all(m: u32) {
     unsafe {
@@ -4224,7 +4316,7 @@ pub fn restyle_all() {
 }
 /// Win+E: the window that is open comes to the front; if it is there already, one more opens.
 pub fn summon() {
-    let h = unsafe { FindWindowW(CLASS, None) }.unwrap_or_default();
+    let h = one::window().unwrap_or_default();
     if h.is_invalid() || smooth_platform::wins::foreground() == id(h) {
         let _ = std::env::current_exe().and_then(|e| std::process::Command::new(e).arg("--files").spawn());
     } else {

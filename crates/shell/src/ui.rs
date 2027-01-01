@@ -6,6 +6,7 @@ use smooth_compose::{Align, Bitmap, Painter, TextStyle};
 use smooth_core::color::{Color, Palette};
 use smooth_core::{rect, Rect};
 use std::rc::Rc;
+use std::time::Duration;
 
 pub mod g {
     //! Glyphs of Segoe Fluent Icons.
@@ -155,6 +156,8 @@ pub enum Drawn {
     Dot(Color),
     /// Light behind the picture of what calls. It comes and goes.
     Pulse(Color),
+    /// The same, but round, slow, and over what is there.
+    Breath(Color),
     /// How far its work is.
     Ring(f32, Color, Color),
     /// The mark of Start.
@@ -171,13 +174,21 @@ impl Drawn {
             1.0
         }
     }
+    /// The time from one glow to the next, of what comes and goes.
+    pub fn beat(&self) -> Option<Duration> {
+        match self {
+            Drawn::Pulse(_) => Some(Duration::from_millis(1500)),
+            Drawn::Breath(_) => Some(Duration::from_millis(3600)),
+            _ => None,
+        }
+    }
 }
 impl PartialEq for Drawn {
     fn eq(&self, o: &Self) -> bool {
         match (self, o) {
             (Drawn::Icon(a, x), Drawn::Icon(b, y)) => Rc::ptr_eq(a, b) && x == y,
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
-            (Drawn::Dot(a), Drawn::Dot(b)) | (Drawn::Pulse(a), Drawn::Pulse(b)) => a == b,
+            (Drawn::Dot(a), Drawn::Dot(b)) | (Drawn::Pulse(a), Drawn::Pulse(b)) | (Drawn::Breath(a), Drawn::Breath(b)) => a == b,
             (Drawn::Mark, Drawn::Mark) => true,
             (Drawn::Ring(a, x, _), Drawn::Ring(b, y, _)) => a == b && x == y,
             (Drawn::Faint(a), Drawn::Faint(b)) => a == b,
@@ -208,6 +219,10 @@ pub struct Out {
     pub digits: Vec<(&'static str, Rect, String, TextStyle)>,
     /// Text fields: where the text starts, how wide it is, its size.
     pub edits: Vec<(Field, Rect, f32)>,
+    /// Where its sections end, always as many: when one of them grows, those above and below only move.
+    pub cuts: Vec<f32>,
+    /// Something is unfolded in the section that grows: how far down what was there before is in it now.
+    pub open: Option<f32>,
 }
 
 pub struct Ui<'a, 'p> {
@@ -479,7 +494,7 @@ pub fn draw_sprite(p: &mut Painter, c: &Palette, d: &Drawn, r: Rect) {
             let w = (r.h * 0.085).max(2.0);
             p.ring(r.cx(), r.cy(), (r.h - w) / 2.0 - 0.5, w, *v, *col, *track)
         }
-        Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
+        Drawn::Dot(col) | Drawn::Breath(col) => p.fill(r, r.h / 2.0, *col),
         Drawn::Pulse(col) => p.fill(r, r.h * PULSE, *col),
         Drawn::Mark => mark(p, c.accent, r.center(r.h * 0.9, r.h * 0.9)),
     }

@@ -477,6 +477,16 @@ impl Glass {
         v.StartAnimation(h!("Offset"), &x)
     }
 
+    /// The same, but it stays on the top edge while the glass grows or shrinks.
+    pub fn hang(&self, v: &ContainerVisual, w: f32, h: f32) -> Result<()> {
+        v.SetSize(Vector2 { X: w, Y: h })?;
+        self.tie(v, h!("Offset"), &format!("Vector3(g.px - {w} * g.ax, g.py - g.h * g.ay, 0)"))
+    }
+    /// Have something follow the shape by a formula in which `g` is that shape.
+    pub fn tie(&self, o: &impl Interface, name: &HSTRING, formula: &str) -> Result<()> {
+        o.cast::<CompositionObject>()?.StartAnimation(name, &self.expr(&HSTRING::from(formula))?)
+    }
+
     fn numbers(&self, s: Shape) -> [f32; 5] {
         let (ax, ay) = self.anchor.get();
         [s.rect.x + s.rect.w * ax, s.rect.y + s.rect.h * ay, s.rect.w, s.rect.h, s.radius]

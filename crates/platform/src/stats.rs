@@ -16,6 +16,18 @@ pub struct Disk {
     pub free: u64,
     pub total: u64,
 }
+impl Disk {
+    /// Next to nothing left: 10 GB, or a twentieth of a small disk.
+    pub fn is_full(&self) -> bool {
+        self.free < (self.total / 20).min(10 << 30)
+    }
+}
+#[test]
+fn only_a_disk_with_next_to_nothing_left_is_full() {
+    let disk = |free: u64, total: u64| Disk { free: free << 30, total: total << 30, ..Default::default() };
+    assert!(disk(9, 931).is_full() && disk(5, 120).is_full());
+    assert!(!disk(11, 3726).is_full() && !disk(7, 120).is_full() && !Disk::default().is_full());
+}
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Stats {
     /// 0–1.

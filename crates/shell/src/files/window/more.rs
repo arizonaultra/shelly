@@ -198,7 +198,7 @@ impl App {
         }
         if n.folder {
             v.push(line(t("Show in the list", "Показать в списке"), Act::Reveal(p.clone())));
-            v.push(line(t("Open in a new window", "Открыть в новом окне"), Act::Window(p.clone())));
+            v.push(line(self.apart_line(), Act::Window(p.clone())));
         }
         v.push(line(t("Copy the path", "Копировать путь"), Act::CopyPath(p.clone())));
         v.push(gap());
@@ -629,7 +629,7 @@ impl App {
         l.push(open);
         if folder {
             l.extend([line(Cmd::OpenTab), line(Cmd::OpenOther)]);
-            if one {
+            if one && !self.m.saved.single {
                 l.push((Line::new(t("Open in a new window", "Открыть в новом окне")), Act::Window(first.path.clone())));
             }
         }
@@ -766,6 +766,7 @@ impl App {
                 tick(Cmd::Films, s.films),
                 gap(),
                 tick(Cmd::Tree, s.tree),
+                tick(Cmd::Closed, s.shut_on && s.tree),
                 tick(Cmd::View, s.view),
                 tick(Cmd::Dual, s.dual),
             ],
@@ -786,7 +787,7 @@ impl App {
                 (Line::new(t("Copy the path of the folder", "Скопировать путь к папке")), Act::CopyPath(dir.clone())),
                 line(Cmd::Favourite),
                 line(Cmd::Terminal),
-                line(Cmd::NewWindow),
+                line(if self.m.saved.single { Cmd::NewTab } else { Cmd::NewWindow }),
                 gap(),
                 (Line::shell(), Act::None),
                 gap(),
@@ -799,12 +800,10 @@ impl App {
     /// For a folder that is not in a list: in the tree, or a part of the path.
     pub(super) fn place_menu(&mut self, p: String, more: Lines) {
         let say = |s: &'static str, a: Act| (Line::new(s), a);
-        let mut l = vec![
-            (Line { main: true, ..Line::new(Cmd::Open.name()) }, Act::Go(p.clone())),
-            say(Cmd::OpenTab.name(), Act::Tab(p.clone())),
-            say(Cmd::OpenOther.name(), Act::Beside(p.clone())),
-            say(t("Open in a new window", "Открыть в новом окне"), Act::Window(p.clone())),
-        ];
+        let mut l = vec![(Line { main: true, ..Line::new(Cmd::Open.name()) }, Act::Go(p.clone())), say(Cmd::OpenTab.name(), Act::Tab(p.clone())), say(Cmd::OpenOther.name(), Act::Beside(p.clone()))];
+        if !self.m.saved.single {
+            l.push(say(t("Open in a new window", "Открыть в новом окне"), Act::Window(p.clone())));
+        }
         if !more.is_empty() {
             l.push(gap());
             l.extend(more);
@@ -1157,6 +1156,7 @@ impl App {
         for n in 0..2 {
             let old = std::mem::take(&mut self.m.panes[n]).tabs;
             if n == 0 || self.m.saved.dual {
+                old.iter().for_each(|t| self.m.note_shut(&t.path));
                 self.closed.extend(old.into_iter().map(|t| (n, t)));
             }
             let mut tabs: Vec<Tab> = s.tabs[n].iter().map(Tab::saved).collect();
@@ -1227,7 +1227,7 @@ impl App {
         self.m.big = on;
         self.m.tip = None;
         self.cover(on && self.m.saved.look_full);
-        let _ = fade(&self.layers[5].visual, Some(0.0), 1.0, Duration::from_millis(120), Duration::ZERO);
+        let _ = fade(&self.layers[6].visual, Some(0.0), 1.0, Duration::from_millis(120), Duration::ZERO);
         self.all();
         if on {
             self.timer(LOOK, Some(30));

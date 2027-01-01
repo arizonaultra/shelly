@@ -302,7 +302,12 @@ impl App {
             media: media::start(link.post(Msg::Track)),
             net: net::start(link.post(Msg::Net)),
             notes: notify::start(link.post(Msg::Notes)),
-            light: power::brightness(link.post(Msg::Screens)),
+            light: {
+                // Asked now, so that the slider is there when it is first looked at.
+                let to = power::brightness(link.post(Msg::Screens));
+                let _ = to.send(power::Cmd::Refresh);
+                to
+            },
             stats: jobs::stats(&link),
             clips: jobs::clips(&link),
             renders: smooth_platform::renders::Watch::new(link.post(Msg::Rendered)),
@@ -1323,7 +1328,7 @@ impl App {
     pub fn restyle(&mut self) {
         self.recolour(None);
     }
-    /// The new colours spread from a point of the desktop.
+    /// The new colours spread from a point of the desktop, or are there at once.
     fn recolour(&mut self, from: Option<(i32, i32)>) {
         let solid = self.solid();
         let use_wall = self.wallpaper_glass();

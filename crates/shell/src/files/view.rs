@@ -28,9 +28,11 @@ pub enum Part {
     Tree,
     Pane(usize),
     View,
+    /// Closed folders, below the tree.
+    Shut,
     Over,
 }
-pub const PARTS: [Part; 6] = [Part::Top, Part::Tree, Part::Pane(0), Part::Pane(1), Part::View, Part::Over];
+pub const PARTS: [Part; 7] = [Part::Top, Part::Tree, Part::Pane(0), Part::Pane(1), Part::View, Part::Shut, Part::Over];
 
 fn tree_width(m: &Model) -> f32 {
     m.saved.tree_width.clamp(140.0, m.w * 0.4)
@@ -42,7 +44,7 @@ fn view_width(m: &Model) -> f32 {
 pub fn whole(m: &Model, part: Part, r: Rect) -> Rect {
     let least = match part {
         _ if !m.ease.sliding() => 0.0,
-        Part::Tree => tree_width(m),
+        Part::Tree | Part::Shut => tree_width(m),
         Part::View => view_width(m),
         Part::Pane(_) => 240.0,
         _ => 0.0,
@@ -63,6 +65,15 @@ pub fn part_rect(m: &Model, part: Part) -> Option<Rect> {
         r.cut_left(GAP * share);
         t
     });
+    // Closed folders have the lower end of it.
+    let (tree, shut) = match tree {
+        Some(mut t) if s.shut_on && t.h > 300.0 => {
+            let low = t.cut_bottom((t.h * s.shut_share).clamp(ROW * 3.0, t.h * 0.7).round());
+            t.cut_bottom(GAP);
+            (Some(t), Some(low))
+        }
+        t => (t, None),
+    };
     let share = there(2, s.view);
     let view = (share > 0.0 && m.w > 900.0).then(|| {
         let t = r.cut_right(view_width(m) * share);
@@ -79,6 +90,7 @@ pub fn part_rect(m: &Model, part: Part) -> Option<Rect> {
     match part {
         Part::Top => Some(top),
         Part::Tree => tree,
+        Part::Shut => shut,
         Part::View => view,
         Part::Over => Some(all),
         Part::Pane(0) => Some(two.map_or(r, |t| t.0)),
@@ -531,6 +543,7 @@ pub fn draw(part: Part, m: &Model, p: &mut Painter, r: Rect) -> Vec<(Rect, Hit)>
     match part {
         Part::Top => top(&mut i, r.w),
         Part::Tree => tree(&mut i, r.w, r.h),
+        Part::Shut => shut(&mut i, r.w, r.h),
         Part::Pane(n) => pane(&mut i, n, r.w, r.h),
         Part::View => preview(&mut i, r.w, r.h),
         Part::Over => over(&mut i, r.w, r.h),
@@ -746,6 +759,70 @@ fn tree(i: &mut Ink, w: f32, h: f32) {
         for dy in [-3.0, 3.0] {
             i.p.icon('\u{E70E}', rect(r.x, r.y + dy, r.w, r.h), 9.0, if over { pal.text } else { pal.dim });
         }
+    }
+}
+
+/// Where the closed folders are listed, below their heading.
+pub fn shut_body(w: f32, h: f32) -> Rect {
+    rect(0.0, 30.0, w, (h - 34.0).max(0.0))
+}
+fn shut(i: &mut Ink, w: f32, h: f32) {
+    let m = i.m;
+    let pal = m.pal;
+    i.card(w, h);
+    let close = rect(w - 30.0, 3.0, 24.0, 24.0);
+    i.small(t("Recently closed", "Недавно закрытые"), rect(12.0, 0.0, close.x - 16.0, 30.0), pal.dim, Align::Left);
+    let over = i.spot(close, Hit::Do(Cmd::Closed));
+    if over {
+        i.p.fill(close, 6.0, pal.track);
+    }
+    i.p.icon('\u{E711}', close, 9.0, if over { pal.text } else { pal.faint });
+    let (b, row, z) = (shut_body(w, h), tree_row(m), m.saved.tree_text);
+    let list = m.shut();
+    if list.is_empty() {
+        return i.p.text(
+            t("Folders whose tabs you close wait here", "Здесь появятся папки, вкладки которых ты закроешь"),
+            rect(12.0, b.y + 2.0, w - 24.0, b.h),
+            TextStyle { size: 12.0, weight: 400, align: Align::Left, color: pal.faint, wrap: true },
+        );
+    }
+    i.z = z;
+    i.p.clip(b);
+    let at = m.shut_scroll.at;
+    for (n, p) in list.iter().enumerate().skip((at / row) as usize).take((b.h / row) as usize + 2) {
+        let a = rect(4.0, b.y + n as f32 * row - at, w - 8.0, row);
+        // Only what is seen can be pressed.
+        let seen = rect(a.x, a.y.max(b.y), a.w, a.bottom().min(b.bottom()) - a.y.max(b.y));
+        let lit = i.lit(seen, Hit::Closed(n));
+        if m.drop == Some(Hit::Closed(n)) {
+            i.p.fill(a.inset(0.0, 1.0), 6.0, pal.accent.alpha(0.4));
+        } else if lit > 0.0 {
+            i.p.fill(a.inset(0.0, 1.0), 6.0, pal.glow.alpha(pal.glow.a * lit));
+        }
+        let ic = rect(a.x + 8.0, a.y, 18.0 * z, row).center(18.0 * z, 16.0 * z);
+        if smooth_core::files::is_root(p) {
+            i.drive(p, ic, z);
+        } else if let Some(home) = m.home(p) {
+            i.home(home, p, ic);
+        } else {
+            i.dressed(p, ic, z, 1.0);
+        }
+        let mut r = rect(ic.right() + 7.0, a.y, a.right() - ic.right() - 19.0, row);
+        // Many of them have the same name; what they are in tells them apart.
+        let (name, up) = (name_of(p), parent(p));
+        let up = if name_of(&up).is_empty() { up.as_str() } else { name_of(&up) };
+        let full = i.p.measure(name, FONT * z, 400) + 4.0;
+        let more = r.w - full - 10.0;
+        if more > 36.0 {
+            let u = r.cut_right(more.min(i.p.measure(up, 12.0 * z, 400) + 2.0));
+            i.small(up, u, pal.faint, Align::Right);
+        }
+        i.text(name, r, pal.text);
+    }
+    i.p.unclip();
+    i.z = 1.0;
+    if list.len() as f32 * row > b.h {
+        i.p.fill(thumb(b, list.len() as f32 * row, at), 3.0, pal.faint.alpha(pal.faint.a * 0.7));
     }
 }
 

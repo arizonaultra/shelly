@@ -51,13 +51,16 @@ fn on_pixels(r: Rect, k: f32) -> Rect {
     let a = px(r, k);
     rect(a.x / k, a.y / k, a.w / k, a.h / k)
 }
-/// How new colours that start at a point spread over something that lies at `r`.
-pub fn tide(motion: Motion, r: Rect, (x, y): (f32, f32)) -> play::Tide {
-    let near = (r.x - x).max(x - r.right()).max(0.0).hypot((r.y - y).max(y - r.bottom()).max(0.0));
-    // From its own edge if the point is elsewhere, so that all of the time is spent on it.
-    let at = (x.clamp(r.x, r.right()), y.clamp(r.y, r.bottom()));
-    let reach = (at.0 - r.x).max(r.right() - at.0).hypot((at.1 - r.y).max(r.bottom() - at.1)) * 1.02;
-    play::Tide { at, reach, after: motion.tide_at(near), time: motion.tide() }
+/// How long the light on the front of new colours is.
+pub const CREST: f32 = 150.0;
+/// Where new colours come from, and how far they have to go.
+pub type Source = ((f32, f32), f32);
+pub fn tide(motion: Motion, r: Rect, (at, whole): Source) -> play::Tide {
+    play::Tide::over(r, at, whole, motion.tide())
+}
+/// A small piece of glass takes its time all the same.
+pub fn melting(t: &play::Tide) -> Duration {
+    t.time.max(Duration::from_millis(140))
 }
 
 /// One of the clickable places of a page.
@@ -80,6 +83,8 @@ struct Body {
     caret: Option<Caret>,
     thumb: SpriteVisual,
     area: Rect,
+    /// Where it is on the page, in pixels.
+    top: f32,
     total: f32,
     scroll: f32,
     out: Out,
@@ -103,7 +108,7 @@ impl Body {
         thumb.SetOpacity(0.0)?;
         clip.Children()?.InsertAtTop(&thumb)?;
         host.Children()?.InsertAtTop(&clip)?;
-        Ok(Body { clip, scroller, strips: BTreeMap::new(), before: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default() })
+        Ok(Body { clip, scroller, strips: BTreeMap::new(), before: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, top: a.y, total, scroll: 0.0, out: Out::default() })
     }
     /// `hole`: a place that lies above by itself.
     /// `soft`: it may turn into its new look, instead of being there at once.
@@ -315,7 +320,28 @@ pub struct Page {
     halo: Option<play::Halo>,
     /// Follows the pointer, so it is not told where to be.
     pub held: Option<String>,
+    fold: Option<Fold>,
     pub out: Out,
+}
+
+/// A section of the page is growing or shrinking: what is above it stays on the top edge of the glass,
+/// what is below it on the bottom edge.
+struct Fold {
+    parts: Vec<Visual>,
+    until: Instant,
+}
+/// Of sections that end at these places, on pages of these heights: where those that changed begin,
+/// and where they end now.
+fn stretch(was: &[f32], h0: f32, now: &[f32], h1: f32) -> Option<(f32, f32)> {
+    if was.is_empty() || was.len() != now.len() {
+        return None;
+    }
+    let all = |v: &[f32], h: f32| v.iter().copied().chain([h]).collect::<Vec<_>>();
+    let (a, b) = (all(was, h0), all(now, h1));
+    let long = |v: &[f32], i: usize| v[i] - if i > 0 { v[i - 1] } else { 0.0 };
+    let differs: Vec<usize> = (0..a.len()).filter(|i| (long(&a, *i) - long(&b, *i)).abs() > 0.5).collect();
+    let (first, last) = (*differs.first()?, *differs.last()?);
+    Some((if first > 0 { b[first - 1] } else { 0.0 }, b[last]))
 }
 
 impl Page {
@@ -348,8 +374,72 @@ impl Page {
             spun: Cell::new(0.0),
             halo: None,
             held: None,
+            fold: None,
             out: Out::default(),
         })
+    }
+    /// Everything is where it stays.
+    fn unfold(&mut self, glass: &Glass) -> Result<()> {
+        let Some(f) = self.fold.take() else { return Ok(()) };
+        for v in &f.parts {
+            self.drop_part(v);
+        }
+        self.chrome.visual.SetClip(None)?;
+        if let Some(b) = &self.body {
+            b.clip.StopAnimation(h!("Offset.Y"))?;
+            b.clip.SetOffset(Vector3 { X: b.clip.Offset()?.X, Y: b.top, Z: 0.0 })?;
+        }
+        for v in [&self.root, &self.above] {
+            glass.pin(v, self.size.w, self.size.h)?;
+        }
+        Ok(())
+    }
+    /// From a page that was `h0` high and looked like `was`. Sizes are in units of the interface.
+    fn refold(&mut self, cx: &Cx, glass: &Glass, old: &Out, h0: f32, was: &CompositionSurfaceBrush, h1: f32) -> Result<()> {
+        let (c, k) = (&cx.gfx.compositor, cx.scale);
+        let (Some((top, end)), Some(now)) = (stretch(&old.cuts, h0, &self.out.cuts, h1), self.chrome.picture()) else { return Ok(()) };
+        let (w, h, top, end, h0) = (self.size.w, self.size.h, (top * k).round(), (end * k).round(), (h0 * k).round());
+        let tail = h - end;
+        // What was unfolded is rolled up as it was; everything else shows what it is now.
+        let rolls = old.open.filter(|_| self.out.open.is_none());
+        let (brush, from, long) = match rolls {
+            Some(d) => (was, d, h0 - tail - top),
+            None => (&now, self.out.open.filter(|_| old.open.is_none()).unwrap_or(0.0), end - top),
+        };
+        let from = (from * k).round();
+        let kids = self.root.Children()?;
+        // A piece of a page: all of it, moved up inside of a window.
+        let piece = |b: &CompositionSurfaceBrush, y: f32, high: f32| -> Result<(ContainerVisual, SpriteVisual)> {
+            let (v, s) = (c.CreateContainerVisual()?, c.CreateSpriteVisual()?);
+            v.SetClip(&c.CreateInsetClip()?)?;
+            s.SetBrush(b)?;
+            s.SetSize(Vector2 { X: w, Y: high })?;
+            s.SetOffset(Vector3 { X: 0.0, Y: -y, Z: 0.0 })?;
+            v.Children()?.InsertAtTop(&s)?;
+            kids.InsertAbove(&v, &self.chrome.visual)?;
+            Ok((v, s))
+        };
+        let (mid, sheet) = piece(brush, top, h.max(h0))?;
+        mid.SetOffset(Vector3 { X: 0.0, Y: top, Z: 0.0 })?;
+        glass.tie(&mid, h!("Size"), &format!("Vector2({w}, Clamp(g.h - {}, 0, {}))", tail + top, long.max(0.0)))?;
+        if from > 0.0 && h != h0 {
+            let (low, high) = (h.min(h0), h.max(h0));
+            glass.tie(&sheet, h!("Offset.Y"), &format!("-{top} - {from} * (1 - Clamp((g.h - {low}) / {}, 0, 1))", high - low))?;
+        }
+        let (low, _) = piece(&now, end, h)?;
+        low.SetSize(Vector2 { X: w, Y: tail })?;
+        glass.tie(&low, h!("Offset.Y"), &format!("g.h - {tail}"))?;
+        let clip = c.CreateInsetClip()?;
+        clip.SetBottomInset(h - top)?;
+        self.chrome.visual.SetClip(&clip)?;
+        if let Some(b) = self.body.as_ref().filter(|b| b.top >= end) {
+            glass.tie(&b.clip, h!("Offset.Y"), &format!("{} + g.h - {h}", b.top))?;
+        }
+        for v in [&self.root, &self.above] {
+            glass.hang(v, w, h)?;
+        }
+        self.fold = Some(Fold { parts: vec![mid.cast()?, low.cast()?], until: Instant::now() + Duration::from_millis(400) });
+        Ok(())
     }
 
     fn drop_part(&self, v: &impl Interface) {
@@ -379,7 +469,10 @@ impl Page {
     fn paint(&mut self, cx: &Cx, glass: &Glass, w: &What, at: Rect, swap: bool) -> Result<()> {
         let k = cx.scale;
         let p = px(at, k);
+        let grows = p.h != self.size.h && p.w == self.size.w && !self.out.cuts.is_empty() && !cx.motion.blend().is_zero() && glass.visible();
+        let was = (self.out.cuts.clone(), self.out.open, self.size.h / k);
         if (p.w, p.h) != (self.size.w, self.size.h) {
+            self.unfold(glass)?;
             self.size = p;
             glass.pin(&self.root, p.w, p.h)?;
             glass.pin(&self.above, p.w, p.h)?;
@@ -394,6 +487,7 @@ impl Page {
         if !soft {
             self.lay_down();
         }
+        let old = if grows { self.chrome.lend() } else { None };
         self.chrome(cx, w, (at.w, at.h), soft)?;
         self.parts(cx)?;
         self.sprites(cx)?;
@@ -456,6 +550,9 @@ impl Page {
             // Places have new numbers: no frame may stay on the place it had.
             self.hover(cx, None)?;
             self.focus(cx, w, None)?;
+        }
+        if let Some(b) = old {
+            self.refold(cx, glass, &Out { cuts: was.0, open: was.1, ..Out::default() }, was.2, &b, at.h)?;
         }
         Ok(())
     }
@@ -723,7 +820,7 @@ impl Page {
             let mut live = was.unwrap_or(Live { sprite: s.clone(), pic: None, dot: None });
             let q = r.h / 2.0;
             match &s.draw {
-                Drawn::Dot(col) | Drawn::Pulse(col) => {
+                Drawn::Dot(col) | Drawn::Pulse(col) | Drawn::Breath(col) => {
                     let pulse = matches!(s.draw, Drawn::Pulse(_));
                     if live.dot.is_none() {
                         let f = Frame::new(cx.gfx, (self.size.w * 4.0, self.size.h * 2.0), 0.0, *col)?;
@@ -735,8 +832,8 @@ impl Page {
                         d.color(cx.gfx, *col)?;
                     }
                     d.go(r, if pulse { r.h * PULSE } else { q }, cx.motion.follow(), cx.motion.content_in())?;
-                    if pulse && fresh && !cx.motion.reduced {
-                        d.pulse()?;
+                    if let Some(every) = s.draw.beat().filter(|_| fresh && !cx.motion.reduced) {
+                        d.pulse(every)?;
                     }
                 }
                 _ => {
@@ -887,8 +984,8 @@ impl Page {
             let way = |there: f32, here: f32| if away { (None, there) } else { (fresh.then_some(there), here) };
             if let Some(d) = &l.dot {
                 let (from, to) = way(0.0, 1.0);
-                if !away && !motion.reduced && matches!(l.sprite.draw, Drawn::Pulse(_)) {
-                    d.pulse()?;
+                if let Some(every) = l.sprite.draw.beat().filter(|_| !away && !motion.reduced) {
+                    d.pulse(every)?;
                 } else {
                     // Below its picture once that has come.
                     let after = if away { Duration::ZERO } else { turn(key.split_once(':').map_or(key, |k| k.1)) + motion.popover() };
@@ -1027,6 +1124,8 @@ impl Page {
     }
 
     pub fn hover(&mut self, cx: &Cx, p: Option<Place>) -> Result<()> {
+        // While it unfolds, things are not yet where they will be.
+        let p = p.filter(|_| self.fold.is_none());
         let k = cx.scale;
         let glow = p.and_then(|p| self.spot(p).and_then(|s| Some((p, s.r, s.glow?))));
         let (time, spring) = (cx.motion.content_in().mul_f32(0.6), cx.motion.feedback());
@@ -1196,6 +1295,9 @@ impl Surface {
         if change == views::Change::InPlace && other && !views::flows(&self.what, what) {
             change = views::Change::Page;
         }
+        // From one panel to another: what is on top is seen at once, however long the glass takes to get there.
+        let panel = |w: &What| !matches!(w, What::Island(_) | What::Tip(_) | What::Carried(_));
+        let hangs = panel(&self.what) && panel(what) && r.h != self.rect.h;
         self.what = what.clone();
         let sized = (px(r, cx.scale).w, px(r, cx.scale).h) != (self.page.size.w, self.page.size.h);
         if change == views::Change::Content {
@@ -1218,6 +1320,11 @@ impl Surface {
                 next.ring = Some(f);
             }
             next.paint(cx, &self.glass, what, r, false)?;
+            if hangs {
+                for v in [&next.root, &next.above] {
+                    self.glass.hang(v, next.size.w, next.size.h)?;
+                }
+            }
             let (out, into) = (cx.motion.content_out(), cx.motion.content_in());
             if !into.is_zero() {
                 let (ax, ay) = self.glass.anchor();
@@ -1237,8 +1344,9 @@ impl Surface {
         self.rect = r;
         self.glass.move_to(self.shape(cx, r), spring)
     }
-    /// Colours or sizes changed: start over. New colours come from `from`, a point of the overlay in pixels.
-    pub fn redo(&mut self, cx: &Cx, style: &GlassStyle, from: Option<(f32, f32)>) -> Result<()> {
+    /// Colours or sizes changed: start over. New colours spread from `over`,
+    /// with a light in front of them unless what lies below has it.
+    pub fn redo(&mut self, cx: &Cx, style: &GlassStyle, over: Option<Source>, lit: bool) -> Result<()> {
         self.calm();
         self.glass.style(style, &edged(&cx.st.pal, &self.what))?;
         for (p, _) in self.old.drain(..) {
@@ -1248,17 +1356,19 @@ impl Surface {
         next.paint(cx, &self.glass, &self.what, self.rect, false)?;
         next.stand(cx, &self.what, self.page.scrolled())?;
         let was = std::mem::replace(&mut self.page, next);
-        match from.filter(|_| self.glass.visible()).map(|p| tide(cx.motion, px(self.rect, cx.scale), p)) {
+        let at = px(self.rect, cx.scale);
+        match over.filter(|_| self.glass.visible()).map(|w| tide(cx.motion, at, w)) {
             Some(t) => {
-                self.glass.melt(t.after, t.time)?;
-                let local = t.from(px(self.rect, cx.scale).x, px(self.rect, cx.scale).y);
+                self.glass.melt(t.after, melting(&t))?;
+                let local = t.from(at.x, at.y);
                 for v in [&self.page.root, &self.page.above] {
                     local.uncover(&v.cast::<Visual>()?)?;
                 }
                 was.ebb(&local, cx.scale)?;
-                let light = t.crest(cx.gfx, cx.st.pal.accent.alpha(0.4))?;
+                let long = CREST * cx.scale;
+                let light = t.crest(cx.gfx, cx.st.pal.accent.alpha(if lit { 0.4 } else { 0.0 }), long, at)?;
                 self.glass.content.Children()?.InsertAtTop(&light)?;
-                let end = Instant::now() + t.end();
+                let end = Instant::now() + t.end(long);
                 self.old.push((was, end));
                 self.tide = Some((end, light));
             }
@@ -1299,6 +1409,28 @@ impl Surface {
         });
         let a = self.glass.tick(now).ok().flatten();
         let b = self.page.tick(now);
+        if self.page.fold.as_ref().is_some_and(|f| now >= f.until) {
+            if self.glass.settled(now) {
+                let _ = self.page.unfold(&self.glass);
+            } else if let Some(f) = &mut self.page.fold {
+                f.until = now + Duration::from_millis(60);
+            }
+        }
+        let b = b.into_iter().chain(self.page.fold.as_ref().map(|f| f.until)).min();
         self.old.iter().map(|o| o.1).chain(self.tide.as_ref().map(|t| t.0)).chain(a).chain(b).min()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn what_grew_is_found() {
+        // The second of three sections.
+        assert_eq!(stretch(&[10.0, 50.0], 90.0, &[10.0, 210.0], 250.0), Some((10.0, 210.0)));
+        // One that was not there, and the last one.
+        assert_eq!(stretch(&[10.0, 10.0], 90.0, &[10.0, 40.0], 130.0), Some((10.0, 130.0)));
+        assert_eq!(stretch(&[10.0], 90.0, &[10.0], 90.0), None);
+        assert_eq!(stretch(&[], 90.0, &[10.0], 120.0), None);
     }
 }

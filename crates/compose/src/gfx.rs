@@ -225,6 +225,21 @@ impl Layer {
         }))?;
         Ok(())
     }
+    /// What is painted here now, for others to show as well.
+    pub fn picture(&self) -> Option<CompositionSurfaceBrush> {
+        let s = self.surface.borrow();
+        let b = self.gfx.compositor.CreateSurfaceBrushWithSurface(s.as_ref()?).ok()?;
+        b.SetStretch(CompositionStretch::None).ok()?;
+        b.SetHorizontalAlignmentRatio(0.0).ok()?;
+        b.SetVerticalAlignmentRatio(0.0).ok()?;
+        Some(b)
+    }
+    /// The same, and what is painted here next leaves it as it is.
+    pub fn lend(&self) -> Option<CompositionSurfaceBrush> {
+        let b = self.picture();
+        self.surface.borrow_mut().take();
+        b
+    }
     /// Have what another one shows, which is not needed any more.
     pub fn inherit(&self, from: &Layer) -> Result<()> {
         if let Some(s) = from.surface.borrow_mut().take() {

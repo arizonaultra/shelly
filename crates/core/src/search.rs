@@ -32,6 +32,33 @@ pub fn score(query: &str, name: &str) -> Option<i32> {
     any.then_some(total - (low.len() as i32) / 4)
 }
 
+/// The same keys with the other of the two layouts, English and Russian; `None` where that changes nothing.
+pub fn other_keys(s: &str) -> Option<String> {
+    const EN: &str = "qwertyuiop[]asdfghjkl;'zxcvbnm,.`";
+    const RU: &str = "йцукенгшщзхъфывапролджэячсмитьбюё";
+    let low = s.to_lowercase();
+    let russian = low.chars().any(|c| RU.contains(c));
+    let (from, to) = if russian { (RU, EN) } else { (EN, RU) };
+    let v: String = low.chars().map(|c| from.chars().position(|x| x == c).and_then(|i| to.chars().nth(i)).unwrap_or(c)).collect();
+    (v != low).then_some(v)
+}
+/// Like `score`, also for what was typed with the wrong layout on. That has to begin a word.
+pub fn score_keys(query: &str, other: Option<&str>, name: &str) -> Option<i32> {
+    score(query, name).max(other.and_then(|o| score(o, name)).filter(|s| *s >= 560).map(|s| s - 20))
+}
+/// What a program is called inside, whatever the language: from its id under Windows or from its file.
+pub fn inner_name<'a>(id: &'a str, target: &'a str) -> &'a str {
+    let file = target.rsplit('\\').next().unwrap_or("");
+    let file = file.rsplit_once('.').map_or(file, |f| f.0);
+    if !file.is_empty() {
+        return file;
+    }
+    match id.split_once('_') {
+        Some((pack, rest)) if rest.contains('!') => pack.rsplit('.').next().unwrap_or(pack),
+        _ => "",
+    }
+}
+
 fn word_score(q: &[char], low: &[char], start: &dyn Fn(usize) -> bool) -> Option<i32> {
     let n = q.len();
     if n > low.len() {
@@ -134,6 +161,18 @@ mod tests {
         assert_eq!(best("qqq", &apps), None);
         assert_eq!(best("", &apps), None);
         assert!(score("steam", "Steam") > score("steam", "Steam Support Center"));
+    }
+    #[test]
+    fn other_layout_and_inner_names() {
+        assert_eq!(other_keys("тщеу").as_deref(), Some("note"));
+        assert_eq!(other_keys(",kjryjn").as_deref(), Some("блокнот"));
+        assert_eq!(other_keys("42"), None);
+        assert!(score_keys("тщеу", Some("note"), "Notepad") > Some(700));
+        assert_eq!(score_keys("xyz", Some("чян"), "Notepad"), None);
+        assert_eq!(inner_name("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", ""), "WindowsNotepad");
+        assert_eq!(inner_name("x", r"C:\Windows\notepad.exe"), "notepad");
+        assert_eq!(inner_name("steam:12", ""), "");
+        assert!(score("notepad", "WindowsNotepad") > Some(560));
     }
     #[test]
     fn urls_and_shortcuts() {

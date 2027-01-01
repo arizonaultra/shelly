@@ -708,10 +708,16 @@ pub struct Saved {
     pub shelf: Vec<String>,
     /// After a program was removed, its traces in the registry are looked for, too.
     pub registry: bool,
+    /// There is one window, and all that would open another one opens a tab in it.
+    pub single: bool,
     /// The desktop, downloads and the like were put among them. Taken out again, they stay out.
     pub homely: bool,
     /// Folders seen lately, the last one first.
     pub recent: Vec<String>,
+    /// Folders whose tabs were closed, the last one first; whether they are listed below the tree, and how high.
+    pub shut: Vec<String>,
+    pub shut_on: bool,
+    pub shut_share: f32,
     pub tabs: [Vec<SavedTab>; 2],
     pub active: [usize; 2],
     /// Left, top, width, height in pixels.
@@ -757,8 +763,12 @@ impl Default for Saved {
             pins: vec![],
             shelf: vec![],
             registry: false,
+            single: false,
             homely: false,
             recent: vec![],
+            shut: vec![],
+            shut_on: true,
+            shut_share: 0.25,
             tabs: Default::default(),
             active: [0; 2],
             place: None,

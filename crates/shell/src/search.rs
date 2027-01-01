@@ -154,8 +154,11 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     if let Some((name, url)) = search::shortcut(q) {
         v.push(hit(&format!("{}: {}", name, words[1..].join(" ")), "", IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(url), 950));
     }
+    let other = search::other_keys(q);
+    let fits = |name: &str| search::score_keys(q, other.as_deref(), name);
     for a in &st.apps {
-        if let Some(s) = search::score(q, &a.name) {
+        let inner = fits(search::inner_name(&a.id, &a.target)).filter(|s| *s >= 560).map(|s| s - 60);
+        if let Some(s) = fits(&a.name).max(inner) {
             // Something already open or pinned is more likely to be meant.
             let known = st.tasks.iter().any(|t| t.id == a.id) as i32 * 25;
             v.push(app_hit(st, &a.id, s + known));
@@ -195,17 +198,17 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         if name == "Weather" && st.weather.is_none() {
             continue;
         }
-        if let Some(s) = search::score(q, tr(name)).max(search::score(q, name)) {
+        if let Some(s) = fits(tr(name)).max(search::score(q, name)) {
             v.push(hit(tr(name), smooth_core::APP, IconRef::Glyph(glyph), tr("Command"), act, s - 30));
         }
     }
     for (i, x) in st.scenes.iter().enumerate() {
-        if let Some(s) = search::score(q, &x.name) {
+        if let Some(s) = fits(&x.name) {
             v.push(hit(&x.name, &scene_apps(st, x), IconRef::Glyph(g::SCREEN), tr("Scene"), Act::Scene(i), s + 30));
         }
     }
     for (name, url, glyph) in PAGES {
-        if let Some(s) = search::score(q, tr(name)).max(search::score(q, name)) {
+        if let Some(s) = fits(tr(name)).max(search::score(q, name)) {
             v.push(hit(tr(name), tr("Windows settings"), IconRef::Glyph(*glyph), tr("Settings"), Act::Url(url.to_string()), s - 45));
         }
     }

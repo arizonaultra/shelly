@@ -175,7 +175,7 @@ impl App {
             self.kit_find();
         }
         // Numbers that run are not to be blurred.
-        self.hot[5] |= self.kit().is_some_and(|k| k.page == Page::Find);
+        self.hot[6] |= self.kit().is_some_and(|k| k.page == Page::Find);
         self.kitted();
     }
     pub(super) fn kit_hit(&mut self, key: Key, double: bool) {
@@ -301,7 +301,12 @@ impl App {
                 };
                 if let Some(p) = p {
                     // What was found stays where it is, in this window.
-                    new_window(&parent(&p));
+                    if self.m.saved.single {
+                        self.new_tab(self.m.active, &parent(&p));
+                        self.say(t("The folder is open in a new tab", "Папка открыта в новой вкладке"));
+                    } else {
+                        new_window(&parent(&p));
+                    }
                 }
             }
             Deed::Remove => {
@@ -403,7 +408,7 @@ impl App {
         let line = |s: &str, a: Act| (Line::new(s), a);
         let p = e.path.clone();
         let mut v = vec![(Line { main: true, ..Line::new(t("Show in its folder", "Показать в папке")) }, Act::Reveal(p.clone()))];
-        v.push(if e.folder { line(t("Open in a new window", "Открыть в новом окне"), Act::Window(p.clone())) } else { line(t("Open", "Открыть"), Act::Run(p.clone())) });
+        v.push(if e.folder { line(self.apart_line(), Act::Window(p.clone())) } else { line(t("Open", "Открыть"), Act::Run(p.clone())) });
         v.push(line(t("Copy the path", "Копировать путь"), Act::CopyPath(p.clone())));
         v.push((Line::new(""), Act::None));
         v.push(line(t("Properties", "Свойства"), Act::Properties(p)));

@@ -344,98 +344,112 @@ pub fn bloom(gfx: &Gfx, r: Rect, radius: f32, at: (f32, f32), col: Color, time: 
     shine(&v, &[(0.0, 0.7), (0.15, 1.0), (0.4, 0.75), (1.0, 0.0)], time)?;
     Ok(spot)
 }
-/// New colours that spread from a point over what was there before.
+/// New colours that spread in a circle over what was there before. All that lies on a screen is a part of
+/// one circle, which grows at the same pace everywhere.
 #[derive(Clone, Copy, Debug)]
 pub struct Tide {
-    /// Where it starts, in pixels of the visual it is used on.
+    /// Its middle, in pixels of the visual it is used on.
     pub at: (f32, f32),
-    /// How far it has to go.
-    pub reach: f32,
+    /// How large it is when it gets there and when it has passed.
+    pub near: f32,
+    pub far: f32,
     pub after: Duration,
     pub time: Duration,
 }
+/// How wide the edge between the old and the new is.
+const SHORE: f32 = 26.0;
 impl Tide {
-    /// The same, seen from a visual that lies at this place.
+    /// Its part that passes `r`, when it needs `time` to become `whole` large.
+    pub fn over(r: Rect, at: (f32, f32), whole: f32, time: Duration) -> Tide {
+        let (x, y) = at;
+        let near = (r.x - x).max(x - r.right()).max(0.0).hypot((r.y - y).max(y - r.bottom()).max(0.0));
+        let far = (x - r.x).max(r.right() - x).hypot((y - r.y).max(r.bottom() - y));
+        let part = |d: f32| time.mul_f32(d / whole.max(1.0));
+        Tide { at, near, far, after: part(near), time: part(far - near) }
+    }
+    /// The same, seen from a visual that lies there.
     pub fn from(self, x: f32, y: f32) -> Tide {
         Tide { at: (self.at.0 - x, self.at.1 - y), ..self }
     }
-    pub fn end(&self) -> Duration {
-        self.after + self.time
+    /// The same circle, until it is `more` larger.
+    fn on(self, more: f32) -> Tide {
+        let way = (self.far - self.near).max(1.0);
+        Tide { far: self.far + more, time: self.time.mul_f32((way + more) / way), ..self }
+    }
+    pub fn end(&self, crest: f32) -> Duration {
+        let t = self.on(crest.max(SHORE));
+        t.after + t.time
     }
     /// When it gets to a point.
     pub fn when(&self, x: f32, y: f32) -> Duration {
-        let far = ((x - self.at.0).hypot(y - self.at.1) / self.reach.max(1.0)).clamp(0.0, 1.0);
-        // The same curve as in `turn`, walked until it is that far.
-        let bend = |s: f32, a: f32, b: f32| 3.0 * (1.0 - s) * (1.0 - s) * s * a + 3.0 * (1.0 - s) * s * s * b + s * s * s;
-        let s = (0..=64).map(|i| i as f32 / 64.0).find(|s| bend(*s, 0.1, 1.0) >= far).unwrap_or(1.0);
-        self.after + self.time.mul_f32(bend(s, 0.35, 0.35).clamp(0.0, 1.0))
+        let d = (x - self.at.0).hypot(y - self.at.1);
+        self.after + self.time.mul_f32(((d - self.near) / (self.far - self.near).max(1.0)).clamp(0.0, 1.0))
     }
-    fn grow(&self, o: &impl Interface, name: &HSTRING, to: f32) -> Result<()> {
-        self.turn(o, name, 0.0, to)
-    }
-    fn turn(&self, o: &impl Interface, name: &HSTRING, from: f32, to: f32) -> Result<()> {
+    /// `name` goes from `a` to `b` while it grows from `near` to `far`.
+    fn turn(&self, o: &impl Interface, name: &HSTRING, a: f32, b: f32) -> Result<()> {
         let o: CompositionObject = o.cast()?;
         let c = o.Compositor()?;
-        let a = c.CreateScalarKeyFrameAnimation()?;
-        a.InsertKeyFrame(0.0, from)?;
-        a.InsertKeyFrameWithEasingFunction(1.0, to, &c.CreateCubicBezierEasingFunction(Vector2 { X: 0.35, Y: 0.1 }, Vector2 { X: 0.35, Y: 1.0 })?)?;
-        a.SetDuration(span(self.time))?;
-        a.SetDelayTime(span(self.after))?;
-        a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
-        o.StartAnimation(name, &a)
+        let k = c.CreateScalarKeyFrameAnimation()?;
+        k.InsertKeyFrame(0.0, a)?;
+        k.InsertKeyFrameWithEasingFunction(1.0, b, &c.CreateLinearEasingFunction()?)?;
+        k.SetDuration(span(self.time))?;
+        k.SetDelayTime(span(self.after))?;
+        k.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
+        o.StartAnimation(name, &k)
+    }
+    /// A gradient that grows with it. The stops are so many pixels behind its edge.
+    fn rings(&self, c: &Compositor, stops: &[(f32, Color)]) -> Result<CompositionRadialGradientBrush> {
+        let g = c.CreateRadialGradientBrush()?;
+        g.SetMappingMode(CompositionMappingMode::Absolute)?;
+        g.SetEllipseCenter(Vector2 { X: self.at.0, Y: self.at.1 })?;
+        // Not from nothing: a gradient without a size hides everything until the tide comes.
+        let (a, b) = (self.near.max(1.0), self.far);
+        for n in [h!("EllipseRadius.X"), h!("EllipseRadius.Y")] {
+            self.turn(&g, n, a, b)?;
+        }
+        for (behind, col) in stops {
+            let s = c.CreateColorGradientStopWithOffsetAndColor((1.0 - behind / a).max(0.0), ui_color(*col))?;
+            let e = c.CreateExpressionAnimationWithExpression(h!("Max(0, 1 - behind / ring.EllipseRadius.X)"))?;
+            e.SetScalarParameter(h!("behind"), *behind)?;
+            e.SetReferenceParameter(h!("ring"), &g)?;
+            s.StartAnimation(h!("Offset"), &e)?;
+            g.ColorStops()?.Append(&s)?;
+        }
+        Ok(g)
     }
     /// It is seen only where the tide has been.
     pub fn uncover(&self, v: &Visual) -> Result<()> {
         let c = v.Compositor()?;
         // A box with round corners, the cheapest shape to clip with.
         let geo = c.CreateRoundedRectangleGeometry()?;
-        let r = self.reach;
-        self.turn(&geo, h!("Offset.X"), self.at.0, self.at.0 - r)?;
-        self.turn(&geo, h!("Offset.Y"), self.at.1, self.at.1 - r)?;
+        let t = self.on(SHORE);
+        t.turn(&geo, h!("Offset.X"), t.at.0 - t.near, t.at.0 - t.far)?;
+        t.turn(&geo, h!("Offset.Y"), t.at.1 - t.near, t.at.1 - t.far)?;
         for n in [h!("Size.X"), h!("Size.Y")] {
-            self.grow(&geo, n, r * 2.0)?;
+            t.turn(&geo, n, t.near * 2.0, t.far * 2.0)?;
         }
         for n in [h!("CornerRadius.X"), h!("CornerRadius.Y")] {
-            self.grow(&geo, n, r)?;
+            t.turn(&geo, n, t.near, t.far)?;
         }
         v.SetClip(&c.CreateGeometricClipWithGeometry(&geo)?)
     }
     /// It is seen only where the tide has not been yet.
     pub fn cover(&self, l: &Layer) -> Result<()> {
         let c = l.visual.Compositor()?;
-        let g = c.CreateRadialGradientBrush()?;
-        g.SetMappingMode(CompositionMappingMode::Absolute)?;
-        g.SetEllipseCenter(Vector2 { X: self.at.0, Y: self.at.1 })?;
-        for (at, a) in [(0.0, 0.0), (0.985, 0.0), (1.0, 1.0)] {
-            g.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(Color::WHITE.alpha(a)))?)?;
-        }
-        for n in [h!("EllipseRadius.X"), h!("EllipseRadius.Y")] {
-            // Not from nothing: a gradient without a size hides everything until the tide comes.
-            self.turn(&g, n, 0.5, self.reach)?;
-        }
+        let g = self.on(SHORE).rings(&c, &[(SHORE, Color::WHITE.alpha(0.0)), (0.0, Color::WHITE)])?;
         let m = c.CreateMaskBrush()?;
         m.SetSource(l.brush())?;
         m.SetMask(&g)?;
         l.visual.SetBrush(&m)
     }
-    /// The light on its front.
-    pub fn crest(&self, gfx: &Gfx, col: Color) -> Result<Visual> {
-        let c = &gfx.compositor;
-        let b = c.CreateRadialGradientBrush()?;
-        for (at, k) in [(0.0, 0.0), (0.62, 0.0), (0.93, 1.0), (1.0, 0.0)] {
-            b.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(col.alpha(col.a * k)))?)?;
-        }
-        let v = c.CreateSpriteVisual()?;
-        let r = self.reach;
-        v.SetSize(Vector2 { X: r * 2.0, Y: r * 2.0 })?;
-        v.SetOffset(Vector3 { X: self.at.0 - r, Y: self.at.1 - r, Z: 0.0 })?;
-        v.SetCenterPoint(Vector3 { X: r, Y: r, Z: 0.0 })?;
-        v.SetBrush(&b)?;
-        for n in [h!("Scale.X"), h!("Scale.Y")] {
-            self.grow(&v, n, 1.0)?;
-        }
-        // It is not cut off at the far corner.
-        fade(&v, Some(1.0), 0.0, self.time.mul_f32(0.45), self.after + self.time.mul_f32(0.55))?;
+    /// The light on its front, `long` from its edge to where it is gone, on what lies at `r`.
+    pub fn crest(&self, gfx: &Gfx, col: Color, long: f32, r: Rect) -> Result<Visual> {
+        let at = |k: f32| col.alpha(col.a * k);
+        let g = self.from(r.x, r.y).on(long).rings(&gfx.compositor, &[(long, at(0.0)), (long * 0.4, at(0.5)), (long * 0.16, at(1.0)), (0.0, at(0.0))])?;
+        let v = gfx.compositor.CreateSpriteVisual()?;
+        v.SetSize(Vector2 { X: r.w, Y: r.h })?;
+        v.SetOffset(Vector3 { X: r.x, Y: r.y, Z: 0.0 })?;
+        v.SetBrush(&g)?;
         v.cast()
     }
 }
@@ -470,5 +484,23 @@ impl Touch {
         self.visual.SetOffset(Vector3 { X: x - self.size.0 / 2.0, Y: y - self.size.1 / 2.0, Z: 0.0 })?;
         shine(&self.visual, &[(0.0, 0.0), (0.16, 1.0), (1.0, 0.0)], time)?;
         crate::glass::zoom(&self.visual, Some(0.35), 1.0, time)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn one_circle_for_all_of_the_screen() {
+        let r = |x, y, w, h| Rect { x, y, w, h };
+        let of = |p| Tide::over(p, (2000.0, 1000.0), 2000.0, Duration::from_millis(1000));
+        let near = |a: Duration, b: u64| (a.as_secs_f32() * 1000.0 - b as f32).abs() < 1.0;
+        // The corner it comes from, and a place above it.
+        let (a, b) = (of(r(1500.0, 1000.0, 500.0, 0.0)), of(r(1000.0, 400.0, 1000.0, 200.0)));
+        assert!(a.after.is_zero() && near(a.time, 250));
+        assert!(near(b.after, 200) && near(b.after + b.time, 583));
+        // Both know when the same point is reached, and so does what lies within one of them.
+        assert!(near(b.when(1700.0, 600.0), 250) && near(a.when(1500.0, 1000.0), 250));
+        assert_eq!(b.from(1000.0, 400.0).when(700.0, 200.0), b.when(1700.0, 600.0));
     }
 }

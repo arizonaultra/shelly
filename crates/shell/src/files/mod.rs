@@ -136,6 +136,10 @@ pub enum Cmd {
     Versions,
     Films,
     Verify,
+    /// The list of closed folders below the tree.
+    Closed,
+    /// One window for everything.
+    Single,
     Project,
     /// What was changed yesterday and today, on all disks.
     Recent,
@@ -369,6 +373,8 @@ impl Cmd {
             Cmd::Shelve => t("Put on the shelf", "Положить на полку"),
             Cmd::Versions => t("Colour versions (v1, v2…)", "Подсвечивать версии (v1, v2…)"),
             Cmd::Films => t("Columns for films", "Колонки для видео"),
+            Cmd::Closed => t("Recently closed folders", "Недавно закрытые папки"),
+            Cmd::Single => t("Everything in one window", "Всё в одном окне"),
             Cmd::Verify => t("Check copies with the original", "Сверять копии с оригиналом"),
             Cmd::Project => t("New project from a template…", "Новый проект по шаблону…"),
             Cmd::Recent => t("Changed lately on all disks", "Недавние файлы на всех дисках"),
@@ -461,6 +467,7 @@ pub enum Hit {
     Tree(usize),
     TreeArrow(usize),
     TreeBar,
+    Closed(usize),
     Pane(usize),
     Tab(usize, usize),
     CloseTab(usize, usize),
@@ -882,6 +889,7 @@ pub struct Model {
     tree: Vec<TreeRow>,
     tree_open: HashSet<String>,
     tree_scroll: Scroll,
+    shut_scroll: Scroll,
     /// Sideways, and how wide what is seen of the tree is.
     tree_aside: Scroll,
     tree_wide: std::cell::Cell<f32>,
@@ -973,6 +981,7 @@ impl Model {
             tree: vec![],
             tree_open: HashSet::from([String::new()]),
             tree_scroll: Scroll::default(),
+            shut_scroll: Scroll::default(),
             tree_aside: Scroll::default(),
             tree_wide: Default::default(),
             pics: Default::default(),
@@ -1161,9 +1170,27 @@ impl Model {
         let most = (self.tree.len() as f32 * tree - h).max(0.0);
         let s = &mut self.tree_scroll;
         (s.at, s.to) = (s.at.clamp(0.0, most), s.to.clamp(0.0, most));
+        let high = view::part_rect(self, view::Part::Shut).map_or(0.0, |r| view::shut_body(r.w, r.h).h);
+        let most = (self.shut().len() as f32 * tree - high).max(0.0);
+        let s = &mut self.shut_scroll;
+        (s.at, s.to) = (s.at.clamp(0.0, most), s.to.clamp(0.0, most));
         // Room for the scroll bar at the right.
         let most = (self.tree_wide.get() + 14.0 - w).max(0.0);
         self.tree_aside.to = self.tree_aside.to.clamp(0.0, most);
+    }
+    /// Folders that were closed and are not open again.
+    fn shut(&self) -> Vec<&String> {
+        let open = |p: &str| self.panes.iter().take(1 + self.saved.dual as usize).any(|x| x.tabs.iter().any(|t| t.path.eq_ignore_ascii_case(p)));
+        self.saved.shut.iter().filter(|p| !open(p)).collect()
+    }
+    /// A folder was closed.
+    fn note_shut(&mut self, p: &str) {
+        if !p.is_empty() {
+            let v = &mut self.saved.shut;
+            v.retain(|x| !x.eq_ignore_ascii_case(p));
+            v.insert(0, p.into());
+            v.truncate(40);
+        }
     }
     /// Bring a row into sight.
     fn reveal(&mut self, i: usize) {
@@ -1494,6 +1521,7 @@ impl Model {
             },
             Hit::Body(n) | Hit::Pane(n) | Hit::Bar(n) => own(*n),
             Hit::Tree(i) | Hit::TreeArrow(i) => self.tree.get(*i).filter(|r| !r.path.is_empty()).map(|r| (Hit::Tree(*i), r.path.clone())),
+            Hit::Closed(i) => self.shut().get(*i).map(|p| (h.clone(), p.to_string())),
             Hit::Fav(i) => self.favs().get(*i).filter(|f| !f.path.is_empty() && f.set.is_none()).map(|f| (h.clone(), f.path.clone())),
             Hit::Crumb(_, p) if !p.is_empty() => Some((h.clone(), p.clone())),
             Hit::Tab(n, k) => self.panes[*n].tabs.get(*k).filter(|t| !t.path.is_empty() && t.found.is_none()).map(|t| (h.clone(), t.path.clone())),
@@ -1623,6 +1651,7 @@ impl Model {
             Hit::Job(_, JobKey::Pause) => t("Pause or go on", "Пауза или дальше").into(),
             Hit::Job(_, JobKey::Stop) => t("Stop", "Остановить").into(),
             Hit::Tab(n, i) => self.panes[*n].tabs.get(*i)?.path.clone(),
+            Hit::Closed(i) => self.shut().get(*i)?.to_string(),
             Hit::Tree(i) => self.tree.get(*i).filter(|r| r.path.is_empty())?.name.clone(),
             _ => return None,
         })
@@ -1790,6 +1819,7 @@ pub fn sample(name: &str, pal: Palette, w: f32, h: f32) -> Model {
         }
         m.diff = Some(d);
     }
+    m.saved.shut = [r"F:\WORK\TEASERS", r"D:\ARCHIVE\2026\RENDER", r"D:\REFERENCES", r"F:\WORK\DEMO\PROJECT", r"D:\MUSIC\2026"].map(String::from).into();
     if name.contains("clash") {
         let at = |dir: &str, n: &str, size: u64, day: i64| Entry { name: n.into(), path: join(dir, n), folder: false, size, modified: 1_798_000_000 - day * 86_400, hidden: false };
         let clashes = [("cover 9.png", 2_411_000, 3, 2_100_000, 9), ("demo cut v3.mp4", 1_932_735_283, 0, 1_732_735_283, 1), ("music.wav", 41_204_000, 6, 41_204_000, 6)]
@@ -2152,12 +2182,30 @@ mod tests {
         assert!(!m.branches() && m.tree.len() > 1 && m.tree.iter().all(|r| r.depth <= 1));
     }
     #[test]
+    fn closed_folders_wait_below_the_tree() {
+        let mut m = model();
+        (m.w, m.h) = (1400.0, 900.0);
+        m.saved.shut.clear();
+        for p in [r"D:\A", r"D:\B", r"d:\a", ""] {
+            m.note_shut(p);
+        }
+        assert_eq!(m.saved.shut, [r"d:\a", r"D:\B"]);
+        // What is open again is not among them, but is not forgotten.
+        m.panes[0].tabs[0].path = r"D:\b".into();
+        assert_eq!(m.shut(), [r"d:\a"]);
+        let at = |m: &Model, p| view::part_rect(m, p);
+        let (t, s) = (at(&m, view::Part::Tree).unwrap(), at(&m, view::Part::Shut).unwrap());
+        assert!(t.bottom() < s.y && (s.h / (t.h + s.h) - 0.25).abs() < 0.02, "{t:?} {s:?}");
+        m.saved.shut_on = false;
+        assert!(at(&m, view::Part::Shut).is_none() && at(&m, view::Part::Tree).unwrap().h > t.h + s.h);
+    }
+    #[test]
     fn parts_do_not_overlap() {
         let mut m = model();
         m.saved.dual = true;
         for w in [700.0, 1000.0, 1900.0, 3440.0] {
             m.w = w;
-            let v: Vec<Rect> = view::PARTS[..5].iter().filter_map(|p| view::part_rect(&m, *p)).collect();
+            let v: Vec<Rect> = view::PARTS[..6].iter().filter_map(|p| view::part_rect(&m, *p)).collect();
             for (i, a) in v.iter().enumerate() {
                 assert!(a.x >= 0.0 && a.right() <= w + 0.5 && a.w > 0.0, "{w} {a:?}");
                 for b in &v[i + 1..] {
