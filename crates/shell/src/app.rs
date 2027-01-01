@@ -1298,7 +1298,9 @@ impl App {
         smooth_compose::play::LINEAR.store(power::linear_light(), Relaxed);
         let p = Palette::new(dark, accent, cfg.look.tint);
         self.sun = self.daylight();
-        self.st.pal = if self.warm { p.warm() } else { p.daylight(self.sun as f32 / 10.0) };
+        // A colour that was chosen for the glass stays that colour at any hour.
+        let coat = Color::parse(&self.st.cfg.look.coat);
+        self.st.pal = if self.warm { p.warm() } else { p.daylight(self.sun as f32 / 10.0) }.coated(coat);
         let c = self.st.pal.accent;
         let hex = u32::from_str_radix(c.hex().trim_start_matches('#'), 16).unwrap_or(0);
         if crate::icons::ACCENT.swap(hex, Relaxed) != hex {
@@ -1963,11 +1965,23 @@ impl App {
         } else {
             self.about.clear();
         }
-        if self.visible && (1..=300).contains(&secs) && util::idle_seconds() < 180 && !self.used.0.is_empty() {
+        // Who plays with a controller or watches a film touches neither the keys nor the mouse.
+        let watching = self.st.track.as_ref().is_some_and(|t| t.playing && t.app == self.used.0);
+        let patience = if self.game {
+            15 * 60
+        } else if watching {
+            3 * 3600
+        } else {
+            180
+        };
+        if self.visible && (1..=300).contains(&secs) && util::idle_seconds() < patience && !self.used.0.is_empty() {
             let id = self.used.0.clone();
+            // Only what it is for is kept of a page, never its title.
+            let kind = smooth_core::journal::site(&id, &if self.st.active != 0 { wins::title(self.st.active) } else { String::new() });
+            let kind = kind.or(self.game.then_some(smooth_core::journal::Kind::Leisure));
             self.st.screen.add(self.st.today(), &id, secs);
             let to = util::to_local(now);
-            self.st.journal.add(smooth_core::journal::Span { from: to - secs, to, app: id, project: self.about.clone() });
+            self.st.journal.add(smooth_core::journal::Span { from: to - secs, to, app: id, project: self.about.clone(), kind });
             self.unsaved.screen = true;
             self.after(Tick::Save, 60_000);
             self.dirty |= topic::SCREEN;
@@ -2110,6 +2124,7 @@ impl App {
             What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
+                self.st.usage = Default::default();
                 self.screen_time();
             }
             What::Widget(Island::Memory | Island::Cpu | Island::Disk | Island::Network) => {

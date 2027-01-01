@@ -378,6 +378,15 @@ impl App {
                 self.st.screen_day = d.clamp(-59, 0);
                 self.dirty |= topic::VIEW | topic::SCREEN;
             }
+            Act::UsageDay(d) => {
+                self.st.usage.week = false;
+                self.st.screen_day = d.clamp(-59, 0);
+                self.dirty |= topic::VIEW | topic::SCREEN;
+            }
+            Act::Usage(u) => {
+                self.st.usage = u;
+                self.dirty |= topic::VIEW | topic::SCREEN;
+            }
             Act::Url(u) => {
                 self.expect();
                 self.close(false);

@@ -170,6 +170,21 @@ pub enum Session {
 /// A change to the settings.
 pub type Change = Rc<dyn Fn(&mut Config)>;
 
+/// What the day journal shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Usage {
+    pub week: bool,
+    pub list: Uses,
+    pub only: Option<smooth_core::journal::Kind>,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Uses {
+    #[default]
+    Feed,
+    Apps,
+    Projects,
+}
+
 /// What happens when something is clicked.
 #[derive(Clone)]
 pub enum Act {
@@ -250,6 +265,9 @@ pub enum Act {
     TrayMenu(usize),
     Wallpaper(String),
     ScreenDay(i64),
+    Usage(Usage),
+    /// One day out of a week, so many days from today.
+    UsageDay(i64),
     Url(String),
     Reveal(String),
     Copy(String),
@@ -542,6 +560,7 @@ pub struct State {
     /// Which of them, in search, in that list and in the switcher.
     pub selected: usize,
     pub screen_day: i64,
+    pub usage: Usage,
     pub wifi_ask: Option<String>,
     pub switch: Vec<isize>,
     /// Those of them that stand for several windows side by side: which, and where on the screen, from 0 to 1.
@@ -640,6 +659,7 @@ impl State {
             sort: Sort::All,
             selected: 0,
             screen_day: 0,
+            usage: Usage::default(),
             wifi_ask: None,
             switch: vec![],
             sides: HashMap::new(),

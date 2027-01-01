@@ -173,11 +173,13 @@ pub struct Dress {
     pub glass: Glass,
     pub tint: f32,
     pub shape: Shape,
+    #[serde(default)]
+    pub coat: String,
 }
 impl Dress {
     /// The ready ones: what they are called and what they are.
     pub fn ready() -> Vec<(&'static str, Dress)> {
-        let d = |name, theme, accent: &str, glass, tint, shape| (name, Dress { theme, accent: accent.into(), glass, tint, shape });
+        let d = |name, theme, accent: &str, glass, tint, shape| (name, Dress { theme, accent: accent.into(), glass, tint, shape, coat: String::new() });
         vec![
             d("Violet", Theme::Dark, "#a78bfa", Glass::Live, 0.62, Shape::Mac),
             d("Graphite", Theme::Dark, "#ffffff", Glass::Solid, 0.9, Shape::Full),
@@ -211,6 +213,8 @@ pub struct Tools {
     pub sort: bool,
     pub sorts: Vec<(String, String)>,
     pub sort_own: String,
+    /// What a program is for, where the day journal guessed wrong.
+    pub kinds: Vec<(String, crate::journal::Kind)>,
     pub off: Off,
 }
 choice!(
@@ -285,6 +289,7 @@ impl Default for Tools {
             sort: false,
             sorts: vec![],
             sort_own: String::new(),
+            kinds: vec![],
             off: Off::default(),
         }
     }
@@ -336,6 +341,8 @@ pub struct Look {
     pub tint: f32,
     /// `#rrggbb`; empty follows the wallpaper.
     pub accent: String,
+    /// The colour of the glass, `#rrggbb`; empty takes it from the accent.
+    pub coat: String,
     /// How it looked before a ready look was put on.
     pub mine: Option<Dress>,
     pub font: String,
@@ -550,6 +557,7 @@ impl Default for Look {
             glass: Glass::Live,
             tint: 0.62,
             accent: String::new(),
+            coat: String::new(),
             mine: None,
             font: String::new(),
             style: MotionStyle::Springy,
@@ -672,7 +680,7 @@ impl Config {
     }
     /// How it looks now.
     pub fn dress(&self) -> Dress {
-        Dress { theme: self.look.theme, accent: self.look.accent.clone(), glass: self.look.glass, tint: self.look.tint, shape: self.bar.shape }
+        Dress { theme: self.look.theme, accent: self.look.accent.clone(), glass: self.look.glass, tint: self.look.tint, shape: self.bar.shape, coat: self.look.coat.clone() }
     }
     /// Put one on. What it replaces is kept, if it is not one of the ready ones.
     pub fn put_on(&mut self, d: Dress) {
@@ -680,7 +688,7 @@ impl Config {
         if was != d && !Dress::ready().iter().any(|r| r.1 == was) {
             self.look.mine = Some(was);
         }
-        (self.look.theme, self.look.accent, self.look.glass, self.look.tint, self.bar.shape) = (d.theme, d.accent, d.glass, d.tint, d.shape);
+        (self.look.theme, self.look.accent, self.look.glass, self.look.tint, self.bar.shape, self.look.coat) = (d.theme, d.accent, d.glass, d.tint, d.shape, d.coat);
     }
     pub fn repair(&mut self) {
         let mut seen = std::collections::HashSet::new();
@@ -691,8 +699,10 @@ impl Config {
             }
         }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
-        if !self.look.accent.is_empty() && Color::parse(&self.look.accent).is_none() {
-            self.look.accent.clear();
+        for c in [&mut self.look.accent, &mut self.look.coat] {
+            if Color::parse(c).is_none() {
+                c.clear();
+            }
         }
         self.look.night_from = self.look.night_from.clamp(17, 23);
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
@@ -767,7 +777,7 @@ mod tests {
     #[test]
     fn ones_own_look_is_not_lost() {
         let mut c = Config::default();
-        (c.look.accent, c.look.tint) = ("#123456".into(), 0.5);
+        (c.look.accent, c.look.tint, c.look.coat) = ("#123456".into(), 0.5, "#3b82f6".into());
         let mine = c.dress();
         for (_, d) in Dress::ready() {
             c.put_on(d.clone());

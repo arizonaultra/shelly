@@ -240,10 +240,11 @@ fn rows(l: &mut List, p: Page) {
                 tr("Live blurs what is behind; wallpaper costs less"),
                 picks!(cfg.look.glass, look.glass; tr("Live") => Glass::Live, tr("Wallpaper") => Glass::Wallpaper, tr("Solid") => Glass::Solid),
             );
-            if let Some(q) = l.row(tr("Tint"), tr("How strongly the glass is coloured"), 230.0) {
+            if let Some(q) = l.row(tr("Density"), tr("From clear to nearly solid"), 230.0) {
                 let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
-                l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
+                l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Density"), Slide::Tint);
             }
+            coat(l);
             accent(l);
             l.pick(
                 tr("Night colours"),
@@ -585,7 +586,11 @@ fn dresses(l: &mut List) {
             use smooth_core::color::{rgb, Color};
             // A small screen with a bar like that.
             ui.p.fill_gradient(q, 9.0, &[(0.0, accent.mix(rgb(0x101018), 0.55)), (1.0, accent.mix(rgb(0x101018), 0.85))], false);
-            let base = if dark { rgb(0x17171c) } else { Color::WHITE };
+            let base = match (Color::parse(&d.coat).map(|c| c.hsl()), dark) {
+                (Some((h, s, _)), _) => Color::from_hsl(h, if s < 0.08 { 0.0 } else { 0.5 }, if dark { 0.13 } else { 0.9 }),
+                (None, true) => rgb(0x17171c),
+                (None, false) => Color::WHITE,
+            };
             let glass = base.alpha(if d.glass == Glass::Solid { 1.0 } else { d.tint });
             let ink = if dark { Color::WHITE } else { rgb(0x17171c) };
             let y = q.bottom() - 15.0;
@@ -623,6 +628,31 @@ fn l_name(s: &str) -> &'static str {
     }
 }
 
+/// What the glass may be made of: grey, and once around the circle.
+const COATS: [&str; 8] = ["#8a8a92", "#3b82f6", "#06b6d4", "#10b981", "#eab308", "#f97316", "#f43f5e", "#a855f7"];
+fn coat(l: &mut List) {
+    let st = l.ui.st;
+    let cur = st.cfg.look.coat.clone();
+    let Some(q) = l.row(tr("Colour of the glass"), tr("Automatic takes it from the accent"), 290.0) else { return };
+    let own = smooth_core::color::Color::parse(&st.cfg.look.accent).unwrap_or(st.accent);
+    for (n, hex) in std::iter::once("").chain(COATS).enumerate() {
+        let r = rect(q.right() + 3.0 - 31.0 * (9 - n) as f32, q.cy() - 13.0, 26.0, 26.0);
+        swatch(l, r, hex, own, hex == cur, |c, v| c.look.coat = v);
+    }
+}
+fn swatch(l: &mut List, r: Rect, hex: &'static str, auto: smooth_core::color::Color, on: bool, set: fn(&mut Config, String)) {
+    let c = l.ui.c;
+    l.ui.p.circle(r.cx(), r.cy(), 10.0, smooth_core::color::Color::parse(hex).unwrap_or(auto));
+    if hex.is_empty() {
+        l.ui.center("A", r, 11.0, 600, smooth_core::color::rgb(0x101014));
+    }
+    if on {
+        l.ui.p.ring(r.cx(), r.cy(), 12.6, 1.8, 1.0, c.text, c.text);
+    }
+    let name = if hex.is_empty() { tr("Automatic") } else { hex };
+    l.ui.spot(r, name, 13.0, Act::Set(Rc::new(move |c| set(c, hex.into())))).role = Role::Radio(on);
+}
+
 fn accent(l: &mut List) {
     let st = l.ui.st;
     let cur = st.cfg.look.accent.clone();
@@ -630,21 +660,10 @@ fn accent(l: &mut List) {
     const COLUMNS: usize = 9;
     let Some(q) = l.tall(tr("Accent"), tr("Automatic follows the wallpaper"), 290.0, 84.0) else { return };
     let q = q.inset(ROW_PAD, 0.0);
-    let c = l.ui.c;
     for (n, hex) in std::iter::once("").chain(smooth_core::color::ACCENTS).enumerate() {
         let (column, line) = ((n % COLUMNS) as f32, (n / COLUMNS) as f32);
         let r = rect(q.right() + 3.0 - STEP * (COLUMNS as f32 - column), q.cy() - STEP + 2.5 + STEP * line, 26.0, 26.0);
-        let col = smooth_core::color::Color::parse(hex).unwrap_or(st.accent);
-        l.ui.p.circle(r.cx(), r.cy(), 10.0, col);
-        if hex.is_empty() {
-            l.ui.center("A", r, 11.0, 600, smooth_core::color::rgb(0x101014));
-        }
-        if hex == cur {
-            l.ui.p.ring(r.cx(), r.cy(), 12.6, 1.8, 1.0, c.text, c.text);
-        }
-        let v = hex.to_string();
-        let name = if hex.is_empty() { tr("Automatic") } else { hex };
-        l.ui.spot(r, name, 13.0, Act::Set(Rc::new(move |c| c.look.accent = v.clone()))).role = Role::Radio(hex == cur);
+        swatch(l, r, hex, st.accent, hex == cur, |c, v| c.look.accent = v);
     }
 }
 

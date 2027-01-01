@@ -46,6 +46,8 @@ pub fn run(args: &[String]) -> Result<()> {
         let gfx = Gfx::new()?;
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
+        st.cfg.look.coat = val("coat").unwrap_or_default().into();
+        st.pal = st.pal.coated(Color::parse(&st.cfg.look.coat));
         let name = args.first().map_or("bar", |s| s.as_str());
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
@@ -319,6 +321,18 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Island(Island::Status)
         }
         "tour0" | "tour1" | "tour2" | "tour3" | "tour4" | "tour5" => What::Tour(name.as_bytes()[4] - b'0'),
+        "journal" | "journal-apps" | "journal-projects" | "journal-week" | "journal-only" => {
+            st.usage.week = name == "journal-week";
+            st.usage.list = if name == "journal-apps" {
+                Uses::Apps
+            } else if name == "journal-projects" {
+                Uses::Projects
+            } else {
+                Uses::Feed
+            };
+            st.usage.only = (name == "journal-only").then_some(smooth_core::journal::Kind::Work);
+            What::Widget(Island::ScreenTime)
+        }
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
@@ -858,9 +872,11 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
             .into_iter()
             .enumerate()
     {
-        st.journal.add(smooth_core::journal::Span { from: at, to: at + m * 60, app: app.into(), project: project.into() });
+        st.journal.add(smooth_core::journal::Span { from: at, to: at + m * 60, app: app.into(), project: project.into(), kind: None });
         at += m * 60 + if n == 3 { 2700 } else { 200 };
     }
+    st.cfg.tools.kinds =
+        [("Mail", smooth_core::journal::Kind::Chats), ("Browser", smooth_core::journal::Kind::Web), ("Music", smooth_core::journal::Kind::Leisure)].map(|(a, k)| (a.to_string(), k)).into();
     st.recent = vec![("notepad.exe".into(), r"C:\Windows\notepad.exe".into()), ("win.ini".into(), r"C:\Windows\win.ini".into())];
     st.recent.extend(["demo cut v3.mp4", "cover 10.png", "script final.md"].map(|n| (n.into(), format!(r"F:\WORK\DEMO\{n}"))));
     st.folders = ["DEMO", "RENDER", "SOURCE", "TEASERS", "REFERENCES"].map(|n| (n.into(), format!(r"F:\WORK\{n}"))).into();

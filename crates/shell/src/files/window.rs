@@ -401,8 +401,9 @@ fn look() -> Palette {
     };
     let accent = Color::parse(&cfg.look.accent).unwrap_or(smooth_core::color::rgb(0xa78bfa));
     let p = Palette::new(dark, accent, cfg.look.tint);
+    let coat = Color::parse(&cfg.look.coat);
     let night = cfg.look.warm(util::local_now());
-    deep(if night { p.warm() } else { p }, night)
+    deep(if night { p.warm() } else { p }.coated(coat), night && coat.is_none())
 }
 
 impl App {

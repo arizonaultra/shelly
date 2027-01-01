@@ -2,12 +2,15 @@
 use super::bar::*;
 use crate::state::*;
 use crate::ui::*;
+use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::config::{Count, Island, Seat};
 use smooth_core::date::{span, Date, DAY};
 use smooth_core::i18n::{capital, plural, tr, weekday, weekday_short};
+use smooth_core::journal::Kind as Use;
 use smooth_core::usage::{seats, Plan, Window};
 use smooth_core::{rect, Rect};
 use smooth_platform::wins::Win;
+use std::rc::Rc;
 
 const PAD: f32 = 18.0;
 const TOP: usize = 6;
@@ -29,7 +32,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
             Island::Github => (400.0, 260.0),
-            Island::ScreenTime => (350.0 + JOURNAL, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
+            Island::ScreenTime => (350.0 + JOURNAL, (PAD * 2.0 + 40.0 + 60.0 + 150.0 + 10.0 + 5.0 * 38.0).min(max)),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
             Island::Apps => {
                 let n = st.tasks.len().saturating_sub(ctx.apps).max(1);
@@ -409,49 +412,207 @@ fn streak(st: &State, today: Date) -> u64 {
     (start..400i64).take_while(|i| n(today.add(-i)) > 0).count() as u64
 }
 
-/// The part beside it, with the hours and the projects of that day.
-const JOURNAL: f32 = 344.0;
-fn journal(ui: &mut Ui, mut a: Rect, day: Date) {
+/// The part beside it: the hours, and what they went into.
+const JOURNAL: f32 = 456.0;
+const USE: f32 = 42.0;
+fn use_name(k: Use) -> &'static str {
+    match k {
+        Use::Work => tr("Work"),
+        Use::Chats => tr("Chats"),
+        Use::Leisure => tr("Leisure"),
+        Use::Web => tr("Browser"),
+        Use::Other => tr("Other"),
+    }
+}
+fn use_color(c: &Palette, k: Use) -> Color {
+    match k {
+        Use::Work => c.accent,
+        Use::Chats => rgb(0x38bdf8),
+        Use::Leisure => rgb(0xfb923c),
+        Use::Web => rgb(0x2dd4bf),
+        Use::Other => c.faint,
+    }
+}
+/// The days that are on show.
+fn days(st: &State) -> Vec<Date> {
+    let day = st.today().add(st.screen_day);
+    if !st.usage.week {
+        return vec![day];
+    }
+    let first = day.week_start(st.cfg.general.week_starts_monday);
+    (0..7).map(|i| first.add(i)).filter(|d| *d <= st.today()).collect()
+}
+/// How long for each, in the order of `Use::ALL`.
+fn sums(st: &State, d: Date) -> [i64; 5] {
+    let mut by = [0; 5];
+    st.journal.uses(&st.screen, d, &st.cfg.tools.kinds).iter().for_each(|u| by[u.1 as usize] += u.2);
+    by
+}
+/// Programs by what they were used for, the longest first.
+fn apps(st: &State) -> Vec<(String, Use, i64)> {
+    let mut v: Vec<(String, Use, i64)> = vec![];
+    for u in days(st).into_iter().flat_map(|d| st.journal.uses(&st.screen, d, &st.cfg.tools.kinds)) {
+        match v.iter_mut().find(|x| x.0 == u.0 && x.1 == u.1) {
+            Some(x) => x.2 += u.2,
+            None => v.push(u),
+        }
+    }
+    v.retain(|u| u.2 >= 30 && st.usage.only.is_none_or(|o| o == u.1));
+    v.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
+    v
+}
+fn feed(st: &State) -> Vec<(smooth_core::journal::Span, Use)> {
+    let mut v = st.journal.feed(days(st)[0], &st.cfg.tools.kinds);
+    v.retain(|s| st.usage.only.is_none_or(|o| o == s.1));
+    v
+}
+/// Which list is on show: a week has no order of events.
+fn uses(st: &State) -> Uses {
+    match st.usage.list {
+        Uses::Feed if st.usage.week => Uses::Apps,
+        l => l,
+    }
+}
+
+fn journal(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
+    let now = st.usage;
+    let days = days(st);
     ui.text(tr("Day journal"), a.cut_top(34.0), 15.0, 600, c.text);
     a.cut_top(6.0);
-    let list = st.journal.projects(day);
-    let colour = |p: &str| list.iter().position(|x| x.0 == p).map_or(c.faint, |n| smooth_core::color::rgb(PROJECTS[n % PROJECTS.len()]));
-    let mut line = a.cut_top(30.0);
-    let hours = a.cut_top(22.0);
-    a.cut_top(12.0);
-    ui.p.fill(line, 8.0, c.card);
-    line = line.inset(2.0, 0.0);
-    // Whole hours around what there is, at least eight of them.
-    let zero = day.days() * 86400;
-    let (lo, hi) = st.journal.day(day).fold((i64::MAX, 0), |m, s| (m.0.min(s.from - zero), m.1.max(s.to - zero)));
-    let lo = if hi == 0 { 9 } else { lo / 3600 };
-    let hi = (hi + 3599) / 3600;
-    let hi = hi.clamp(lo + 8, 24.max(lo + 8));
-    let lo = if hi > 24 { lo - (hi - 24) } else { lo };
-    let hi = hi.min(24);
-    let long = ((hi - lo) * 3600) as f32;
-    ui.p.clip(line);
-    for s in st.journal.day(day) {
-        let (x, w) = ((s.from - zero - lo * 3600) as f32 / long * line.w, (s.to - s.from) as f32 / long * line.w);
-        ui.p.fill(rect(line.x + x, line.y + 5.0, w.max(1.0), line.h - 10.0), 1.5, if s.project.is_empty() { c.faint.alpha(0.45) } else { colour(&s.project) });
+    let zero = |d: Date| d.days() * 86400;
+    // Whole hours around what there is, at least eight of them; a week has all of them.
+    let (lo, hi) = if now.week {
+        (0, 24)
+    } else {
+        let (lo, hi) = st.journal.day(days[0]).fold((i64::MAX, 0), |m, s| (m.0.min(s.from - zero(days[0])), m.1.max(s.to - zero(days[0]))));
+        let lo = if hi == 0 { 9 } else { lo / 3600 };
+        let hi = ((hi + 3599) / 3600).clamp(lo + 8, 24.max(lo + 8));
+        (if hi > 24 { lo - (hi - 24) } else { lo }, hi.min(24))
+    };
+    let (row, names) = if now.week { (13.0, 26.0) } else { (30.0, 0.0) };
+    let first = days[0];
+    for i in 0..if now.week { 7 } else { 1 } {
+        let d = first.add(i);
+        let mut line = a.cut_top(row);
+        if now.week {
+            ui.text(weekday_short(d.weekday()).trim_end_matches('.'), line.cut_left(names), 10.8, 400, if d == st.today() { c.text } else { c.faint });
+            line = line.inset(0.0, 1.5);
+        }
+        let q = line.h * 0.27;
+        ui.p.fill(line, q, c.card);
+        let line = line.inset(2.0, 0.0);
+        let at = |t: i64| line.x + (t - zero(d) - lo * 3600) as f32 / ((hi - lo) * 3600) as f32 * line.w;
+        let gap = if now.week { 1.0 } else { 5.0 };
+        ui.p.clip(line);
+        for s in st.journal.day(d) {
+            let k = s.kind(&st.cfg.tools.kinds);
+            let seen = if now.only.is_none_or(|o| o == k) { 1.0 } else { 0.16 };
+            let col = use_color(&c, k);
+            ui.p.fill(rect(at(s.from), line.y + gap, (at(s.to) - at(s.from)).max(1.0), line.h - 2.0 * gap), 1.5, col.alpha(col.a * seen));
+        }
+        ui.p.unclip();
+        if !now.week {
+            for (s, k) in feed(st) {
+                let r = rect(at(s.from), line.y, at(s.to) - at(s.from), line.h);
+                if r.w >= 4.0 {
+                    let what = if s.project.is_empty() { use_name(k) } else { &s.project };
+                    let time = format!("{} – {}", st.clock((s.from - zero(d)) / 60), st.clock((s.to - zero(d)) / 60 % 1440));
+                    let s = ui.spot(r, &format!("{time}, {}, {what}", st.app_name(&s.app)), 3.0, Act::Usage(Usage { only: if now.only == Some(k) { None } else { Some(k) }, ..now }));
+                    s.tip = Some(s.label.clone());
+                }
+            }
+        }
     }
-    ui.p.unclip();
+    let hours = a.cut_top(22.0);
+    let (x0, w) = (hours.x + names + 2.0, hours.w - names - 4.0);
     let step = if hi - lo > 14 { 4 } else { 2 };
     for h in (lo..=hi).filter(|h| (h - lo) % step == 0) {
-        let x = line.x + (h - lo) as f32 / (hi - lo) as f32 * line.w;
-        ui.center(&h.to_string(), rect((x - 14.0).clamp(line.x - 4.0, line.right() - 24.0), hours.y + 3.0, 28.0, 16.0), 10.8, 400, c.faint);
+        let x = x0 + (h - lo) as f32 / (hi - lo) as f32 * w;
+        ui.center(&h.to_string(), rect((x - 14.0).clamp(hours.x - 4.0, hours.right() - 24.0), hours.y + 3.0, 28.0, 16.0), 10.8, 400, c.faint);
     }
-    ui.text(tr("Projects"), a.cut_top(26.0), 12.5, 600, c.dim);
-    if list.is_empty() {
-        ui.para(tr("Projects are found in the names of windows and folders."), a.cut_top(60.0), 12.5, c.faint);
+    a.cut_top(8.0);
+    let on = uses(st);
+    let mut tabs = vec![(tr("In order"), Uses::Feed), (tr("Apps"), Uses::Apps), (tr("Projects"), Uses::Projects)];
+    if now.week {
+        tabs.remove(0);
     }
-    for (p, s) in list.iter().take((a.h / 34.0) as usize) {
-        let mut r = a.cut_top(34.0);
-        ui.p.fill(r.cut_left(10.0).center(10.0, 10.0), 3.0, colour(p));
-        r.cut_left(10.0);
-        ui.right(&span(*s), r.cut_right(74.0), 12.5, 600, c.text);
-        ui.text(p, r, 13.0, 400, c.text);
+    let v: Vec<_> = tabs.into_iter().map(|(n, l)| (n.to_string(), l == on, Act::Usage(Usage { list: l, ..now }))).collect();
+    ui.segments(a.cut_top(34.0), &v);
+    a.cut_top(6.0);
+    let n = match on {
+        Uses::Feed => feed(st).len(),
+        Uses::Apps => apps(st).len(),
+        Uses::Projects => st.journal.projects(&days).len(),
+    };
+    if n == 0 {
+        let what = if on == Uses::Projects { tr("Projects are found in the names of windows and folders.") } else { tr("Nothing recorded that day") };
+        ui.para(what, rect(a.x, a.y + 6.0, a.w, 40.0), 12.5, c.faint);
+        return;
+    }
+    ui.out.body = Some((a, n as f32 * USE));
+}
+/// The list below the hours.
+fn used(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let said = &st.cfg.tools.kinds;
+    match uses(st) {
+        Uses::Feed => {
+            for (s, k) in feed(st) {
+                let mut r = a.cut_top(USE);
+                ui.text(&st.clock(s.from.rem_euclid(86400) / 60), r.cut_left(if st.h24() { 42.0 } else { 68.0 }), 12.5, 400, c.dim);
+                ui.p.fill(r.cut_left(4.0).center(4.0, 26.0), 2.0, use_color(&c, k));
+                r.cut_left(10.0);
+                ui.picture(&IconRef::App(s.app.clone()), r.cut_left(26.0).center(24.0, 24.0));
+                r.cut_left(10.0);
+                ui.right(&span(s.to - s.from), r.cut_right(74.0), 12.5, 600, c.text);
+                let app = st.app_name(&s.app);
+                let (top, below) = if s.project.is_empty() { (app.as_str(), use_name(k)) } else { (s.project.as_str(), app.as_str()) };
+                ui.text(top, rect(r.x, r.y + 4.0, r.w, 18.0), 13.0, 400, c.text);
+                ui.text(below, rect(r.x, r.y + 21.0, r.w, 15.0), 11.0, 400, c.faint);
+            }
+        }
+        Uses::Apps => {
+            for (id, k, secs) in apps(st) {
+                let mut r = a.cut_top(USE);
+                ui.picture(&IconRef::App(id.clone()), r.cut_left(26.0).center(24.0, 24.0));
+                r.cut_left(10.0);
+                ui.right(&span(secs), r.cut_right(74.0), 12.5, 600, c.text);
+                let w = ui.p.measure(use_name(k), 11.5, 600) + 20.0;
+                let pill = r.cut_right(w).center(w, 24.0);
+                let col = use_color(&c, k);
+                ui.p.fill(pill, 12.0, col.alpha(0.16));
+                ui.center(use_name(k), pill, 11.5, 600, if k == Use::Other { c.dim } else { col });
+                let app = st.app_name(&id);
+                if smooth_core::journal::movable(&id, k, said) {
+                    let id = id.clone();
+                    let s = ui.spot(
+                        pill,
+                        &format!("{app}: {}", use_name(k)),
+                        12.0,
+                        Act::Set(Rc::new(move |c| {
+                            c.tools.kinds.retain(|x| x.0 != id);
+                            c.tools.kinds.push((id.clone(), k.next(&id)));
+                        })),
+                    );
+                    s.tip = Some(tr("Click if it is for something else").into());
+                }
+                r.cut_right(8.0);
+                ui.text(&app, r, 13.0, 400, c.text);
+            }
+        }
+        Uses::Projects => {
+            let list = st.journal.projects(&days(st));
+            let most = list.first().map_or(1, |p| p.1).max(1) as f32;
+            for (n, (p, secs)) in list.iter().enumerate() {
+                let mut r = a.cut_top(USE);
+                ui.right(&span(*secs), r.cut_right(74.0), 12.5, 600, c.text);
+                ui.text(p, rect(r.x, r.y + 5.0, r.w, 18.0), 13.0, 400, c.text);
+                let bar = rect(r.x, r.y + 28.0, r.w, 4.0);
+                ui.p.fill(bar, 2.0, c.card);
+                ui.p.fill(rect(bar.x, bar.y, (bar.w * *secs as f32 / most).max(4.0), 4.0), 2.0, rgb(PROJECTS[n % PROJECTS.len()]));
+            }
+        }
     }
 }
 const PROJECTS: [u32; 8] = [0xa78bfa, 0x38bdf8, 0xfb923c, 0x4ade80, 0xf472b6, 0xfacc15, 0x2dd4bf, 0xf87171];
@@ -464,63 +625,100 @@ pub fn outside(st: &State, w: &smooth_core::feeds::Weather) -> String {
 
 fn screen(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
+    let now = st.usage;
     let today = st.today();
     let day = today.add(st.screen_day);
     let mut side = a.cut_right(JOURNAL);
     side.cut_left(26.0);
     ui.p.fill(rect(side.x - 13.0, side.y + 4.0, 1.0, side.h - 8.0), 0.0, c.line);
-    journal(ui, side, day);
+    journal(ui, side);
     let mut h = a.cut_top(34.0);
     a.cut_top(6.0);
-    if st.screen_day < 0 {
-        ui.icon_button(h.cut_right(30.0).center(28.0, 28.0), g::RIGHT, tr("Next day"), Act::ScreenDay(st.screen_day + 1));
+    let step = if now.week { 7 } else { 1 };
+    let first = day.week_start(st.cfg.general.week_starts_monday);
+    let latest = if now.week { first.add(7) > today } else { st.screen_day >= 0 };
+    let (back, on) = if now.week { (tr("Previous week"), tr("Next week")) } else { (tr("Previous day"), tr("Next day")) };
+    if !latest {
+        ui.icon_button(h.cut_right(30.0).center(28.0, 28.0), g::RIGHT, on, Act::ScreenDay((st.screen_day + step).min(0)));
     } else {
         h.cut_right(30.0);
     }
-    ui.icon_button(h.cut_right(30.0).center(28.0, 28.0), g::LEFT, tr("Previous day"), Act::ScreenDay(st.screen_day - 1));
-    let name = match st.screen_day {
-        0 => tr("Today").to_string(),
-        -1 => tr("Yesterday").to_string(),
-        _ => smooth_core::i18n::long_date(day),
-    };
+    ui.icon_button(h.cut_right(30.0).center(28.0, 28.0), g::LEFT, back, Act::ScreenDay(st.screen_day - step));
     ui.text(tr("Screen time"), h, 15.0, 600, c.text);
-    let mut t = a.cut_top(60.0);
-    ui.text(&span(st.screen.total(day)), rect(t.x, t.y, t.w, 34.0), 28.0, 600, c.text);
+
+    let shown = days(st);
+    let total: i64 = shown.iter().map(|d| st.screen.total(*d)).sum();
+    let name = if now.week {
+        let n = shown.iter().filter(|d| st.screen.total(**d) > 0).count().max(1) as i64;
+        format!("{} {}", tr("A day on average:"), span(total / n))
+    } else {
+        match st.screen_day {
+            0 => tr("Today").to_string(),
+            -1 => tr("Yesterday").to_string(),
+            _ => smooth_core::i18n::long_date(day),
+        }
+    };
+    let t = a.cut_top(60.0);
+    ui.text(&span(total), rect(t.x, t.y, t.w - 150.0, 34.0), 28.0, 600, c.text);
     ui.text(&name, rect(t.x, t.y + 35.0, t.w, 18.0), 12.5, 400, c.dim);
-    t = a.cut_top(118.0);
-    a.cut_top(8.0);
-    let first = day.week_start(st.cfg.general.week_starts_monday);
+    let v = [(tr("Day"), false), (tr("Week"), true)].map(|(n, w)| (n.to_string(), w == now.week, Act::Usage(Usage { week: w, ..now })));
+    ui.segments(rect(t.right() - 146.0, t.y + 2.0, 146.0, 32.0), &v);
+
+    let t = a.cut_top(150.0);
+    a.cut_top(10.0);
     let week: Vec<_> = (0..7).map(|i| first.add(i)).collect();
     let max = week.iter().map(|d| st.screen.total(*d)).max().unwrap_or(0).max(3600) as f32;
     for (d, r) in week.into_iter().zip(t.columns(7, 8.0)) {
-        let v = st.screen.total(d) as f32 / max;
+        let all = st.screen.total(d);
+        let on = now.week || d == day;
         let bar = rect(r.x + 4.0, r.y, r.w - 8.0, r.h - 24.0);
         ui.p.fill(bar, 8.0, c.card);
-        let q = rect(bar.x, bar.bottom() - (bar.h * v).max(if v > 0.0 { 8.0 } else { 0.0 }), bar.w, (bar.h * v).max(8.0));
-        if v > 0.0 {
-            ui.p.fill(q, 8.0, if d == day { c.accent } else { c.accent.alpha(0.38) });
+        if all > 0 {
+            let q = (bar.h * all as f32 / max).max(8.0);
+            let mut y = bar.bottom();
+            for (k, n) in Use::ALL.into_iter().zip(sums(st, d)) {
+                let h = q * n as f32 / all as f32;
+                y -= h;
+                let col = use_color(&c, k);
+                let seen = if on { 1.0 } else { 0.4 } * if now.only.is_none_or(|o| o == k) { 1.0 } else { 0.2 };
+                if h >= 1.0 {
+                    ui.p.fill(rect(bar.x, y, bar.w, (h - 1.5).max(1.0)), (h / 2.0 - 0.75).clamp(0.0, 6.0), col.alpha(col.a * seen));
+                }
+            }
         }
         ui.center(
             weekday_short(d.weekday()).trim_end_matches('.'),
             rect(r.x - 4.0, r.bottom() - 19.0, r.w + 8.0, 16.0),
             11.0,
-            if d == day { 600 } else { 400 },
-            if d == day { c.text } else { c.faint },
+            if d == day && !now.week { 600 } else { 400 },
+            if on { c.text } else { c.faint },
         );
         if d <= today {
-            ui.spot(r, &format!("{}: {}", weekday(d.weekday()), span(st.screen.total(d))), 9.0, Act::ScreenDay(d.days() - today.days())).role = Role::Radio(d == day);
+            ui.spot(r, &format!("{}: {}", weekday(d.weekday()), span(all)), 9.0, Act::UsageDay(d.days() - today.days())).role = Role::Radio(on);
         }
     }
-    let top = st.screen.top(day, 6);
-    if top.is_empty() {
-        ui.text(tr("Nothing recorded that day"), a.cut_top(38.0), 13.0, 400, c.faint);
-    }
-    for (id, s) in top {
-        let mut r = a.cut_top(38.0);
-        ui.picture(&IconRef::App(id.clone()), r.cut_left(26.0).center(24.0, 24.0));
-        r.cut_left(10.0);
-        ui.right(&span(s), r.cut_right(74.0), 12.5, 600, c.text);
-        ui.text(&st.app_name(&id), r, 13.0, 400, c.text);
+    let by = shown.iter().map(|d| sums(st, *d)).fold([0; 5], |s, d| std::array::from_fn(|i| s[i] + d[i]));
+    for (k, n) in Use::ALL.into_iter().zip(by) {
+        let r = a.cut_top(38.0);
+        let on = now.only == Some(k);
+        if on {
+            ui.p.fill(r.inset(-8.0, 1.0), 10.0, c.card);
+        }
+        let part = n as f32 / total.max(1) as f32;
+        let quiet = n == 0 || now.only.is_some() && !on;
+        let col = use_color(&c, k);
+        let mut q = rect(r.x, r.y + 4.0, r.w, 20.0);
+        ui.right(&span(n), q.cut_right(70.0), 12.5, 600, if quiet { c.faint } else { c.text });
+        ui.right(&percent(part), q.cut_right(48.0), 12.0, 400, c.faint);
+        ui.text(use_name(k), q, 13.0, 400, if quiet { c.dim } else { c.text });
+        let bar = rect(r.x, r.y + 27.0, r.w, 5.0);
+        ui.p.fill(bar, 2.5, c.track);
+        if n > 0 {
+            ui.p.fill(rect(bar.x, bar.y, (bar.w * part).max(5.0), 5.0), 2.5, col);
+        }
+        let s = ui.spot(r.inset(-8.0, 1.0), use_name(k), 10.0, Act::Usage(Usage { only: if on { None } else { Some(k) }, ..now }));
+        s.role = Role::Radio(on);
+        s.detail = span(n);
     }
 }
 
@@ -565,6 +763,9 @@ pub fn body(ui: &mut Ui, w: &What) {
             plan(ui, rect(r.x, r.y, r.w, r.h - 10.0), p);
         }
         return;
+    }
+    if *w == What::Widget(Island::ScreenTime) {
+        return used(ui, a);
     }
     if *w != What::Widget(Island::Wallpaper) {
         return;

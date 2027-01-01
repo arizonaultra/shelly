@@ -184,6 +184,15 @@ impl Palette {
     pub fn colourless(&self) -> bool {
         self.accent.hsl().1 < 0.12
     }
+    /// Glass of a colour of its own. Without one it has a touch of the accent.
+    pub fn coated(mut self, coat: Option<Color>) -> Self {
+        let Some((h, s, _)) = coat.map(|c| c.hsl()) else { return self };
+        let hue = |sat: f32, l: f32| Color::from_hsl(h, if s < 0.08 { 0.0 } else { sat }, l);
+        let [a, b, c] = if self.dark { [hue(0.55, 0.125), hue(0.58, 0.09), hue(0.46, 0.13)] } else { [hue(0.6, 0.94), hue(0.55, 0.885), hue(0.5, 0.94)] };
+        self.tint = (a.alpha(self.tint.0.a), b.alpha(self.tint.1.a));
+        self.solid = c;
+        self
+    }
     /// Glass in the light of the hour: towards 1 a little warmer, towards -1 a little cooler.
     pub fn daylight(mut self, k: f32) -> Self {
         let to = match (k > 0.0, self.dark) {
@@ -321,6 +330,14 @@ mod tests {
             let far = (b.hsl().0 - p.accent.hsl().0).abs();
             assert!(b.contrast(p.solid) > 3.0, "{hex} dark {dark}");
             assert!(p.accent.hsl().1 < 0.08 || far.min(360.0 - far) > 60.0, "{hex} dark {dark}: {far}");
+        }
+        // Glass of its own colour has that one, whatever the accent is, and words on it can be read.
+        for (dark, hex) in [true, false].into_iter().flat_map(|d| ["#3b82f6", "#eab308", "#10b981", "#8a8a92"].map(|h| (d, h))) {
+            let coat = Color::parse(hex).unwrap();
+            let p = Palette::new(dark, Color::parse("#c084fc").unwrap(), 0.7).coated(Some(coat));
+            assert!(p.text.contrast(p.solid) > 11.0, "{hex} dark {dark}: {}", p.text.contrast(p.solid));
+            let far = (p.solid.hsl().0 - coat.hsl().0).abs();
+            assert!(p.solid.hsl().1 < 0.01 || far.min(360.0 - far) < 12.0, "{hex} dark {dark}: {far}");
         }
         // White leaves the glass without a colour.
         let p = Palette::new(true, Color::WHITE, 0.7);
