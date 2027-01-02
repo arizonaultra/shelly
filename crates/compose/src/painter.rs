@@ -45,10 +45,14 @@ pub struct Shared {
     /// Figures of equal width, so clocks and percentages do not wobble.
     tabular: IDWriteTypography,
     widths: RefCell<Widths>,
+    /// Words as they were set, those of late and those before them: most are the same in the next frame.
+    set: RefCell<[Words; 2]>,
 }
 
 /// The size of a line of text, by its text, size and weight.
 type Widths = HashMap<(String, u32, u16), (f32, f32)>;
+/// By their look and the room they have.
+type Words = HashMap<(String, Key, u32, u32), IDWriteTextLayout>;
 
 impl Shared {
     pub(crate) fn new(factory: &ID2D1Factory1) -> Result<Self> {
@@ -61,6 +65,7 @@ impl Shared {
                 dwrite,
                 tabular,
                 widths: Default::default(),
+                set: Default::default(),
                 formats: Default::default(),
                 family: RefCell::new(("Segoe UI Variable Text".into(), "Segoe UI Variable Display".into())),
                 round: factory.cast::<ID2D1Factory>()?.CreateStrokeStyle(&cap, None)?,
@@ -73,6 +78,7 @@ impl Shared {
         *self.family.borrow_mut() = if sys { ("Segoe UI Variable Text".into(), "Segoe UI Variable Display".into()) } else { (name.into(), name.into()) };
         self.formats.borrow_mut().clear();
         self.widths.borrow_mut().clear();
+        *self.set.borrow_mut() = Default::default();
     }
     pub fn has_family(&self, name: &str) -> bool {
         unsafe {
@@ -118,6 +124,35 @@ impl Shared {
             l.SetTypography(&self.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: u32::MAX })?;
             Ok(l)
         }
+    }
+    /// Words in their place, ready to be drawn.
+    fn words(&self, s: &str, t: TextStyle, icon: bool, w: f32, h: f32) -> Result<IDWriteTextLayout> {
+        let look = (t.size.to_bits(), t.weight, t.align, t.wrap, icon);
+        let key = (s.to_string(), look, w.to_bits(), h.to_bits());
+        let mut set = self.set.borrow_mut();
+        if let Some(l) = set[0].get(&key) {
+            return Ok(l.clone());
+        }
+        let l = match set[1].remove(&key) {
+            Some(l) => l,
+            None => unsafe {
+                let f = self.format(t.size, t.weight, t.align, t.wrap, icon)?;
+                let utf: Vec<u16> = s.encode_utf16().collect();
+                let l = self.dwrite.CreateTextLayout(&utf, &f, w, h)?;
+                if !icon {
+                    let _ = l.SetTypography(&self.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: utf.len() as u32 });
+                }
+                l
+            },
+        };
+        // Long texts are rare and large.
+        if s.len() <= 300 {
+            if set[0].len() >= 400 {
+                set[1] = std::mem::take(&mut set[0]);
+            }
+            set[0].insert(key, l.clone());
+        }
+        Ok(l)
     }
     /// Width and height of one line, or of a wrapped paragraph.
     pub fn measure(&self, text: &str, size: f32, weight: u16, wrap: Option<f32>) -> (f32, f32) {
@@ -380,11 +415,7 @@ impl<'a> Painter<'a> {
         }
         let Some(b) = self.brush(t.color) else { return };
         unsafe {
-            let sh = &self.gfx.shared;
-            let Ok(f) = sh.format(t.size, t.weight, t.align, t.wrap, false) else { return };
-            let utf: Vec<u16> = s.encode_utf16().collect();
-            let Ok(l) = sh.dwrite.CreateTextLayout(&utf, &f, a.w, a.h) else { return };
-            let _ = l.SetTypography(&sh.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: utf.len() as u32 });
+            let Ok(l) = self.gfx.shared.words(s, t, false, a.w, a.h) else { return };
             self.dc.DrawTextLayout(v2(a.x, a.y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
     }
@@ -402,10 +433,11 @@ impl<'a> Painter<'a> {
         }
         let Some(b) = self.brush(col) else { return };
         unsafe {
-            let Ok(f) = self.gfx.shared.format(size, 400, Align::Center, false, true) else { return };
-            let mut buf = [0u16; 2];
+            let mut buf = [0u8; 4];
             let grow = a.inset(-size, -size);
-            self.dc.DrawText(glyph.encode_utf16(&mut buf), &f, &r(grow), &b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            let t = TextStyle { size, weight: 400, align: Align::Center, color: col, wrap: false };
+            let Ok(l) = self.gfx.shared.words(glyph.encode_utf8(&mut buf), t, true, grow.w, grow.h) else { return };
+            self.dc.DrawTextLayout(v2(grow.x, grow.y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_NONE);
         }
     }
     /// The same, turned clockwise by so many degrees.

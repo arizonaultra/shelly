@@ -494,7 +494,7 @@ pub fn elevated(pid: u32) -> bool {
     }
 }
 
-fn is_fullscreen_window(class: &str, style: WINDOW_STYLE, zoomed: bool, r: RECT, q: RECT) -> bool {
+fn is_fullscreen_window(class: &str, style: WINDOW_STYLE, zoomed: bool, r: RECT, q: RECT, work: RECT) -> bool {
     if matches!(class, "Progman" | "WorkerW" | "Shell_TrayWnd" | "XamlExplorerHostIslandWindow" | "IslandWindow" | "Windows.UI.Core.CoreWindow" | "ForegroundStaging" | "MultitaskingViewFrame") {
         return false;
     }
@@ -502,12 +502,17 @@ fn is_fullscreen_window(class: &str, style: WINDOW_STYLE, zoomed: bool, r: RECT,
     // `WS_MAXIMIZE`, and while the taskbar is hidden `rcWork` is the whole screen.
     // Being maximised alone says nothing: a browser that was maximised still is while it plays a video in full
     // screen, but it has taken its frame off.
+    let covers = r.left <= q.left && r.top <= q.top && r.right >= q.right && r.bottom >= q.bottom;
     let resizable = style.contains(WS_THICKFRAME);
     let maximised = zoomed || style.contains(WS_MAXIMIZE);
+    // Without a title and over the room that is kept for the bar: nobody gets there by being maximised the usual way.
+    if zoomed && !style.contains(WS_CAPTION) && covers && (work.bottom - work.top < q.bottom - q.top || work.right - work.left < q.right - q.left) {
+        return true;
+    }
     if maximised && (resizable || style.contains(WS_CAPTION)) || resizable && !style.contains(WS_POPUP) {
         return false;
     }
-    r.left <= q.left && r.top <= q.top && r.right >= q.right && r.bottom >= q.bottom
+    covers
 }
 
 /// The monitor a window covers completely, taskbar area included.
@@ -534,7 +539,7 @@ pub fn fullscreen(h: isize) -> Option<isize> {
             return None;
         }
         let style = WINDOW_STYLE(GetWindowLongW(w, GWL_STYLE) as u32);
-        is_fullscreen_window(&class(w), style, IsZoomed(w).as_bool(), r, i.rcMonitor).then_some(m.0 as isize)
+        is_fullscreen_window(&class(w), style, IsZoomed(w).as_bool(), r, i.rcMonitor, i.rcWork).then_some(m.0 as isize)
     }
 }
 /// Does what is visible of a window reach into this part of a monitor (`left, top, right, bottom`)?
@@ -832,14 +837,22 @@ mod tests {
     fn borderless_maximised_windows_are_not_full_screen() {
         let screen = RECT { left: 0, top: 0, right: 2560, bottom: 1600 };
         let over = RECT { left: -7, top: -7, right: 2567, bottom: 1607 };
-        assert!(is_fullscreen_window("Chrome_WidgetWin_1", WS_POPUP, false, screen, screen));
-        assert!(is_fullscreen_window("UnityWndClass", WINDOW_STYLE(0), false, screen, screen));
-        assert!(is_fullscreen_window("Chrome_WidgetWin_1", WS_MAXIMIZE | WS_SYSMENU, true, screen, screen), "a video in a browser that was maximised");
-        assert!(!is_fullscreen_window("Chrome_WidgetWin_1", WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZE, true, over, screen));
-        assert!(!is_fullscreen_window("Chrome_WidgetWin_1", WS_POPUP | WS_THICKFRAME | WS_MAXIMIZE, true, screen, screen));
-        assert!(!is_fullscreen_window("Chrome_WidgetWin_1", WS_THICKFRAME, false, screen, screen));
-        assert!(!is_fullscreen_window("IslandWindow", WS_POPUP, false, screen, screen));
-        assert!(!is_fullscreen_window("Windows.UI.Core.CoreWindow", WS_POPUP, false, screen, screen));
+        assert!(is_fullscreen_window("Chrome_WidgetWin_1", WS_POPUP, false, screen, screen, screen));
+        assert!(is_fullscreen_window("UnityWndClass", WINDOW_STYLE(0), false, screen, screen, screen));
+        assert!(is_fullscreen_window("Chrome_WidgetWin_1", WS_MAXIMIZE | WS_SYSMENU, true, screen, screen, screen), "a video in a browser that was maximised");
+        assert!(!is_fullscreen_window("Chrome_WidgetWin_1", WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZE, true, over, screen, screen));
+        assert!(!is_fullscreen_window("Chrome_WidgetWin_1", WS_POPUP | WS_THICKFRAME | WS_MAXIMIZE, true, screen, screen, screen));
+        assert!(!is_fullscreen_window("Chrome_WidgetWin_1", WS_THICKFRAME, false, screen, screen, screen));
+        // Its title was taken off while it was maximised, and there is a bar below.
+        let work = RECT { bottom: 1566, ..screen };
+        let usual = RECT { bottom: 1574, ..over };
+        let bare = WS_THICKFRAME | WS_MAXIMIZE | WS_SYSMENU | WS_MAXIMIZEBOX;
+        assert!(is_fullscreen_window("Premiere Pro", bare, true, over, screen, work));
+        assert!(!is_fullscreen_window("Premiere Pro", bare, true, usual, screen, work));
+        assert!(!is_fullscreen_window("Premiere Pro", bare | WS_CAPTION, true, over, screen, work));
+        assert!(!is_fullscreen_window("Premiere Pro", bare, true, over, screen, screen));
+        assert!(!is_fullscreen_window("IslandWindow", WS_POPUP, false, screen, screen, screen));
+        assert!(!is_fullscreen_window("Windows.UI.Core.CoreWindow", WS_POPUP, false, screen, screen, screen));
     }
     #[test]
     fn click_through_and_overlay_styles() {

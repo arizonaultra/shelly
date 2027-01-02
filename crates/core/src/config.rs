@@ -699,6 +699,12 @@ impl Config {
             }
         }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
+        // Three colours of the glass have become softer since.
+        for (old, new) in [("#eab308", "#ebcb8b"), ("#f97316", "#f0a881"), ("#f43f5e", "#f2a0ae")] {
+            if self.look.coat == old {
+                self.look.coat = new.into();
+            }
+        }
         for c in [&mut self.look.accent, &mut self.look.coat] {
             if Color::parse(c).is_none() {
                 c.clear();

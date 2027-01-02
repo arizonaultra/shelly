@@ -219,7 +219,8 @@ fn soft_light(c: Color, w: u32, h: u32, linear: bool) -> Vec<u8> {
     for y in 0..h {
         for x in 0..w {
             let d = (dip(x, w) + dip(y, h)).sqrt().min(1.0);
-            let k = (0.5 + 0.5 * (d * std::f32::consts::PI).cos()).powf(1.6) * c.a;
+            // Bright in the middle, and then a long way out, so that nobody can say where it ends.
+            let k = (-5.0 * d * d).exp() * (1.0 - d * d).powi(2) * c.a;
             let k = if linear { same(k) } else { k };
             let n = if k > 0.0 { dice() } else { 0.0 };
             out.extend([c.b, c.g, c.r, 1.0].map(|v| (v * k * 255.0 + n) as u8));

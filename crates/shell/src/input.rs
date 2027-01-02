@@ -706,13 +706,15 @@ impl App {
             }
             return;
         }
+        // Two fingers on a touchpad: it comes as they move, and runs out by itself.
+        let fine = self.fine.note(delta);
         let side = self.screens[n].surface(slot).is_some_and(|s| s.what == What::Home && x - s.rect.x > crate::views::home::W);
         if side && self.st.note.is_some() {
             return self.scroll_note(-delta as f32 / 120.0 * 60.0);
         }
         let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
             let what = s.what.clone();
-            s.page.scroll(cx, &what, -delta as f32 / 120.0 * NOTCH)
+            s.page.scroll(cx, &what, -delta as f32 / 120.0 * NOTCH, fine)
         });
         self.hover = None;
         self.point(n, Some((x, y)));

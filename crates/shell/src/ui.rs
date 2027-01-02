@@ -238,6 +238,8 @@ pub struct Ui<'a, 'p> {
 pub struct Ctx {
     /// How many app buttons fit in the bar.
     pub apps: usize,
+    /// How many of the small apps are before the pill, and the gap up to those behind it; no gap without any there.
+    pub split: (usize, f32),
     pub monitor: isize,
     pub w: f32,
     pub h: f32,

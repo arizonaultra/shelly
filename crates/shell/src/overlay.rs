@@ -232,7 +232,7 @@ impl Overlay {
         root.Children()?.InsertAtTop(&bars)?;
         root.Children()?.InsertAtTop(&panels)?;
         let o = Overlay {
-            ctx: Ctx { apps: 0, monitor: m.id, w: m.w as f32 / scale, h: m.h as f32 / scale },
+            ctx: Ctx { apps: 0, split: (0, 0.0), monitor: m.id, w: m.w as f32 / scale, h: m.h as f32 / scale },
             m: m.clone(),
             scale,
             show,
@@ -403,6 +403,7 @@ impl Overlay {
         let mine = |p: &Option<Panel>| p.clone().filter(|p| p.monitor == self.m.id);
         let (panel, menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.picker).or_else(|| mine(&shown.tip)));
         let grown = panel.as_ref().and_then(|p| Some((grows_from(st, &p.what)?, views::size(st, &sh, self.ctx, &p.what))));
+        let split = self.ctx.split;
         let mut places = layout::islands(st, &sh, &mut self.ctx, grown);
         // Before the pill goes to the middle and an island follows the pointer: the strip does neither.
         let slab = layout::slab(st, self.ctx, &places);
@@ -449,7 +450,8 @@ impl Overlay {
                         None if r.w <= s.rect.w && r.h <= s.rect.h => motion.retreat(),
                         _ => motion.panel(),
                     };
-                    s.update(&cx, &what, *r, dirty, spring)?;
+                    let other = *i == Island::Tasks && split != ctx.split;
+                    s.update(&cx, &what, *r, if other { dirty | views::topic::APPS } else { dirty }, spring)?;
                     if opens || held {
                         s.glass.lift(0.0, motion.feedback())?;
                         // Panels lie above the other islands.
@@ -677,7 +679,7 @@ impl Overlay {
         let on = st.cfg.look.album_glow && st.pill() == Pill::Media && st.track.as_ref().is_some_and(|t| t.playing);
         let want = st.cover.as_ref().and_then(|c| c.2).zip(pill).filter(|_| on).map(|(c, p)| {
             // Far to the sides, and as if it came from behind the bar.
-            let r = rect(p.x - 170.0, s.rect.cy() - s.rect.h * 1.5, p.w + 340.0, s.rect.h * 3.0);
+            let r = rect(p.x - 420.0, s.rect.cy() - s.rect.h * 1.25, p.w + 840.0, s.rect.h * 2.5);
             (c.alpha(if st.pal.dark { 0.5 } else { 0.4 }), Shape { rect: px(r, self.scale), radius: 0.0 })
         });
         let time = motion.popover() * 3;
@@ -940,6 +942,10 @@ impl Overlay {
         slots.extend(open.into_iter().chain(rest).chain(dock).map(|b| Slot::Bar(b.0)));
         slots.into_iter().find_map(|s| {
             let f = self.surface(s)?;
+            // The pill lies between the small apps.
+            if s == Slot::Bar(Island::Tasks) && !self.on_tasks(x, y) {
+                return None;
+            }
             let below = || matches!(f.what, What::Island(_)).then(|| self.to_the_edge(st, f.rect)).filter(|e| e.contains(x, y)).map(|_| (x - f.rect.x, f.rect.h / 2.0));
             let (lx, ly) = f.local(x, y).or_else(below)?;
             Some((s, f.page.hit(lx, ly)))
@@ -1100,7 +1106,7 @@ impl Overlay {
     }
     /// Whether a point is on the small apps, or below them.
     pub fn on_tasks(&self, x: f32, y: f32) -> bool {
-        self.shows(Island::Tasks) && self.island(Island::Tasks).is_some_and(|r| x >= r.x && x < r.right() && y >= r.y)
+        self.shows(Island::Tasks) && self.island(Island::Tasks).is_some_and(|r| views::bar::row_parts(self.ctx, r).iter().flatten().any(|r| x >= r.x && x < r.right() && y >= r.y))
     }
     fn wake(&mut self) {
         self.hide_at = None;

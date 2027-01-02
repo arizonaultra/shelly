@@ -188,7 +188,11 @@ impl Palette {
     pub fn coated(mut self, coat: Option<Color>) -> Self {
         let Some((h, s, _)) = coat.map(|c| c.hsl()) else { return self };
         let hue = |sat: f32, l: f32| Color::from_hsl(h, if s < 0.08 { 0.0 } else { sat }, l);
-        let [a, b, c] = if self.dark { [hue(0.55, 0.125), hue(0.58, 0.09), hue(0.46, 0.13)] } else { [hue(0.6, 0.94), hue(0.55, 0.885), hue(0.5, 0.94)] };
+        // From rose to yellow the dark is soon brown like mud or red like wine. Dusty and a little lighter it is calm.
+        let far = (h - 20.0).abs();
+        let w = ((1.0 - far.min(360.0 - far) / 65.0) * 1.6).clamp(0.0, 1.0);
+        let soft = |s: f32, l: f32| hue(s * (1.0 - 0.55 * w), l + 0.025 * w);
+        let [a, b, c] = if self.dark { [soft(0.55, 0.125), soft(0.58, 0.09), soft(0.46, 0.13)] } else { [hue(0.6, 0.94), hue(0.55, 0.885), hue(0.5, 0.94)] };
         self.tint = (a.alpha(self.tint.0.a), b.alpha(self.tint.1.a));
         self.solid = c;
         self
@@ -332,7 +336,7 @@ mod tests {
             assert!(p.accent.hsl().1 < 0.08 || far.min(360.0 - far) > 60.0, "{hex} dark {dark}: {far}");
         }
         // Glass of its own colour has that one, whatever the accent is, and words on it can be read.
-        for (dark, hex) in [true, false].into_iter().flat_map(|d| ["#3b82f6", "#eab308", "#10b981", "#8a8a92"].map(|h| (d, h))) {
+        for (dark, hex) in [true, false].into_iter().flat_map(|d| ["#3b82f6", "#ebcb8b", "#f0a881", "#f2a0ae", "#10b981", "#8a8a92"].map(|h| (d, h))) {
             let coat = Color::parse(hex).unwrap();
             let p = Palette::new(dark, Color::parse("#c084fc").unwrap(), 0.7).coated(Some(coat));
             assert!(p.text.contrast(p.solid) > 11.0, "{hex} dark {dark}: {}", p.text.contrast(p.solid));

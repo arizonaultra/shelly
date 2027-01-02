@@ -20,7 +20,9 @@ pub const TOP_H: f32 = 34.0;
 pub const DOCK_H: f32 = 64.0;
 const ICON: f32 = 26.0;
 /// The same for the small apps on a bar whose dock is away.
-const SMALL: f32 = 32.0;
+pub const SMALL: f32 = 32.0;
+/// Before the first of them and after the last.
+pub const ROW_END: f32 = 5.0;
 const SMALL_ICON: f32 = 20.0;
 /// The sprite of the mark, among those of the apps.
 const START: &str = "start:";
@@ -281,7 +283,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Pill => return pill(f, st),
         Island::Apps => return apps(f, st, ctx),
         Island::Mark => return front(f, st),
-        Island::Tasks => return tasks(f, st),
+        Island::Tasks => return tasks(f, st, ctx),
         Island::Status => {
             f.gap(6.0);
             let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
@@ -586,10 +588,25 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
 fn open(st: &State) -> impl Iterator<Item = &smooth_core::tasks::Task> {
     st.tasks.iter().filter(|t| !t.windows.is_empty())
 }
-/// How wide the small apps are where there is that much room; nothing if there is nothing to show.
-pub fn row(st: &State, room: f32) -> Option<f32> {
-    let n = open(st).count().min(((room - 10.0) / SMALL).max(0.0) as usize);
-    (n > 0).then_some(n as f32 * SMALL + 10.0)
+pub fn opened(st: &State) -> usize {
+    open(st).count()
+}
+/// How many small apps fit in, and how wide so many are.
+pub fn fit_row(room: f32) -> usize {
+    ((room - ROW_END * 2.0) / SMALL).max(0.0) as usize
+}
+pub fn row(n: usize) -> f32 {
+    n as f32 * SMALL + ROW_END * 2.0
+}
+/// Where the small apps are within their island: before the pill, and behind it if they go on there.
+pub fn row_parts(ctx: Ctx, r: Rect) -> [Option<Rect>; 2] {
+    let (n, gap) = ctx.split;
+    if gap <= 0.0 {
+        return [Some(r), None];
+    }
+    let w = row(n);
+    let from = w - ROW_END * 2.0 + gap;
+    [Some(rect(r.x, r.y, w, r.h)), Some(rect(r.x + from, r.y, r.w - from, r.h))]
 }
 /// How large a ring around a picture is and how large the picture in it, measured by one without.
 pub const RINGED: (f32, f32) = (1.26, 0.66);
@@ -611,10 +628,13 @@ fn pulse(id: &str, r: Rect) -> Sprite {
     Sprite { key: format!("pulse:{id}"), r, draw: Drawn::Pulse(CALL.alpha(0.8)), magnify: false }
 }
 /// The open apps while the dock is away. Their pictures are those of the dock on their way there.
-fn tasks(f: &mut Flow, st: &State) {
-    let n = f.ui.as_ref().map_or(usize::MAX, |ui| ((ui.p.area().w - 10.0) / SMALL).round() as usize);
-    f.gap(5.0);
-    for t in open(st).take(n) {
+fn tasks(f: &mut Flow, st: &State, ctx: Ctx) {
+    let n = f.ui.as_ref().map_or(usize::MAX, |ui| ((ui.p.area().w - ROW_END * 2.0 - ctx.split.1) / SMALL).round() as usize);
+    f.gap(ROW_END);
+    for (i, t) in open(st).take(n).enumerate() {
+        if i == ctx.split.0 {
+            f.gap(ctx.split.1);
+        }
         f.add(SMALL, |ui, r| {
             let name = st.app_name(&t.id);
             let on = t.windows.contains(&st.active);
@@ -635,7 +655,7 @@ fn tasks(f: &mut Flow, st: &State) {
             ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw, magnify: false });
         });
     }
-    f.gap(5.0);
+    f.gap(ROW_END);
 }
 
 /// What an agent is up to.

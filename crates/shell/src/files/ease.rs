@@ -76,6 +76,10 @@ impl Ease {
     pub fn glowing(&self) -> bool {
         !self.glows.is_empty()
     }
+    /// The lists take their places, or pictures come up in them.
+    pub fn settling(&self) -> bool {
+        !self.born.is_empty() || self.fresh.iter().any(|f| *f > 0.0)
+    }
     pub fn moving(&self) -> bool {
         self.glowing() || self.sliding() || !self.born.is_empty() || self.fresh.iter().any(|f| *f > 0.0)
     }

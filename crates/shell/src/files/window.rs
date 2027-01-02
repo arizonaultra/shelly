@@ -194,6 +194,9 @@ struct App {
     /// When something was typed last to find a file.
     typed: Instant,
     stepped: Instant,
+    /// Fingers on a touchpad move the lists.
+    fine: crate::win::Fine,
+    touched: bool,
     rolling: bool,
     high: u16,
     closing: bool,
@@ -564,6 +567,14 @@ impl App {
             self.dirty[i] && !hot[i] && !stirs
         })
     }
+    /// The lists, and whether something in them is on the move. The others need no painting.
+    fn stirring(&self) -> [(Part, bool); 4] {
+        let m = &self.m;
+        let far = |s: &Scroll| s.at != s.to;
+        let fold = |n: usize| m.folds[n].moving() || m.folds[n].busy();
+        let pane = |n: usize| far(&m.panes[n].tab().scroll) || m.panes[n].moving() || m.flows[n].moving() || fold(n);
+        [(Part::Tree, far(&m.tree_scroll) || far(&m.tree_aside) || fold(TREE)), (Part::Pane(0), pane(0)), (Part::Pane(1), pane(1)), (Part::Shut, far(&m.shut_scroll))]
+    }
     fn paint(&mut self) {
         let soft = self.turning();
         let busy = self.moving();
@@ -571,9 +582,11 @@ impl App {
             // The first frame after a rest is not late, however long ago the last one was.
             let dt = if self.rolling { self.stepped.elapsed().as_secs_f32().min(0.05) } else { 1.0 / 60.0 };
             let dt = dt * self.pace;
+            let stirs = self.stirring();
             self.m.folds.iter_mut().for_each(|f| f.step(dt));
             self.m.flows.iter_mut().for_each(|f| f.step(dt));
-            let k = 1.0 - (-dt * 20.0).exp();
+            // A notch is a jump to be smoothed; fingers are smooth already, and want it right under them.
+            let k = 1.0 - (-dt * if self.touched { 60.0 } else { 20.0 }).exp();
             let step = |s: &mut Scroll| {
                 s.at += (s.to - s.at) * k;
                 if (s.at - s.to).abs() <= 0.4 {
@@ -600,8 +613,9 @@ impl App {
             }
             if self.m.ease.sliding() {
                 self.all();
-            } else if self.scrolling() || !self.m.ease.glowing() {
-                [Part::Tree, Part::Pane(0), Part::Pane(1), Part::Shut].into_iter().for_each(|p| self.touch(p));
+            } else {
+                let all = self.m.ease.settling();
+                stirs.into_iter().filter(|s| s.1 || all).for_each(|s| self.touch(s.0));
             }
             if self.m.ease.lights() {
                 self.touch(Part::View);
@@ -3110,11 +3124,24 @@ impl App {
         }
         self.menu(v, About::Nothing);
     }
-    fn wheel(&mut self, x: f32, y: f32, by: i32) {
+    fn clash_wheel(&mut self, up: bool) {
         if let Some(Dialog::Clash { plan, first, .. }) = &mut self.m.dialog {
             let most = plan.clashes.len().saturating_sub(super::panels::PAIRS);
-            *first = if by > 0 { first.saturating_sub(1) } else { (*first + 1).min(most) };
-            return self.touch(Part::Over);
+            *first = if up { first.saturating_sub(1) } else { (*first + 1).min(most) };
+            self.touch(Part::Over);
+        }
+    }
+    fn wheel(&mut self, x: f32, y: f32, by: i32) {
+        self.touched = self.fine.note(by);
+        // What goes step by step takes whole notches, however small the parts they come in.
+        let step = |a: &mut Self| match a.fine.notches(by) {
+            0 => None,
+            n => Some(n > 0),
+        };
+        if matches!(self.m.dialog, Some(Dialog::Clash { .. })) {
+            let Some(up) = step(self) else { return };
+            self.clash_wheel(up);
+            return;
         }
         let media = self.m.shown().is_some_and(|e| is_media(&e.name));
         let louder = self.m.saved.loud + by as f32 / 120.0 * 0.05;
@@ -3123,7 +3150,10 @@ impl App {
             if matches!(self.hit(x, y), Some(Hit::Loud | Hit::Film(FilmKey::Mute))) {
                 return self.loud(louder);
             }
-            return self.look_key(if by > 0 { VK_LEFT } else { VK_RIGHT });
+            if let Some(up) = step(self) {
+                self.look_key(if up { VK_LEFT } else { VK_RIGHT });
+            }
+            return;
         }
         if matches!(self.m.dialog, Some(Dialog::Map(_))) {
             return self.map_wheel(x, y, by);
@@ -3136,7 +3166,9 @@ impl App {
         }
         if self.mods() & C != 0 {
             if let Some(p @ (Part::Tree | Part::Pane(_))) = self.part_of(x, y) {
-                self.larger(p, by > 0);
+                if let Some(up) = step(self) {
+                    self.larger(p, up);
+                }
             }
             return;
         }
@@ -3949,7 +3981,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 with(|a| {
                     let (x, y) = screen(a);
                     if a.m.dialog.is_none() && !a.m.big && a.part_of(x, y) == Some(Part::Tree) {
-                        a.m.tree_aside.to += (w.0 >> 16) as i16 as f32 / 120.0 * view::ROW * 3.0;
+                        let by = (w.0 >> 16) as i16 as i32;
+                        a.touched = a.fine.note(by);
+                        a.m.tree_aside.to += by as f32 / 120.0 * view::ROW * 3.0;
                         if !a.moving() {
                             a.stepped = Instant::now();
                         }
@@ -4182,7 +4216,7 @@ pub fn run(path: &str) -> Result<()> {
         let _ = smooth_platform::wins::sign(id(win), crate::icons::FILES);
         let scale = GetDpiForWindow(win) as f32 / 96.0;
 
-        let gfx = Gfx::new()?;
+        let gfx = Gfx::new(true)?;
         let c = &gfx.compositor;
         let target = c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(win, false)?;
         let root = c.CreateContainerVisual()?;
@@ -4227,6 +4261,8 @@ pub fn run(path: &str) -> Result<()> {
             tree_to: None,
             typed: Instant::now(),
             stepped: Instant::now(),
+            fine: Default::default(),
+            touched: false,
             rolling: false,
             high: 0,
             closing: false,

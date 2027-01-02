@@ -1218,8 +1218,10 @@ impl Page {
         }
     }
     /// Returns whether there was anything to scroll. The pointer may be anywhere on the page.
-    pub fn scroll(&mut self, cx: &Cx, w: &What, by: f32) -> Result<bool> {
-        let spring = cx.motion.follow().map(|s| Spring::new(s.omega, 1.0));
+    pub fn scroll(&mut self, cx: &Cx, w: &What, by: f32, fine: bool) -> Result<bool> {
+        // One notch is a jump to be smoothed. Fingers are smooth already and want it right under them; a spring
+        // that sets out anew with each of their small steps would never get up to speed.
+        let spring = cx.motion.follow().filter(|_| !fine).map(|s| Spring::new(s.omega, 1.0));
         if matches!(self.pressed.as_ref().map(|p| p.place), Some(Place::Body(_))) {
             // New strips know nothing of it.
             self.lay_down();

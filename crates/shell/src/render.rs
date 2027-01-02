@@ -43,7 +43,7 @@ pub fn run(args: &[String]) -> Result<()> {
         } else {
             Tongue::En
         });
-        let gfx = Gfx::new()?;
+        let gfx = Gfx::new(false)?;
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
         st.cfg.look.coat = val("coat").unwrap_or_default().into();
@@ -157,14 +157,20 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
-        "bar-strip" | "bar-full" | "bar-mac" | "bar-mac-low" | "bar-mac-away" | "bar-mac-plain" => {
+        "bar-strip" | "bar-full" | "bar-mac" | "bar-mac-low" | "bar-mac-away" | "bar-mac-tight" | "bar-mac-plain" => {
             st.cfg.bar.backing = name != "bar-mac-plain";
             st.cfg.bar.shape = match name {
                 "bar-full" => Shape::Full,
-                "bar-mac" | "bar-mac-low" | "bar-mac-away" | "bar-mac-plain" => Shape::Mac,
+                "bar-mac" | "bar-mac-low" | "bar-mac-away" | "bar-mac-tight" | "bar-mac-plain" => Shape::Mac,
                 _ => Shape::Strip,
             };
-            if name == "bar-mac-away" {
+            if name == "bar-mac-tight" {
+                // More is open than there is room for before the pill.
+                let more: Vec<_> = st.tasks.iter().filter(|t| !t.windows.is_empty()).cloned().collect();
+                let all = more.iter().cycle().take(14).enumerate().map(|(n, t)| smooth_core::tasks::Task { id: format!("{}{}", t.id, "\u{200b}".repeat(n / more.len().max(1))), ..t.clone() });
+                st.tasks = all.collect();
+            }
+            if matches!(name, "bar-mac-away" | "bar-mac-tight") {
                 st.cfg.bar.hide = smooth_core::config::Hide::Always;
             }
             if name == "bar-mac" {
@@ -451,7 +457,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
             }
             _ => {}
         }
-        let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+        let mut ctx = Ctx { apps: 10, split: (0, 0.0), monitor: 1, w: 1920.0, h: 1080.0 };
         let whole = list.is_empty();
         let parts: Vec<(What, Rect)> = if whole {
             layout::islands(&st, sh, &mut ctx, None).into_iter().map(|(i, r)| (What::Island(i), r)).collect()
@@ -612,7 +618,7 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
 }
 fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
-    let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+    let mut ctx = Ctx { apps: 10, split: (0, 0.0), monitor: 1, w: 1920.0, h: 1080.0 };
     let (w, h) = match list.first() {
         // Both edges of a low screen.
         None if views::bar::mac(st) => {

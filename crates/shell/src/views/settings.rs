@@ -629,7 +629,7 @@ fn l_name(s: &str) -> &'static str {
 }
 
 /// What the glass may be made of: grey, and once around the circle.
-const COATS: [&str; 8] = ["#8a8a92", "#3b82f6", "#06b6d4", "#10b981", "#eab308", "#f97316", "#f43f5e", "#a855f7"];
+const COATS: [&str; 8] = ["#8a8a92", "#3b82f6", "#06b6d4", "#10b981", "#ebcb8b", "#f0a881", "#f2a0ae", "#a855f7"];
 fn coat(l: &mut List) {
     let st = l.ui.st;
     let cur = st.cfg.look.coat.clone();

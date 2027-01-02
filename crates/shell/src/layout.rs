@@ -185,10 +185,26 @@ fn bar_and_dock(st: &State, sh: &Shared, ctx: &mut Ctx) -> Vec<(Island, Rect)> {
             x += w;
         }
     }
-    // In the middle of what is free before the pill, for as long as the dock is away.
+    // In the middle of what is free before the pill, for as long as the dock is away. Those that find no
+    // room there go on behind the pill. It is one island all the same, and the pill lies in its gap.
+    ctx.split = (0, 0.0);
     if under(st) > 0.0 && st.cfg.bar.hide != Hide::Never {
-        if let Some(w) = bar::row(st, x - l - GAP * 2.0) {
-            out.push((Island::Tasks, rect(((l + x - w) / 2.0).round(), ctx.h - bar::TOP_H, w, bar::TOP_H)));
+        let n = bar::opened(st);
+        let end = x + pill.1 .0;
+        let before = bar::fit_row(x - l - GAP * 2.0).min(n);
+        let behind = bar::fit_row(r - end - GAP * 2.0).min(n - before);
+        let (w, v) = (bar::row(before), bar::row(behind));
+        let (a, b) = (((l + x - w) / 2.0).round(), ((end + r - v) / 2.0).round());
+        let (from, to) = match (before, behind) {
+            (0, _) => (b, b + v),
+            (_, 0) => (a, a + w),
+            _ => {
+                ctx.split = (before, b - a - w + bar::ROW_END * 2.0);
+                (a, b + v)
+            }
+        };
+        if before + behind > 0 {
+            out.push((Island::Tasks, rect(from, ctx.h - bar::TOP_H, to - from, bar::TOP_H)));
         }
     }
     let slot = bar::slot(st);
@@ -240,7 +256,7 @@ mod tests {
     use smooth_compose::Gfx;
     fn screen(w: f32, h: f32) -> (Ctx, State) {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, tongue: Default::default() };
-        (Ctx { apps: 0, monitor: 0, w, h }, State::new(Default::default(), look))
+        (Ctx { apps: 0, split: (0, 0.0), monitor: 0, w, h }, State::new(Default::default(), look))
     }
     fn shared() -> Shared {
         Gfx::fonts().unwrap()
@@ -382,7 +398,15 @@ mod tests {
                         assert!(w < 1200.0, "no room on {w} at {hour}");
                         continue;
                     };
-                    assert!(v.iter().all(|i| matches!(i.0, Island::Tasks | Island::Apps) || i.1.right() <= r.x || i.1.x >= r.right()), "{v:?}");
+                    let parts = bar::row_parts(ctx, r);
+                    let clear = |r: Rect| v.iter().all(|i| matches!(i.0, Island::Tasks | Island::Apps) || i.1.right() <= r.x || i.1.x >= r.right());
+                    assert!(parts.iter().flatten().all(|p| clear(*p)), "{v:?}");
+                    let shown: f32 = parts.iter().flatten().map(|p| (p.w - bar::ROW_END * 2.0) / bar::SMALL).sum();
+                    if n == 5 && w > 1200.0 {
+                        assert_eq!(shown.round(), 5.0, "all of them are to be seen on {w} at {hour}");
+                    }
+                    let pill = v.iter().find(|i| i.0 == Island::Pill).unwrap().1;
+                    assert_eq!(parts[1].is_some(), r.x < pill.x && r.right() > pill.right());
                 }
             }
             st.cfg.bar.hide = Hide::Never;

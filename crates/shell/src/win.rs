@@ -107,6 +107,13 @@ pub fn push(e: Ev) {
                 q.pop_back();
             }
         }
+        // Two fingers send many small steps, perhaps more than can be shown.
+        if let (Ev::Wheel(a, by, x, y), Some(Ev::Wheel(b, d, at, to))) = (&e, q.back_mut()) {
+            if a == b && by.signum() == d.signum() {
+                (*d, *at, *to) = (*d + by, *x, *y);
+                return;
+            }
+        }
         q.push_back(e);
     });
     // Many messages are sent, not posted, and `GetMessageW` handles those without returning. A
@@ -410,5 +417,45 @@ pub fn call(c: Call) -> Option<u32> {
         let mut pid = 0;
         GetWindowThreadProcessId(h, Some(&mut pid));
         PostMessageW(Some(h), call_message(), WPARAM(c as usize), LPARAM(0)).ok().map(|_| pid)
+    }
+}
+/// Tells the fingers on a touchpad from a wheel with notches: they send parts of a notch.
+#[derive(Default)]
+pub struct Fine {
+    last: Option<std::time::Instant>,
+    /// What is left over of the last whole notch.
+    rest: i32,
+}
+impl Fine {
+    pub fn note(&mut self, delta: i32) -> bool {
+        let now = std::time::Instant::now();
+        // Some of their steps are whole notches by chance.
+        let fine = delta % 120 != 0 || self.last.is_some_and(|t| now - t < std::time::Duration::from_millis(250));
+        self.last = fine.then_some(now);
+        fine
+    }
+    /// Whole notches only, for what goes step by step.
+    pub fn notches(&mut self, delta: i32) -> i32 {
+        if self.rest.signum() != delta.signum() {
+            self.rest = 0;
+        }
+        self.rest += delta;
+        let n = self.rest / 120;
+        self.rest -= n * 120;
+        n
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fingers_and_notches() {
+        let mut f = Fine::default();
+        assert!(!f.note(120) && !f.note(-240));
+        assert!(f.note(7) && f.note(120));
+        let mut f = Fine::default();
+        assert_eq!((f.notches(120), f.notches(-240)), (1, -2));
+        assert_eq!((0..24).map(|_| f.notches(10)).sum::<i32>(), 2);
+        assert_eq!((f.notches(100), f.notches(-30), f.notches(-90)), (0, 0, -1));
     }
 }

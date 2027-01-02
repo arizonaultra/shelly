@@ -207,6 +207,7 @@ pub struct App {
     pub asking: bool,
     /// Parts of a wheel step not used yet.
     pub turned: i32,
+    pub fine: win::Fine,
     /// The same for the slider of the player.
     pub nudge: i32,
     /// When it was last asked who uses the network.
@@ -281,7 +282,7 @@ impl App {
         win::register()?;
         let host = win::host()?;
         let (link, rx) = Link::new(host);
-        let gfx = Gfx::new()?;
+        let gfx = Gfx::new(false)?;
         gfx.shared.set_family(&cfg.look.font);
         let mut st = State::new(cfg, look);
         st.user = util::user_name();
@@ -344,6 +345,7 @@ impl App {
             load: Default::default(),
             asking: false,
             turned: 0,
+            fine: Default::default(),
             nudge: 0,
             asked: None,
             dim: 0,

@@ -22,6 +22,7 @@ use windows::UI::Composition::*;
 use windows_numerics::{Matrix3x2, Vector2};
 
 pub struct Gfx {
+    card: bool,
     pub compositor: Compositor,
     pub factory: ID2D1Factory1,
     device: RefCell<ID2D1Device>,
@@ -37,11 +38,12 @@ pub struct Gfx {
 /// Painting happens on the processor: a page is a few milliseconds of work, once, and every
 /// movement after that belongs to the system compositor. A device on the graphics card paints no
 /// faster and costs some 80 MB of driver memory, a dozen threads, and on laptops an awake card.
-fn d3d_device() -> Result<ID3D11Device> {
+/// `card`: where whole lists are painted anew in every frame, it takes a seventh of the processor's time.
+fn d3d_device(card: bool) -> Result<ID3D11Device> {
     unsafe {
         let mut dev = None;
         let mut last = Error::empty();
-        for kind in [D3D_DRIVER_TYPE_WARP, D3D_DRIVER_TYPE_HARDWARE] {
+        for kind in if card { [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] } else { [D3D_DRIVER_TYPE_WARP, D3D_DRIVER_TYPE_HARDWARE] } {
             match D3D11CreateDevice(None, kind, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut dev), None, None) {
                 Ok(()) => break,
                 Err(e) => last = e,
@@ -53,14 +55,15 @@ fn d3d_device() -> Result<ID3D11Device> {
 
 impl Gfx {
     /// The calling thread needs a dispatcher queue.
-    pub fn new() -> Result<Rc<Gfx>> {
+    pub fn new(card: bool) -> Result<Rc<Gfx>> {
         unsafe {
             let compositor = Compositor::new()?;
             let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-            let d3d = d3d_device()?;
+            let d3d = d3d_device(card)?;
             let device = factory.CreateDevice(&d3d.cast::<IDXGIDevice>()?)?;
             let surfaces = compositor.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&device)?;
             Ok(Rc::new(Gfx {
+                card,
                 compositor,
                 shared: Rc::new(Shared::new(&factory)?),
                 factory,
@@ -86,7 +89,7 @@ impl Gfx {
                 return false;
             }
             let made = (|| -> Result<()> {
-                let d3d = d3d_device()?;
+                let d3d = d3d_device(self.card)?;
                 let device = self.factory.CreateDevice(&d3d.cast::<IDXGIDevice>()?)?;
                 self.surfaces.cast::<ICompositionGraphicsDeviceInterop>()?.SetRenderingDevice(&device)?;
                 *self.d3d.borrow_mut() = d3d;
