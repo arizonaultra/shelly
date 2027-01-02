@@ -185,14 +185,16 @@ fn bar_and_dock(st: &State, sh: &Shared, ctx: &mut Ctx) -> Vec<(Island, Rect)> {
             x += w;
         }
     }
-    // In the middle of what is free before the pill, for as long as the dock is away. Those that find no
-    // room there go on behind the pill. It is one island all the same, and the pill lies in its gap.
+    // In the middle of what is free before the pill, for as long as the dock is away. If they do not all
+    // find room there, they all go behind it. Only what is too much for either side is on both: it is one
+    // island all the same, and the pill lies in its gap.
     ctx.split = (0, 0.0);
     if under(st) > 0.0 && st.cfg.bar.hide != Hide::Never {
         let n = bar::opened(st);
         let end = x + pill.1 .0;
-        let before = bar::fit_row(x - l - GAP * 2.0).min(n);
-        let behind = bar::fit_row(r - end - GAP * 2.0).min(n - before);
+        let (near, far) = (bar::fit_row(x - l - GAP * 2.0), bar::fit_row(r - end - GAP * 2.0));
+        let before = if near < n && far >= n { 0 } else { near.min(n) };
+        let behind = far.min(n - before);
         let (w, v) = (bar::row(before), bar::row(behind));
         let (a, b) = (((l + x - w) / 2.0).round(), ((end + r - v) / 2.0).round());
         let (from, to) = match (before, behind) {
@@ -388,7 +390,7 @@ mod tests {
             (st.cfg.bar.shape, st.cfg.bar.edge, st.cfg.bar.hide) = (Shape::Mac, Edge::Bottom, Hide::Covered);
             assert!(islands(&st, &sh, &mut ctx, None).iter().all(|i| i.0 != Island::Tasks), "nothing is open");
             st.tasks = (0..40).map(|n| smooth_core::tasks::Task { id: n.to_string(), windows: vec![n + 1], ..Default::default() }).collect();
-            for n in [40, 5] {
+            for n in [40, 20, 12, 9, 5] {
                 st.tasks.truncate(n);
                 // The words in the pill change with the hour, and with them the room there is.
                 for hour in 0..24 {
@@ -407,6 +409,11 @@ mod tests {
                     }
                     let pill = v.iter().find(|i| i.0 == Island::Pill).unwrap().1;
                     assert_eq!(parts[1].is_some(), r.x < pill.x && r.right() > pill.right());
+                    // They keep together wherever one side has room for all.
+                    let next = v.iter().filter(|i| i.0 != Island::Apps && i.1.x >= pill.right()).map(|i| i.1.x).filter(|x| *x > r.x || r.x < pill.x).fold(w, f32::min);
+                    if parts[1].is_some() {
+                        assert!(bar::row(n) > next - pill.right() - GAP * 2.0, "{n} are torn apart on {w} at {hour}");
+                    }
                 }
             }
             st.cfg.bar.hide = Hide::Never;

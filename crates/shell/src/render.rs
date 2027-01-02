@@ -167,7 +167,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             if name == "bar-mac-tight" {
                 // More is open than there is room for before the pill.
                 let more: Vec<_> = st.tasks.iter().filter(|t| !t.windows.is_empty()).cloned().collect();
-                let all = more.iter().cycle().take(14).enumerate().map(|(n, t)| smooth_core::tasks::Task { id: format!("{}{}", t.id, "\u{200b}".repeat(n / more.len().max(1))), ..t.clone() });
+                let all = more.iter().cycle().take(11).enumerate().map(|(n, t)| smooth_core::tasks::Task { id: format!("{}{}", t.id, "\u{200b}".repeat(n / more.len().max(1))), ..t.clone() });
                 st.tasks = all.collect();
             }
             if matches!(name, "bar-mac-away" | "bar-mac-tight") {
